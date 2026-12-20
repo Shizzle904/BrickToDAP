@@ -20,6 +20,12 @@ static const SDL_Color K_WHITE = { 255, 255, 255, 255 };
 static const SDL_Color K_CREAM = { 244, 240, 230, 255 };
 static const SDL_Color K_INK   = { 31, 27, 22, 255 };
 
+/* Paper surfaces (J-card, SIDE A/B sheet) follow the palette like the rest of the skin:
+ * cream stock on light themes, the theme's card colour on dark ones, so no white slab
+ * escapes the palette. */
+static SDL_Color paper_bg(void)  { return st.light ? K_CREAM : st.card; }
+static SDL_Color paper_ink(void) { return st.light ? K_INK : st.text; }
+
 static int fh(int f) { return fonts[f] ? TTF_FontHeight(fonts[f]) : S(24); }
 
 static int is_grid_kind(int kind) { return kind == VK_ALBUMS || kind == VK_ARTISTS || kind == VK_ARTIST_ALBUMS; }
@@ -635,14 +641,15 @@ static void grid_stack(View *v, int n, int top, int bot) {
     tile_get(v, v->sel, &t);
     int jx = S(694), jy = top + S(12), jw = W - S(24) - jx, jh = bot - jy - S(26);
     sk_fill_round(jx + S(4), jy + S(6), jw, jh, S(6), sk_a(K_BLACK, 80));
-    sk_fill_round(jx, jy, jw, jh, S(6), K_CREAM);
+    sk_fill_round(jx, jy, jw, jh, S(6), paper_bg());
+    sk_outline(jx, jy, jw, jh, S(6), 1, st.card_border);
     int ts = jw - S(36);
     thumb_draw(t.rep, jx + S(18), jy + S(18), ts, 0.0f);
     int y = jy + S(18) + ts + S(12);
-    sk_fill(jx, y - S(6), jw, 1, sk_a(K_INK, 50));
-    sk_text(F_M, t.l1, jx + S(16), y, jw - S(32), 0, K_INK);
+    sk_fill(jx, y - S(6), jw, 1, st.light ? sk_a(K_INK, 50) : st.card_border);
+    sk_text(F_M, t.l1, jx + S(16), y, jw - S(32), 0, paper_ink());
     y += fh(F_M);
-    sk_text(F_S, t.l2, jx + S(16), y, jw - S(32), 0, sk_a(K_INK, 170));
+    sk_text(F_S, t.l2, jx + S(16), y, jw - S(32), 0, st.light ? sk_a(K_INK, 170) : st.text_muted);
     y += fh(F_S) + S(10);
     int lim = jy + jh - S(12);
     for (int k = 0; y + S(26) <= lim; k++, y += S(28)) {
@@ -656,7 +663,7 @@ static void grid_stack(View *v, int n, int top, int bot) {
             if (k >= g_artists[v->sel].nalb) break;
             snprintf(ln, sizeof(ln), "%s", g_albums[g_artists[v->sel].albums[k]].name);
         }
-        sk_text(F_S, ln, jx + S(16), y, jw - S(32), 0, sk_a(K_INK, 200));
+        sk_text(F_S, ln, jx + S(16), y, jw - S(32), 0, st.light ? sk_a(K_INK, 200) : st.text_sub);
     }
 }
 
@@ -798,13 +805,13 @@ static void list_cell(int sk, const View *v, int i, int x, int y, int w, int h, 
         sk_text_vc(F_M, lb, x + S(4), y + d, h, S(48), 0, (SDL_Color){ 176, 58, 46, 255 });
         int tx = x + S(56), tw = w - S(62) - (fav ? S(26) : 0);
         int ty = y + d + (h - fh(F_M) - fh(F_S)) / 2;
-        SDL_Color ink = is_now ? (SDL_Color){ 176, 58, 46, 255 } : K_INK;
+        SDL_Color ink = is_now ? (SDL_Color){ 176, 58, 46, 255 } : paper_ink();
         const char *t1 = r.t1;
         char buf[200];
         if (r.is_dir) { snprintf(buf, sizeof(buf), "\xE2\x96\xB8 %s", r.t1); t1 = buf; }
         if (sel) draw_text_marquee(F_M, t1, tx, ty, tw, ink);
         else sk_text(F_M, t1, tx, ty, tw, 0, ink);
-        sk_text(F_S, r.t2, tx, ty + fh(F_M), tw, 0, sk_a(K_INK, 160));
+        sk_text(F_S, r.t2, tx, ty + fh(F_M), tw, 0, st.light ? sk_a(K_INK, 160) : st.text_muted);
         if (fav) heart(x + w, cy + d);
     } else {                                      /* magazine */
         char nb[12];
@@ -841,7 +848,8 @@ static void list_two(int sk, View *v, int n, int top, int bot) {
         sk_text_vc(F_S, "TRACKS", px + S(24), py, head, S(200), 0, st.accent);
     } else if (sk == SK_CASSETTE) {
         sk_fill_round(px + S(4), py + S(6), pw, ph, S(6), sk_a(K_BLACK, 80));
-        sk_fill_round(px, py, pw, ph, S(6), K_CREAM);
+        sk_fill_round(px, py, pw, ph, S(6), paper_bg());
+        sk_outline(px, py, pw, ph, S(6), 1, st.card_border);
     } else {
         sk_text_vc(F_L, TR("曲目索引", "Track Index"), px + S(12), py - S(4), head, S(300), 0, st.text);
         sk_fill(px + S(12), py + head - S(6), pw - S(24), S(2), st.text);
@@ -863,7 +871,7 @@ static void list_two(int sk, View *v, int n, int top, int bot) {
     if (pages > 1) {
         char pb[40];
         snprintf(pb, sizeof(pb), "%d / %d", pg + 1, pages);
-        SDL_Color pc = sk == SK_CASSETTE ? sk_a(K_INK, 160) : st.text_muted;
+        SDL_Color pc = sk == SK_CASSETTE ? (st.light ? sk_a(K_INK, 160) : st.text_muted) : st.text_muted;
         sk_text_vc(F_S, pb, px + pw - S(24), py, head, S(160), 2, pc);
     }
 }

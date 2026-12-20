@@ -284,10 +284,9 @@ void platform_led_update(SDL_Color accent, float vu_l, float vu_r, int playing,
         bp_led_release_owner("sonata");
         return;
     }
-    if (g_led_mode == LED_MODE_OFF) {
-        bp_led_shutdown();
-        return;
-    }
+    /* Screen-off dark wins over the ambient setting: with LED_MODE_OFF the early return below
+     * would hand the strip to the stock firmware effect, which stays lit, so the eco tier's
+     * forced-off would silently do nothing. Check screen-off first, for every mode. */
     if (bp_is_screen_off() && platform_led_dark_on_screen_off()) {
         /* Low battery while discharging: yield to the system's warning light */
         if (!charging && bat_pct > 0 && bat_pct <= 10) {
@@ -302,6 +301,10 @@ void platform_led_update(SDL_Color accent, float vu_l, float vu_r, int playing,
         memset(z, 0, sizeof(z));
         bp_led_write_frame_14(z, z, z);
         g_led_last_ms = 0;
+        return;
+    }
+    if (g_led_mode == LED_MODE_OFF) {
+        bp_led_shutdown();
         return;
     }
 

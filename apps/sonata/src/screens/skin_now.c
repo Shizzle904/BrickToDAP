@@ -572,57 +572,228 @@ static void draw_reel(int cx, int cy, int pack_d, float deg) {
     sk_disc(cx, cy, S(7), (SDL_Color){ 40, 40, 40, 255 });
 }
 
+/* Corner-crescent mask for the shell: opaque where the well ring shows (inside the shell's
+ * rounded edge, outside the inset cover's rounded edge), so the full-bleed cover keeps a
+ * uniform gap M from the shell border and rounded corners like a real cassette. */
+static SDL_Texture *g_ring_mask;
+static SDL_Texture *ring_mask(int w, int h, int R, int M) {
+    if (g_ring_mask) return g_ring_mask;
+    uint8_t *px = (uint8_t *)calloc((size_t)w * h, 4);
+    if (!px) return NULL;
+    for (int yy = 0; yy < h; yy++) {
+        for (int xx = 0; xx < w; xx++) {
+            float fx = xx + 0.5f, fy = yy + 0.5f;
+            float dx = fmaxf(fmaxf((float)R - fx, fx - (w - 1.0f - R)), 0.0f);
+            float dy = fmaxf(fmaxf((float)R - fy, fy - (h - 1.0f - R)), 0.0f);
+            int in_shell = (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= (float)R * R);
+            float ix = fx - M, iy = fy - M;
+            float dx2 = fmaxf(fmaxf((float)(R - M) - ix, ix - (w - 1.0f - R - M)), 0.0f);
+            float dy2 = fmaxf(fmaxf((float)(R - M) - iy, iy - (h - 1.0f - R - M)), 0.0f);
+            int in_cover = (dx2 == 0.0f || dy2 == 0.0f || dx2 * dx2 + dy2 * dy2 <= (float)(R - M) * (R - M));
+            uint8_t *o = px + ((size_t)yy * w + xx) * 4;
+            o[0] = o[1] = o[2] = 255;
+            o[3] = (in_shell && !in_cover) ? 255 : 0;
+        }
+    }
+    g_ring_mask = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!g_ring_mask) { free(px); return NULL; }
+    SDL_UpdateTexture(g_ring_mask, NULL, px, w * 4);
+    SDL_SetTextureBlendMode(g_ring_mask, SDL_BLENDMODE_BLEND);
+    free(px);
+    return g_ring_mask;
+}
+
+/* Frosted-glass backdrop for the title strip: the cover is GPU-downsampled to 96x60 (bilinear
+ * 2:1 averaging), box-blurred on the CPU once per song and cached; the strip then copies a top
+ * slice of that blur, so the glass really blurs what is behind it instead of just tinting. */
+#define FROST_BW 96
+#define FROST_BH 60
+static SDL_Texture *g_frost_blur;
+static int         g_frost_blur_song = -1;
+
+static void frost_blur_box(uint8_t *img, uint8_t *tmp, int w, int h, int r) {
+    const int win = 2 * r + 1;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = img + (size_t)y * w * 4;
+        uint8_t *out = tmp + (size_t)y * w * 4;
+        for (int c = 0; c < 3; c++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) sum += row[(k < 0 ? 0 : (k >= w ? w - 1 : k)) * 4 + c];
+            for (int x = 0; x < w; x++) {
+                out[x * 4 + c] = (uint8_t)(sum / win);
+                int xa = x + r + 1 >= w ? w - 1 : x + r + 1;
+                int xr = x - r < 0 ? 0 : x - r;
+                sum += row[xa * 4 + c] - row[xr * 4 + c];
+            }
+        }
+    }
+    for (int x = 0; x < w; x++) {
+        for (int c = 0; c < 3; c++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) sum += tmp[((size_t)(k < 0 ? 0 : (k >= h ? h - 1 : k)) * w + x) * 4 + c];
+            for (int y = 0; y < h; y++) {
+                img[((size_t)y * w + x) * 4 + c] = (uint8_t)(sum / win);
+                int ya = y + r + 1 >= h ? h - 1 : y + r + 1;
+                int yr = y - r < 0 ? 0 : y - r;
+                sum += tmp[((size_t)ya * w + x) * 4 + c] - tmp[((size_t)yr * w + x) * 4 + c];
+            }
+        }
+    }
+}
+
+static SDL_Texture *g_frost_strip;
+static int         g_frost_strip_song = -1;
+static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv);
+
+/* The strip's blurred backdrop, baked per song with a rounded-rect alpha so the square blur
+ * slice cannot leak dark corners outside the glass outline */
+static SDL_Texture *frost_strip_tex(int song, SDL_Texture *cv, int sw, int sh) {
+    SDL_Texture *fb = frost_blur_tex(song, cv);
+    if (!fb) return NULL;
+    if (g_frost_strip_song == song && g_frost_strip) return g_frost_strip;
+    g_frost_strip_song = song;
+    uint8_t *px = (uint8_t *)calloc((size_t)sw * sh * 4, 1);
+    if (!px) return g_frost_strip;
+    SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
+    if (!cap) { free(px); return g_frost_strip; }
+    SDL_SetRenderTarget(ren, cap);
+    SDL_RenderCopy(ren, fb, &(SDL_Rect){ 0, 0, FROST_BW, FROST_BH / 3 }, NULL);
+    SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, sw * 4);
+    SDL_SetRenderTarget(ren, NULL);
+    SDL_DestroyTexture(cap);
+    const float r = (float)S(12);
+    for (int yy = 0; yy < sh; yy++) {
+        for (int xx = 0; xx < sw; xx++) {
+            float fx = xx + 0.5f, fy = yy + 0.5f;
+            float dx = fmaxf(fmaxf(r - fx, fx - (sw - 1.0f - r)), 0.0f);
+            float dy = fmaxf(fmaxf(r - fy, fy - (sh - 1.0f - r)), 0.0f);
+            px[((size_t)yy * sw + xx) * 4 + 3] =
+                (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= r * r) ? 255 : 0;
+        }
+    }
+    if (g_frost_strip) SDL_DestroyTexture(g_frost_strip);
+    g_frost_strip = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, sw, sh);
+    if (!g_frost_strip) { free(px); return NULL; }
+    SDL_SetTextureBlendMode(g_frost_strip, SDL_BLENDMODE_BLEND);
+    SDL_UpdateTexture(g_frost_strip, NULL, px, sw * 4);
+    free(px);
+    return g_frost_strip;
+}
+
+static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv) {
+    if (!cv) return NULL;
+    if (song == g_frost_blur_song) return g_frost_blur;
+    g_frost_blur_song = song;
+    uint8_t *px = (uint8_t *)calloc((size_t)FROST_BW * FROST_BH * 4, 1);
+    if (!px) return g_frost_blur;
+    SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, FROST_BW, FROST_BH);
+    if (!cap) { free(px); return g_frost_blur; }
+    SDL_SetRenderTarget(ren, cap);
+    SDL_RenderCopy(ren, cv, NULL, NULL);
+    SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, FROST_BW * 4);
+    SDL_SetRenderTarget(ren, NULL);
+    uint8_t *tmp = (uint8_t *)malloc((size_t)FROST_BW * FROST_BH * 4);
+    if (tmp) {
+        frost_blur_box(px, tmp, FROST_BW, FROST_BH, 2);
+        frost_blur_box(px, tmp, FROST_BW, FROST_BH, 2);
+        free(tmp);
+    }
+    SDL_DestroyTexture(cap);
+    if (g_frost_blur) SDL_DestroyTexture(g_frost_blur);
+    g_frost_blur = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, FROST_BW, FROST_BH);
+    if (!g_frost_blur) { free(px); return NULL; }
+    SDL_SetTextureBlendMode(g_frost_blur, SDL_BLENDMODE_BLEND);
+    SDL_UpdateTexture(g_frost_blur, NULL, px, FROST_BW * 4);
+    free(px);
+    return g_frost_blur;
+}
+
 static void cassette_shell(const NowInfo *ni, int x, int y) {
     const int w = S(590), h = S(360);
-    sk_fill_round(x, y, w, h, S(16), st.card);
-    sk_outline(x, y, w, h, S(16), S(2), st.card_border);
-    for (int k = 0; k < 4; k++) {
-        int sx = (k % 2) ? x + w - S(18) : x + S(18), sy = (k / 2) ? y + h - S(18) : y + S(18);
-        sk_disc(sx, sy, S(6), st.bg_alt);
-        sk_fill(sx - S(4), sy, S(9), 1, st.card_border);
-    }
-    SDL_Rect band = { x + S(30), y + S(22), S(530), S(160) };
+    const int M = S(10), R = S(28);          /* uniform cover gap + cassette-style corner radius */
+    const SDL_Color well = sk_mix(st.bg, K_BLACK, 0.25f);
+    sk_fill_round(x, y, w, h, R, well);
+
+    /* Cover fills the inset shell face (centre-cropped), corners trimmed by the ring mask */
+    SDL_Rect face = { x + M, y + M, w - 2 * M, h - 2 * M };
     SDL_Texture *cv = cover_tex(ni->song);
     if (cv) {
         int tw = 0, th = 0;
         SDL_QueryTexture(cv, NULL, NULL, &tw, &th);
-        SDL_Rect src = { 0, th / 2 - (th * band.h / band.w) / 2, tw, th * band.h / band.w };
+        float ar = (float)face.w / (float)face.h;
+        SDL_Rect src = { 0, 0, tw, th };
+        if ((float)tw / (float)th > ar) { src.w = (int)(th * ar); src.x = (tw - src.w) / 2; }
+        else { src.h = (int)(tw / ar); src.y = (th - src.h) / 2; }
         SDL_SetTextureAlphaMod(cv, 255);
-        SDL_RenderCopy(ren, cv, &src, &band);
+        SDL_RenderCopy(ren, cv, &src, &face);
+        SDL_Texture *msk = ring_mask(w, h, R, M);
+        if (msk) {
+            /* Only the corner crescents carry alpha: copy four small squares instead of
+             * blending the whole face every frame */
+            SDL_SetTextureColorMod(msk, well.r, well.g, well.b);
+            const int CS = R + S(4);
+            SDL_Rect s4[4] = { { 0, 0, CS, CS }, { w - CS, 0, CS, CS }, { 0, h - CS, CS, CS }, { w - CS, h - CS, CS, CS } };
+            SDL_Rect d4[4] = { { x, y, CS, CS }, { x + w - CS, y, CS, CS }, { x, y + h - CS, CS, CS }, { x + w - CS, y + h - CS, CS, CS } };
+            for (int i = 0; i < 4; i++) SDL_RenderCopy(ren, msk, &s4[i], &d4[i]);
+        }
     } else {
-        sk_fill(band.x, band.y, band.w, band.h, st.bg_alt);
-        for (int k = 0; k < 4; k++) sk_fill(band.x, band.y + S(64) + k * S(22), band.w, S(9), sk_a(k % 2 ? st.accent2 : st.accent, 130));
+        sk_fill_round(face.x, face.y, face.w, face.h, R - M, st.bg_alt);
+        for (int k = 0; k < 5; k++) sk_fill(face.x + S(12), face.y + S(60) + k * S(56), face.w - S(24), S(22), sk_a(k % 2 ? st.accent2 : st.accent, 130));
     }
-    sk_fill(band.x, band.y + S(14), band.w, S(40), (SDL_Color){ 244, 240, 230, 255 });
-    SDL_Color ink = { 31, 27, 22, 255 };
-    sk_text_vc(F_M, "A", band.x + S(14), band.y + S(14), S(40), S(30), 0, ink);
-    sk_text_vc(F_S, ni->title, band.x + S(46), band.y + S(14), S(40), band.w - S(60), 0, ink);
-    sk_outline(band.x, band.y, band.w, band.h, S(4), 1, sk_a(K_BLACK, 60));
 
-    const int wx = x + S(140), wy = y + S(196), ww = S(310), wh = S(96);
-    sk_fill_round(wx - S(10), wy - S(8), ww + S(20), wh + S(16), S(52), st.bg_alt);
-    sk_fill_round(wx, wy, ww, wh, S(48), (SDL_Color){ 13, 13, 13, 255 });
+    /* Title strip pinned to the very top of the tape face: real backdrop blur (cached per song)
+     * plus a colour tint and top sheen; no badge, title only */
+    const int G = S(10), TS = S(48), HH = S(36);
+    const int sh = TS - S(8);
+    /* Inset from the face edges so the strip never overlaps the corner screws */
+    SDL_Rect strip = { face.x + S(28), face.y + S(4), face.w - S(56), sh };
+    SDL_Texture *fb = frost_strip_tex(ni->song, cv, strip.w, strip.h);
+    if (fb) SDL_RenderCopy(ren, fb, NULL, &strip);
+    sk_fill_round(strip.x, strip.y, strip.w, strip.h, S(12), st.light ? sk_a(K_WHITE, 150) : sk_a(K_BLACK, 120));
+    sk_fill_round(strip.x, strip.y, strip.w, sh / 2, S(12), sk_a(K_WHITE, 20));
+    sk_outline(strip.x, strip.y, strip.w, strip.h, S(12), 1, sk_a(st.card_border, 140));
+    SDL_Color ink = st.light ? (SDL_Color){ 31, 27, 22, 255 } : st.text;
+    sk_text_vc(F_M, ni->title, strip.x + S(12), strip.y, sh, strip.w - S(24), 0, ink);
+
+    /* Reel window: capsule cut-out hugging the reel window, centred in the free band */
+    const int ww = S(310), wh = S(96);
+    const int hw = ww + S(16), hh = wh + S(16);
+    const int zone_top = face.y + TS + G, zone_bot = y + h - M - HH - G;
+    const int hx = x + (w - hw) / 2;
+    const int hy = zone_top + (zone_bot - zone_top - hh) / 2;
+    sk_fill_round(hx, hy, hw, hh, hh / 2, well);
+    const int wx = hx + (hw - ww) / 2, wy = hy + (hh - wh) / 2;
+    sk_fill_round(wx - S(4), wy - S(4), ww + S(8), wh + S(8), (wh + S(8)) / 2, st.bg_alt);
+    sk_fill_round(wx, wy, ww, wh, wh / 2, (SDL_Color){ 13, 13, 13, 255 });
     float deg = (float)fmod(g_sk.spin_ms * 360.0 / 2200.0, 360.0);
     float p = (float)ni->frac;
     draw_reel(wx + S(56), wy + wh / 2, (int)(S(92) - S(44) * p), deg);
     draw_reel(wx + ww - S(56), wy + wh / 2, (int)(S(48) + S(44) * p), deg);
-    sk_fill(wx + S(56), wy + wh - S(8), ww - S(112), S(3), (SDL_Color){ 74, 54, 38, 255 });
-    sk_fill_round(wx, wy, ww, wh, S(48), sk_a(K_WHITE, 14));
+    sk_fill_round(wx, wy, ww, wh, wh / 2, sk_a(K_WHITE, 14));
 
-    /* Head opening + deck mechanism rising into it */
-    const int ox = x + S(170), oy = y + h - S(42), ow = S(250), oh = S(42);
-    sk_quad(ox + ow * 0.08f, oy, ox + ow * 0.92f, oy, ox + ow, oy + oh, ox, oy + oh, (SDL_Color){ 13, 13, 13, 255 });
-    sk_fill(ox + S(8), oy + S(4), ow - S(16), S(3), (SDL_Color){ 74, 54, 38, 255 });
+    /* Head opening: clean trapezoid well band (v3 width) below the tape strip, no cover behind
+     * it; the mechanism sits low so it is not fully embedded in the band */
+    const int ox = x + S(170), ow = S(250), oy = y + h - M - HH;
+    sk_fill(ox + S(8), oy + HH - S(10), ow - S(16), S(3), (SDL_Color){ 74, 54, 38, 255 }); /* tape strip low in the band */
+    sk_quad(ox + S(24), oy, ox + ow - S(24), oy, ox + ow, oy + HH, ox, oy + HH, well);
     float e = sk_ease_oc(g_sk.head);
     int off = (int)((1.0f - e) * S(30) + 0.5f);
-    SDL_Rect clip = { ox, oy, ow, oh };
+    /* Mechanism rides low: only a small slice stays visible above the shell bottom edge */
+    SDL_Rect clip = { ox, oy, ow, HH + S(10) };
     SDL_RenderSetClipRect(ren, &clip);
-    sk_fill_round(ox + S(40), oy + S(6) + off, S(30), S(40), S(3), (SDL_Color){ 138, 138, 138, 255 });
-    sk_fill_round(ox + S(106), oy + S(2) + off, S(38), S(44), S(4), (SDL_Color){ 201, 201, 201, 255 });
-    if (e > 0.95f) sk_fill(ox + S(108), oy + S(2), S(34), S(3), st.accent);
-    sk_disc(ox + S(196), oy + S(22) + off, S(14), (SDL_Color){ 34, 34, 34, 255 });
-    sk_ring(ox + S(196), oy + S(22) + off, S(14), S(4), (SDL_Color){ 85, 85, 85, 255 });
+    sk_fill_round(ox + S(40), oy + HH - S(2) + off, S(30), S(44), S(3), (SDL_Color){ 138, 138, 138, 255 });
+    sk_fill_round(ox + S(106), oy + HH - S(6) + off, S(38), S(48), S(4), (SDL_Color){ 201, 201, 201, 255 });
+    if (e > 0.95f) sk_fill(ox + S(108), oy + HH - S(6), S(34), S(3), st.accent);
+    sk_disc(ox + S(196), oy + HH + S(6) + off, S(14), (SDL_Color){ 34, 34, 34, 255 });
+    sk_ring(ox + S(196), oy + HH + S(6) + off, S(14), S(4), (SDL_Color){ 85, 85, 85, 255 });
     SDL_RenderSetClipRect(ren, NULL);
+
+    for (int k = 0; k < 4; k++) {
+        int sx = (k % 2) ? x + w - S(20) : x + S(20), sy = (k / 2) ? y + h - S(20) : y + S(20);
+        sk_disc(sx, sy, S(6), well);
+        sk_fill(sx - S(4), sy, S(9), 1, st.card_border);
+    }
+    sk_outline(x, y, w, h, R, S(2), st.card_border);
 }
 
 static void deck_key(int x, int y, int w, int h, int glyph, const char *lbl, float down, SDL_Color led) {
