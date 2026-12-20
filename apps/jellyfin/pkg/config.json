@@ -1,0 +1,10 @@
+{
+  "label": "Jellyfin",
+  "label.ch.lang": "Jellyfin 影音",
+  "icon": "icon.png",
+  "iconsel": "icon.png",
+  "launch": "launch.sh",
+  "brick_category": "media",
+  "brick_order": 3,
+  "description": "Lightweight Jellyfin video & offline client for Trimui Brick"
+}

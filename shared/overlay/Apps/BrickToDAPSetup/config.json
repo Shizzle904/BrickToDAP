@@ -1,0 +1,10 @@
+{
+  "label": "Install BrickToDAP",
+  "label.ch.lang": "安装 BrickToDAP",
+  "icon": "icon.png",
+  "iconsel": "icon.png",
+  "launch": "launch.sh",
+  "description": "Install the BrickToDAP Hi-Fi desktop and reboot (hold L2+R2 at boot for the stock UI)",
+  "brick_category": "hidden",
+  "brick_order": 98
+}

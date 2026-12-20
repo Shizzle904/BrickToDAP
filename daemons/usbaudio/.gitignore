@@ -1,0 +1,15 @@
+dist/
+usbaudio_ui
+usbaudio_daemon
+libasound_module_pcm_usbeq.so
+test_eq
+*.o
+*.log
+app.log
+build.log
+build_status.json
+__pycache__/
+*.pyc
+.vscode/
+.env
+sysroot_alsa/

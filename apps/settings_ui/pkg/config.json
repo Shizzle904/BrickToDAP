@@ -1,0 +1,8 @@
+{
+    "label": "系统设置",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "BrickToDAP Unified Settings (System / Tailscale / EQ / Bluetooth / Power)",
+    "brick_category": "hidden",
+    "brick_order": 5
+}

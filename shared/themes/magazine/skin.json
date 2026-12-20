@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "extends": "hifi-dark",
+  "meta": {
+    "id": "magazine",
+    "name": "杂志",
+    "name_en": "Magazine",
+    "author": "BrickToDAP",
+    "version": "2.0.0",
+    "order": 4,
+    "palette": "paper"
+  },
+  "layout": {
+    "home_layout": "magazine",
+    "topbar_style": "text",
+    "topbar_h": 64,
+    "card_radius": 4,
+    "item_radius": 4,
+    "icon_radius": 6,
+    "focus_ring_w": 3,
+    "home_show_mini_player": 0,
+    "home_show_wallpaper": 0,
+    "player_cover_radius": 4
+  },
+  "popup": {
+    "placement": "right_drawer",
+    "panel_radius": 10,
+    "open_anim": {
+      "effect": "slide_left",
+      "ease": "out_expo",
+      "duration_ms": 220,
+      "distance_px": 80
+    },
+    "close_anim": {
+      "effect": "fade",
+      "ease": "out_quad",
+      "duration_ms": 120
+    }
+  },
+  "animations": {
+    "focus_move": {
+      "effect": "scale",
+      "ease": "out_expo",
+      "duration_ms": 180,
+      "scale_from": 1.0,
+      "scale_to": 1.02
+    },
+    "cover_change": {
+      "effect": "fade",
+      "ease": "out_cubic",
+      "duration_ms": 450
+    }
+  },
+  "led": {
+    "idle": {
+      "effect": "breath",
+      "use_accent": 1,
+      "brightness_pct": 50,
+      "speed_ms": 3600
+    }
+  }
+}

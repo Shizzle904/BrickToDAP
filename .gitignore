@@ -1,0 +1,26 @@
+# Build outputs and intermediates (keep build/ tracked!)
+out/
+dist/
+obj/
+build/deps/
+build/assets/
+*.o
+*.a
+*.zip
+*.tar.gz
+*.img
+build_status.json
+build.log
+
+# IDE / Editor / Local cache
+.vscode/
+.idea/
+*.swp
+compile_commands.json
+__pycache__/
+*.pyc
+daemons/tailscale/pkg/bin/tailscale
+daemons/tailscale/pkg/bin/tailscaled
+
+# Local build-server settings (scripts/dockge_build.py)
+scripts/dockge.local.json

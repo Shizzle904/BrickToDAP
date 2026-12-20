@@ -1,0 +1,12 @@
+# JellyfinBrick configuration template
+# Copy to config.ini on your Trimui Brick (/mnt/SDCARD/Apps/Jellyfin/config.ini)
+
+server=http://192.168.1.100:8096
+username=your_username
+password=your_password
+
+# Optional settings:
+# download_dir=./downloads
+# quality=1              # 0=480p(1.2M), 1=540p(2.0M), 2=720p(3.2M), 3=Direct
+# download_mode=transcode # transcode (H.264+AAC+burned subs) or direct
+# sub_lang=zho

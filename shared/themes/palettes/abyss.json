@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "meta": {
+    "id": "abyss",
+    "name": "深海",
+    "name_en": "Abyss",
+    "light": 0,
+    "order": 6
+  },
+  "palette": {
+    "bg": "#07131AFF",
+    "bg_alt": "#0C1C25F0",
+    "bar": "#0A1820F0",
+    "card": "#10232DFF",
+    "card_sel": "#163240FF",
+    "card_border": "#20414FFF",
+    "focus_ring": "#FF8A6BFF",
+    "accent": "#FF8A6BFF",
+    "accent_2": "#5FD3C6FF",
+    "text": "#E8F3F5FF",
+    "text_sub": "#9DB9C1FF",
+    "text_muted": "#6C8A93FF",
+    "pill_bg": "#142A35FF",
+    "modal_bg": "#0F2029F7",
+    "modal_scrim": "#000000B0",
+    "ok": "#5FD3C6FF",
+    "warn": "#F2C46DFF",
+    "danger": "#FF6B6BFF",
+    "prog_track": "#1B3542FF",
+    "prog_fill": "#FF8A6BFF",
+    "vu_low": "#5FD3C6FF",
+    "vu_peak": "#FF8A6BFF"
+  }
+}

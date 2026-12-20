@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "extends": "hifi-dark",
+  "meta": {
+    "id": "turntable",
+    "name": "唱机",
+    "name_en": "Turntable",
+    "author": "BrickToDAP",
+    "version": "2.0.0",
+    "order": 1,
+    "palette": "vinyl"
+  },
+  "layout": {
+    "home_layout": "turntable",
+    "topbar_style": "icons",
+    "topbar_h": 64,
+    "card_radius": 14,
+    "item_radius": 10,
+    "icon_radius": 30,
+    "focus_ring_w": 2,
+    "home_show_mini_player": 0,
+    "home_show_wallpaper": 0,
+    "player_cover_radius": 14
+  },
+  "popup": {
+    "placement": "bottom_sheet",
+    "panel_radius": 20,
+    "open_anim": {
+      "effect": "slide_up",
+      "ease": "out_cubic",
+      "duration_ms": 240,
+      "distance_px": 60
+    },
+    "close_anim": {
+      "effect": "fade",
+      "ease": "out_quad",
+      "duration_ms": 120
+    }
+  },
+  "animations": {
+    "focus_move": {
+      "effect": "scale",
+      "ease": "in_out_quad",
+      "duration_ms": 240,
+      "scale_from": 1.0,
+      "scale_to": 1.0
+    },
+    "cover_change": {
+      "effect": "fade",
+      "ease": "out_cubic",
+      "duration_ms": 450
+    }
+  },
+  "led": {
+    "idle": {
+      "effect": "breath",
+      "use_accent": 1,
+      "brightness_pct": 50,
+      "speed_ms": 3600
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# Scripts and configs run on the device: keep LF even on Windows checkouts.
+* text=auto eol=lf
+*.so* binary
+*.ttf binary
+*.otf binary
+*.png binary
+*.jpg binary
+daemons/btaudio/pkg/bin/* binary

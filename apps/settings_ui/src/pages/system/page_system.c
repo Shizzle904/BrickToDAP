@@ -1,0 +1,945 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "page.h"
+#include "power_ctrl.h"
+#include "wifi_mgr.h"
+#include "brick_ipc.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+enum {
+    SYS_SUB_DISP = 0,
+    SYS_SUB_NET,
+    SYS_SUB_POWER,
+    SYS_SUB_COUNT
+};
+
+enum {
+    ROW_LANG = 100,
+    ROW_SKIN,
+    ROW_BRIGHTNESS,
+    ROW_DIM,
+    ROW_REDUCED_MOTION,
+    ROW_FN_ACTION,
+    ROW_F1_ACTION,
+    ROW_F2_ACTION,
+    ROW_PALETTE,
+
+    ROW_WIFI_TOGGLE = 200,
+    ROW_WIFI_SCAN,
+    ROW_USB_MTP,
+
+    ROW_SWITCH_STOCK = 300,
+    ROW_IDLE_TAKEOVER,
+    ROW_IDLE_DIM,
+    ROW_IDLE_SLEEP,
+    ROW_REBOOT,
+    ROW_POWEROFF
+};
+
+#define SYS_POP_MAX 16
+#define SYS_POP_VIS 7
+
+typedef struct {
+    int  id;
+    char label[104];
+    char value[112];
+    int  is_choice;
+    int  choice_count;
+    int  choice_idx;
+} SysRow;
+
+typedef struct {
+    int          inited;
+    int          sub_tab;
+    int          row_sel[SYS_SUB_COUNT];
+    int          row_scroll[SYS_SUB_COUNT];
+
+    int          sub_open;
+    int          sub_row_id;
+    int          sub_sel;
+    int          sub_cur;
+    int          sub_scroll;
+    uint32_t     sub_open_ms;
+
+    int          ap_picker_open;
+    BtWifiAp     aps[BT_MAX_WIFI_APS];
+    int          ap_count;
+    int          ap_sel;
+
+    BuKeyboard   kbd;
+    char         pending_ssid[64];
+
+    BuModal      modal;
+    int          modal_action; /* 1=stock, 2=reboot, 3=poweroff */
+
+    BuSkinMeta   skins[BU_MAX_SKINS];
+    int          skin_count;
+    BuPaletteMeta palettes[BU_MAX_PALETTES];
+    int          palette_count;
+    BtWifiStatus wifi;
+    int          mtp_active;
+    BpInputConfig icfg;
+    uint32_t     next_poll_ms;
+    BpIdleConfig idle;
+} SysPageState;
+
+static SysPageState g_sys;
+
+/* minutes; 0 = never */
+static const int DIM_MINS[] = { 0, 1, 2, 3, 5, 10, 15, 30 };
+static const int SLEEP_MINS[] = { 0, 1, 3, 5, 10, 15, 30, 60 };
+#define IDLE_CHOICES 8
+
+static int minutes_idx(const int *table, int minutes) {
+    int best = 0;
+    for (int i = 1; i < IDLE_CHOICES; i++) {
+        if (abs(table[i] - minutes) < abs(table[best] - minutes)) best = i;
+    }
+    return best;
+}
+
+static void find_usbmusic_script(char *out, size_t n) {
+    static const char *const CANDIDATES[] = {
+        "/mnt/SDCARD/System/bricktodap/scripts/usbmusic.sh",
+        "/mnt/SDCARD/Apps/BrickToDAP/scripts/usbmusic.sh",
+        "/mnt/SDCARD/Apps/SonataBrick/usbmusic.sh"
+    };
+    for (size_t i = 0; i < sizeof(CANDIDATES) / sizeof(CANDIDATES[0]); i++) {
+        if (access(CANDIDATES[i], F_OK) == 0) {
+            snprintf(out, n, "%s", CANDIDATES[i]);
+            return;
+        }
+    }
+    snprintf(out, n, "/mnt/SDCARD/System/bricktodap/scripts/usbmusic.sh");
+}
+
+static int run_usbmusic(const char *arg) {
+    char sp[256];
+    find_usbmusic_script(sp, sizeof(sp));
+    if (access(sp, F_OK) != 0) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/bin/sh", "sh", sp, arg, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) return -1;
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+/* Option order is shared with the Power page (power_ctrl.c) */
+static int fn_to_idx(BpFnAction a) { return power_ctrl_fn_index(a); }
+static BpFnAction idx_to_fn(int i) { return power_ctrl_fn_at(i); }
+static int qk_to_idx(BpQuickKeyAction a) { return power_ctrl_qk_index(a); }
+static BpQuickKeyAction idx_to_qk(int i) { return power_ctrl_qk_at(i); }
+
+static const char *choice_label_for_row(int row_id, int idx) {
+    int is_zh = (bu_lang_get() == BU_LANG_ZH);
+    if (row_id == ROW_LANG) {
+        return (idx == 1) ? "English" : "简体中文";
+    }
+    if (row_id == ROW_SKIN && idx >= 0 && idx < g_sys.skin_count) {
+        return bu_skin_display_name(&g_sys.skins[idx]);
+    }
+    if (row_id == ROW_PALETTE && idx >= 0 && idx < g_sys.palette_count) {
+        return bu_palette_display_name(&g_sys.palettes[idx]);
+    }
+    if (row_id == ROW_BRIGHTNESS && idx >= 0 && idx < BP_BL_LEVELS) {
+        static char bbuf[BP_BL_LEVELS][16];
+        snprintf(bbuf[idx], sizeof(bbuf[idx]), "%d / %d", idx + 1, BP_BL_LEVELS);
+        return bbuf[idx];
+    }
+    if ((row_id == ROW_IDLE_DIM || row_id == ROW_IDLE_SLEEP) && idx >= 0 && idx < IDLE_CHOICES) {
+        static char mbuf[2][IDLE_CHOICES][24];
+        int k = (row_id == ROW_IDLE_SLEEP);
+        int m = k ? SLEEP_MINS[idx] : DIM_MINS[idx];
+        if (m == 0) return k ? bu_tr("永不休眠", "Never sleep") : bu_tr("永不", "Never");
+        snprintf(mbuf[k][idx], sizeof(mbuf[k][idx]), "%d %s", m, bu_tr("分钟", "min"));
+        return mbuf[k][idx];
+    }
+    if (row_id == ROW_DIM || row_id == ROW_REDUCED_MOTION || row_id == ROW_IDLE_TAKEOVER ||
+        row_id == ROW_WIFI_TOGGLE || row_id == ROW_USB_MTP) {
+        return idx ? bu_tr("开启", "ON") : bu_tr("关闭", "OFF");
+    }
+    if (row_id == ROW_FN_ACTION) {
+        return power_ctrl_fn_label(idx_to_fn(idx), is_zh);
+    }
+    if (row_id == ROW_F1_ACTION || row_id == ROW_F2_ACTION) {
+        return power_ctrl_qk_label(idx_to_qk(idx), is_zh);
+    }
+    return "";
+}
+
+static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
+    int n = 0;
+    if (sub == SYS_SUB_DISP) {
+        const BuTheme *th = bu_theme_get_active();
+        if (n < max_rows) {
+            int li = (bu_lang_get() == BU_LANG_EN) ? 1 : 0;
+            SysRow *r = &rows[n++];
+            r->id = ROW_LANG;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("界面语言 (Language)", "Language"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_LANG, li));
+            r->is_choice = 1;
+            r->choice_count = 2;
+            r->choice_idx = li;
+        }
+        int sk_idx = 0;
+        for (int i = 0; i < g_sys.skin_count; i++) {
+            if (th && strcmp(g_sys.skins[i].id, th->meta.id) == 0) { sk_idx = i; break; }
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
+            r->id = ROW_SKIN;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("主题（布局与动效）", "Theme (Layout & Motion)"));
+            snprintf(r->value, sizeof(r->value), "%s",
+                     g_sys.skin_count > 0 ? bu_skin_display_name(&g_sys.skins[sk_idx])
+                                          : (th ? th->meta.id : "turntable"));
+            r->is_choice = (g_sys.skin_count > 1);
+            r->choice_count = (g_sys.skin_count > 0) ? g_sys.skin_count : 1;
+            r->choice_idx = sk_idx;
+        }
+        if (n < max_rows && g_sys.palette_count > 0) {
+            const char *cur_pal = bu_palette_active_id();
+            int pi = 0;
+            for (int i = 0; i < g_sys.palette_count; i++) {
+                if (cur_pal && strcmp(g_sys.palettes[i].id, cur_pal) == 0) { pi = i; break; }
+            }
+            SysRow *r = &rows[n++];
+            r->id = ROW_PALETTE;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("全局配色", "Colour Palette"));
+            snprintf(r->value, sizeof(r->value), "%s", bu_palette_display_name(&g_sys.palettes[pi]));
+            r->is_choice = (g_sys.palette_count > 1);
+            r->choice_count = g_sys.palette_count;
+            r->choice_idx = pi;
+        }
+        if (n < max_rows) {
+            int bl = bp_disp_get_brightness();
+            SysRow *r = &rows[n++];
+            r->id = ROW_BRIGHTNESS;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("屏幕亮度", "Display Brightness"));
+            snprintf(r->value, sizeof(r->value), "%d / %d", bp_bl_level_index(bl) + 1, BP_BL_LEVELS);
+            r->is_choice = 1;
+            r->choice_count = BP_BL_LEVELS;
+            r->choice_idx = bp_bl_level_index(bl);
+        }
+        if (n < max_rows) {
+            int dim = bp_dim_is_active() ? 1 : 0;
+            SysRow *r = &rows[n++];
+            r->id = ROW_DIM;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("暗室夜间遮罩", "Dim Night Mode"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_DIM, dim));
+            r->is_choice = 1;
+            r->choice_count = 2;
+            r->choice_idx = dim;
+        }
+        if (n < max_rows) {
+            int rm = (th && th->reduced_motion) ? 1 : 0;
+            SysRow *r = &rows[n++];
+            r->id = ROW_REDUCED_MOTION;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("减弱动画效果", "Reduced Motion"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_REDUCED_MOTION, rm));
+            r->is_choice = 1;
+            r->choice_count = 2;
+            r->choice_idx = rm;
+        }
+        if (n < max_rows) {
+            int fi = fn_to_idx(g_sys.icfg.fn_action);
+            SysRow *r = &rows[n++];
+            r->id = ROW_FN_ACTION;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("FN 物理拨杆动作", "FN Switch Action"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_FN_ACTION, fi));
+            r->is_choice = 1;
+            r->choice_count = power_ctrl_fn_count();
+            r->choice_idx = fi;
+        }
+        if (n < max_rows) {
+            int f1i = qk_to_idx(g_sys.icfg.f1_action);
+            SysRow *r = &rows[n++];
+            r->id = ROW_F1_ACTION;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("F1 快捷键动作", "F1 Quick Key"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_F1_ACTION, f1i));
+            r->is_choice = 1;
+            r->choice_count = power_ctrl_qk_count();
+            r->choice_idx = f1i;
+        }
+        if (n < max_rows) {
+            int f2i = qk_to_idx(g_sys.icfg.f2_action);
+            SysRow *r = &rows[n++];
+            r->id = ROW_F2_ACTION;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("F2 快捷键动作", "F2 Quick Key"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_F2_ACTION, f2i));
+            r->is_choice = 1;
+            r->choice_count = power_ctrl_qk_count();
+            r->choice_idx = f2i;
+        }
+    } else if (sub == SYS_SUB_NET) {
+        if (n < max_rows) {
+            int w_on = g_sys.wifi.enabled ? 1 : 0;
+            SysRow *r = &rows[n++];
+            r->id = ROW_WIFI_TOGGLE;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("Wi-Fi 无线开关", "Wi-Fi Radio"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_WIFI_TOGGLE, w_on));
+            r->is_choice = 1;
+            r->choice_count = 2;
+            r->choice_idx = w_on;
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
+            r->id = ROW_WIFI_SCAN;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("扫描并连接 Wi-Fi", "Scan & Connect Wi-Fi"));
+            if (g_sys.wifi.connected && g_sys.wifi.ssid[0]) {
+                snprintf(r->value, sizeof(r->value), "%s (%s)",
+                         g_sys.wifi.ssid, g_sys.wifi.ip[0] ? g_sys.wifi.ip : "OK");
+            } else {
+                snprintf(r->value, sizeof(r->value), "%s", bu_tr("扫描  \xE2\x80\xBA", "Scan  \xE2\x80\xBA"));
+            }
+            r->is_choice = 0;
+            r->choice_count = 0;
+            r->choice_idx = 0;
+        }
+        if (n < max_rows) {
+            int m_on = g_sys.mtp_active ? 1 : 0;
+            SysRow *r = &rows[n++];
+            r->id = ROW_USB_MTP;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("USB 音乐 MTP 传歌", "USB Music MTP Transfer"));
+            snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(ROW_USB_MTP, m_on));
+            r->is_choice = 1;
+            r->choice_count = 2;
+            r->choice_idx = m_on;
+        }
+    } else {
+        const struct { int id; const char *label; int count; int idx; } idle_rows[] = {
+            { ROW_IDLE_TAKEOVER, bu_tr("接管原厂休眠", "Override Stock Sleep"), 2, g_sys.idle.takeover },
+            { ROW_IDLE_DIM, bu_tr("无操作后暗屏", "Dim When Idle"), IDLE_CHOICES,
+              minutes_idx(DIM_MINS, g_sys.idle.dim_min) },
+            { ROW_IDLE_SLEEP, bu_tr("暗屏后深度休眠", "Then Deep Sleep After"), IDLE_CHOICES,
+              minutes_idx(SLEEP_MINS, g_sys.idle.sleep_min) },
+        };
+        for (int i = 0; i < 3 && n < max_rows; i++) {
+            SysRow *r = &rows[n++];
+            int stock = (i > 0 && !g_sys.idle.takeover);
+            r->id = idle_rows[i].id;
+            snprintf(r->label, sizeof(r->label), "%s", idle_rows[i].label);
+            snprintf(r->value, sizeof(r->value), "%s",
+                     stock ? bu_tr("由原厂控制", "Stock") : choice_label_for_row(r->id, idle_rows[i].idx));
+            r->is_choice = !stock;
+            r->choice_count = stock ? 0 : idle_rows[i].count;
+            r->choice_idx = idle_rows[i].idx;
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
+            r->id = ROW_SWITCH_STOCK;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("临时切回原厂 MainUI", "Temporary Stock MainUI"));
+            snprintf(r->value, sizeof(r->value), "%s", bu_tr("切换  \xE2\x80\xBA", "Switch  \xE2\x80\xBA"));
+            r->is_choice = 0;
+            r->choice_count = 0;
+            r->choice_idx = 0;
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
+            r->id = ROW_REBOOT;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("重启掌机", "Reboot System"));
+            snprintf(r->value, sizeof(r->value), "%s", bu_tr("重启  \xE2\x80\xBA", "Reboot  \xE2\x80\xBA"));
+            r->is_choice = 0;
+            r->choice_count = 0;
+            r->choice_idx = 0;
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
+            r->id = ROW_POWEROFF;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("安全关机", "Power Off"));
+            snprintf(r->value, sizeof(r->value), "%s", bu_tr("关机  \xE2\x80\xBA", "Shutdown  \xE2\x80\xBA"));
+            r->is_choice = 0;
+            r->choice_count = 0;
+            r->choice_idx = 0;
+        }
+    }
+    return n;
+}
+
+static void apply_row_choice(int row_id, int idx) {
+    if (row_id == ROW_LANG) {
+        (void)bu_lang_set(idx == 1 ? BU_LANG_EN : BU_LANG_ZH);
+        bu_toast_show(bu_tr("语言已切换为简体中文", "Language switched to English"), BU_TOAST_OK, 1500);
+    } else if (row_id == ROW_SKIN && idx >= 0 && idx < g_sys.skin_count) {
+        if (bu_theme_set_active_skin(g_sys.skins[idx].id) == 0) {
+            (void)bu_font_reload(bu_theme_get_active());
+            (void)bi_theme_bump_rev();
+            char msg[112];
+            snprintf(msg, sizeof(msg), "%s%s", bu_tr("主题已切换: ", "Theme: "),
+                     bu_skin_display_name(&g_sys.skins[idx]));
+            bu_toast_show(msg, BU_TOAST_OK, 1400);
+        }
+    } else if (row_id == ROW_PALETTE && idx >= 0 && idx < g_sys.palette_count) {
+        if (bu_palette_set_active(g_sys.palettes[idx].id) == 0) {
+            char msg[112];
+            snprintf(msg, sizeof(msg), "%s%s", bu_tr("配色已切换: ", "Palette: "),
+                     bu_palette_display_name(&g_sys.palettes[idx]));
+            bu_toast_show(msg, BU_TOAST_OK, 1400);
+        }
+    } else if (row_id == ROW_BRIGHTNESS && idx >= 0 && idx < BP_BL_LEVELS) {
+        bp_disp_set_user_brightness(bp_bl_level_value(idx));
+    } else if (row_id == ROW_DIM) {
+        bp_dim_set(idx != 0, 2, 165);
+    } else if (row_id == ROW_REDUCED_MOTION) {
+        bu_theme_set_reduced_motion(idx != 0);
+    } else if (row_id == ROW_FN_ACTION) {
+        g_sys.icfg.fn_action = idx_to_fn(idx);
+        (void)power_ctrl_save_input_conf(&g_sys.icfg);
+        bp_input_set_hold(bp_input_fn_state() && bp_fn_action_holds(g_sys.icfg.fn_action));
+    } else if (row_id == ROW_F1_ACTION) {
+        g_sys.icfg.f1_action = idx_to_qk(idx);
+        (void)power_ctrl_save_input_conf(&g_sys.icfg);
+    } else if (row_id == ROW_F2_ACTION) {
+        g_sys.icfg.f2_action = idx_to_qk(idx);
+        (void)power_ctrl_save_input_conf(&g_sys.icfg);
+    } else if (row_id == ROW_WIFI_TOGGLE) {
+        wifi_set_enabled(idx != 0);
+        wifi_get_status(&g_sys.wifi);
+        bu_toast_show(idx ? bu_tr("Wi-Fi 已开启", "Wi-Fi Enabled")
+                          : bu_tr("Wi-Fi 已关闭", "Wi-Fi Disabled"),
+                      BU_TOAST_INFO, 1200);
+    } else if (row_id == ROW_IDLE_TAKEOVER || row_id == ROW_IDLE_DIM || row_id == ROW_IDLE_SLEEP) {
+        if (row_id == ROW_IDLE_TAKEOVER) g_sys.idle.takeover = (idx != 0);
+        else if (idx >= 0 && idx < IDLE_CHOICES && row_id == ROW_IDLE_DIM) g_sys.idle.dim_min = DIM_MINS[idx];
+        else if (idx >= 0 && idx < IDLE_CHOICES) g_sys.idle.sleep_min = SLEEP_MINS[idx];
+        if (bp_idle_config_save(&g_sys.idle) != 0) {
+            bu_toast_show(bu_tr("休眠设置保存失败", "Could not save sleep settings"), BU_TOAST_ERR, 1500);
+        }
+    } else if (row_id == ROW_USB_MTP) {
+        int want = (idx != 0);
+        if (want != g_sys.mtp_active) {
+            if (run_usbmusic(want ? "start" : "stop") == 0) {
+                g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+                bu_toast_show(g_sys.mtp_active ? bu_tr("USB 音乐传歌已开启", "USB Music MTP ON")
+                                               : bu_tr("USB 音乐传歌已关闭", "USB Music MTP OFF"),
+                              BU_TOAST_OK, 1500);
+            } else {
+                bu_toast_show(bu_tr("USB 传歌脚本不可用", "USB MTP script unavailable"),
+                              BU_TOAST_ERR, 1500);
+            }
+        }
+    }
+}
+
+static void pop_sync_scroll(int cnt) {
+    if (cnt <= SYS_POP_VIS) { g_sys.sub_scroll = 0; return; }
+    if (g_sys.sub_sel < g_sys.sub_scroll) g_sys.sub_scroll = g_sys.sub_sel;
+    if (g_sys.sub_sel >= g_sys.sub_scroll + SYS_POP_VIS) {
+        g_sys.sub_scroll = g_sys.sub_sel - SYS_POP_VIS + 1;
+    }
+    int mx = cnt - SYS_POP_VIS;
+    if (g_sys.sub_scroll < 0) g_sys.sub_scroll = 0;
+    if (g_sys.sub_scroll > mx) g_sys.sub_scroll = mx;
+}
+
+static void ensure_row_visible(int sub, int total, int vis) {
+    if (total <= vis) { g_sys.row_scroll[sub] = 0; return; }
+    if (g_sys.row_sel[sub] < g_sys.row_scroll[sub]) {
+        g_sys.row_scroll[sub] = g_sys.row_sel[sub];
+    }
+    if (g_sys.row_sel[sub] >= g_sys.row_scroll[sub] + vis) {
+        g_sys.row_scroll[sub] = g_sys.row_sel[sub] - vis + 1;
+    }
+    if (g_sys.row_scroll[sub] < 0) g_sys.row_scroll[sub] = 0;
+}
+
+static const char *pg_title(void) {
+    return bu_tr("常规设置", "System");
+}
+
+static int pg_init(void) {
+    memset(&g_sys, 0, sizeof(g_sys));
+    g_sys.skin_count = bu_theme_list_skins(g_sys.skins, BU_MAX_SKINS);
+    g_sys.palette_count = bu_palette_list(g_sys.palettes, BU_MAX_PALETTES);
+    bp_input_get_config(&g_sys.icfg);
+    g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+    bp_idle_config_load(&g_sys.idle);
+    g_sys.inited = 1;
+    return 0;
+}
+
+static void pg_shutdown(void) {
+    g_sys.inited = 0;
+}
+
+static void pg_on_enter(void) {
+    g_sys.skin_count = bu_theme_list_skins(g_sys.skins, BU_MAX_SKINS);
+    g_sys.palette_count = bu_palette_list(g_sys.palettes, BU_MAX_PALETTES);
+    bp_input_get_config(&g_sys.icfg);
+    bp_idle_config_load(&g_sys.idle);
+    wifi_get_status(&g_sys.wifi);
+    g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+    g_sys.next_poll_ms = bp_now_ms() + 2000u;
+}
+
+static void pg_on_leave(void) {
+    g_sys.sub_open = 0;
+    g_sys.ap_picker_open = 0;
+    g_sys.kbd.open = 0;
+    g_sys.modal.open = 0;
+}
+
+static int pg_is_modal_active(void) {
+    return (g_sys.sub_open || g_sys.ap_picker_open || g_sys.kbd.open || g_sys.modal.open) ? 1 : 0;
+}
+
+static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
+    if (!ev) return 0;
+
+    if (g_sys.modal.open) {
+        BuModalResult mr = bu_modal_handle_input(&g_sys.modal, ev);
+        if (mr == BU_MODAL_RES_PRIMARY) {
+            if (g_sys.modal_action == 1) {
+                (void)power_ctrl_request_stock_mainui();
+                if (out_want_quit) *out_want_quit = 1;
+            } else if (g_sys.modal_action == 2) {
+                if (out_want_quit) *out_want_quit = 2; /* Reboot */
+            } else if (g_sys.modal_action == 3) {
+                if (out_want_quit) *out_want_quit = 3; /* Poweroff */
+            }
+            g_sys.modal_action = 0;
+        } else if (mr == BU_MODAL_RES_TERTIARY && g_sys.modal_action == 3) {
+            power_ctrl_stress_set_threads(0);
+            bi_player_preempt_others(BI_PLAYER_NONE);
+            bu_screen_off();
+            (void)bp_system_deep_sleep();
+            bu_toast_show(bu_tr("已从深度休眠唤醒", "Woke from Deep Sleep"), BU_TOAST_OK, 1800);
+            g_sys.modal_action = 0;
+        } else if (mr != BU_MODAL_RES_PENDING) {
+            g_sys.modal_action = 0;
+        }
+        return 1;
+    }
+
+    if (g_sys.kbd.open) {
+        BuKbdResult kr = bu_kbd_handle_input(&g_sys.kbd, ev);
+        if (kr == BU_KBD_RES_SUBMITTED) {
+            bu_toast_show(bu_tr("正在连接 Wi-Fi...", "Connecting Wi-Fi..."), BU_TOAST_INFO, 2500);
+            if (wifi_connect(g_sys.pending_ssid, g_sys.kbd.buf) == 0) {
+                wifi_get_status(&g_sys.wifi);
+                bu_toast_show(bu_tr("Wi-Fi 连接成功", "Wi-Fi Connected!"), BU_TOAST_OK, 1800);
+            } else {
+                bu_toast_show(bu_tr("Wi-Fi 连接失败", "Wi-Fi Connect Failed"), BU_TOAST_ERR, 1800);
+            }
+        }
+        return 1;
+    }
+
+    if (g_sys.ap_picker_open) {
+        if (ev->kind == BP_EV_DIR_PRESS && g_sys.ap_count > 0) {
+            if (ev->btn == BP_BTN_UP)   g_sys.ap_sel = (g_sys.ap_sel - 1 + g_sys.ap_count) % g_sys.ap_count;
+            if (ev->btn == BP_BTN_DOWN) g_sys.ap_sel = (g_sys.ap_sel + 1) % g_sys.ap_count;
+        } else if (ev->kind == BP_EV_PRESS) {
+            if (ev->btn == BP_BTN_B) {
+                g_sys.ap_picker_open = 0;
+            } else if (ev->btn == BP_BTN_A && g_sys.ap_count > 0) {
+                const BtWifiAp *ap = &g_sys.aps[g_sys.ap_sel];
+                snprintf(g_sys.pending_ssid, sizeof(g_sys.pending_ssid), "%s", ap->ssid);
+                g_sys.ap_picker_open = 0;
+                if (ap->secured) {
+                    char title[112];
+                    snprintf(title, sizeof(title), "%s: %s",
+                             bu_tr("输入 Wi-Fi 密码", "Wi-Fi Password"), ap->ssid);
+                    bu_kbd_init(&g_sys.kbd, title, "", 64, 0);
+                } else {
+                    if (wifi_connect(ap->ssid, "") == 0) {
+                        wifi_get_status(&g_sys.wifi);
+                        bu_toast_show(bu_tr("Wi-Fi 连接成功", "Wi-Fi Connected!"), BU_TOAST_OK, 1800);
+                    } else {
+                        bu_toast_show(bu_tr("Wi-Fi 连接失败", "Wi-Fi Connect Failed"), BU_TOAST_ERR, 1800);
+                    }
+                }
+            }
+        }
+        return 1;
+    }
+
+    SysRow rows[16];
+    int n = build_sub_rows(g_sys.sub_tab, rows, 16);
+    if (n > 0 && g_sys.row_sel[g_sys.sub_tab] >= n) g_sys.row_sel[g_sys.sub_tab] = n - 1;
+
+    if (g_sys.sub_open) {
+        const SysRow *target = NULL;
+        for (int i = 0; i < n; i++) {
+            if (rows[i].id == g_sys.sub_row_id) { target = &rows[i]; break; }
+        }
+        if (!target || !target->is_choice || target->choice_count <= 1) {
+            g_sys.sub_open = 0;
+            return 1;
+        }
+        int cn = target->choice_count;
+        if (ev->kind == BP_EV_DIR_PRESS) {
+            if (ev->btn == BP_BTN_UP || ev->btn == BP_BTN_LEFT) {
+                g_sys.sub_sel = (g_sys.sub_sel - 1 + cn) % cn;
+                pop_sync_scroll(cn);
+            } else if (ev->btn == BP_BTN_DOWN || ev->btn == BP_BTN_RIGHT) {
+                g_sys.sub_sel = (g_sys.sub_sel + 1) % cn;
+                pop_sync_scroll(cn);
+            }
+        } else if (ev->kind == BP_EV_PRESS) {
+            if (ev->btn == BP_BTN_L2) {
+                g_sys.sub_sel = (g_sys.sub_sel - 1 + cn) % cn;
+                pop_sync_scroll(cn);
+            } else if (ev->btn == BP_BTN_R2) {
+                g_sys.sub_sel = (g_sys.sub_sel + 1) % cn;
+                pop_sync_scroll(cn);
+            } else if (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU) {
+                g_sys.sub_open = 0;
+            } else if (ev->btn == BP_BTN_A) {
+                apply_row_choice(target->id, g_sys.sub_sel);
+                g_sys.sub_open = 0;
+            }
+        }
+        return 1;
+    }
+
+    if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
+        g_sys.sub_tab = (g_sys.sub_tab + 1) % SYS_SUB_COUNT;
+        if (g_sys.sub_tab == SYS_SUB_NET) {
+            wifi_get_status(&g_sys.wifi);
+            g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+        }
+        return 1;
+    }
+
+    const int vis_rows = (g_sys.sub_tab == SYS_SUB_DISP) ? 6 : 5;
+
+    if (ev->kind == BP_EV_DIR_PRESS && n > 0) {
+        int sel = g_sys.row_sel[g_sys.sub_tab];
+        if (ev->btn == BP_BTN_UP) {
+            g_sys.row_sel[g_sys.sub_tab] = (sel - 1 + n) % n;
+            ensure_row_visible(g_sys.sub_tab, n, vis_rows);
+            return 1;
+        }
+        if (ev->btn == BP_BTN_DOWN) {
+            g_sys.row_sel[g_sys.sub_tab] = (sel + 1) % n;
+            ensure_row_visible(g_sys.sub_tab, n, vis_rows);
+            return 1;
+        }
+        if ((ev->btn == BP_BTN_LEFT || ev->btn == BP_BTN_RIGHT) && rows[sel].is_choice) {
+            int cn = rows[sel].choice_count;
+            int delta = (ev->btn == BP_BTN_RIGHT) ? 1 : -1;
+            int nidx = (rows[sel].choice_idx + delta + cn) % cn;
+            apply_row_choice(rows[sel].id, nidx);
+            return 1;
+        }
+    } else if (ev->kind == BP_EV_PRESS) {
+        if ((ev->btn == BP_BTN_L2 || ev->btn == BP_BTN_R2) && n > 0) {
+            int sel = g_sys.row_sel[g_sys.sub_tab];
+            if (rows[sel].is_choice) {
+                int cn = rows[sel].choice_count;
+                int delta = (ev->btn == BP_BTN_R2) ? 1 : -1;
+                int nidx = (rows[sel].choice_idx + delta + cn) % cn;
+                apply_row_choice(rows[sel].id, nidx);
+            }
+            return 1;
+        }
+        if (ev->btn == BP_BTN_B) {
+            return 0; /* Hand back to settings_ui main to exit cleanly */
+        }
+        if (ev->btn == BP_BTN_A && n > 0) {
+            int sel = g_sys.row_sel[g_sys.sub_tab];
+            const SysRow *r = &rows[sel];
+            if (r->is_choice && r->choice_count > 1) {
+                g_sys.sub_open = 1;
+                g_sys.sub_row_id = r->id;
+                g_sys.sub_cur = r->choice_idx;
+                g_sys.sub_sel = r->choice_idx;
+                g_sys.sub_scroll = 0;
+                pop_sync_scroll(r->choice_count);
+                g_sys.sub_open_ms = bp_now_ms();
+                return 1;
+            }
+            if (r->id == ROW_WIFI_SCAN) {
+                bu_toast_show(bu_tr("正在扫描 Wi-Fi...", "Scanning Wi-Fi..."), BU_TOAST_INFO, 1200);
+                g_sys.ap_count = wifi_scan(g_sys.aps, BT_MAX_WIFI_APS);
+                g_sys.ap_sel = 0;
+                if (g_sys.ap_count > 0) {
+                    g_sys.ap_picker_open = 1;
+                } else {
+                    bu_toast_show(bu_tr("未扫描到可用 Wi-Fi", "No Wi-Fi networks found"), BU_TOAST_WARN, 1600);
+                }
+            } else if (r->id == ROW_SWITCH_STOCK) {
+                g_sys.modal_action = 1;
+                bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM,
+                              bu_tr("临时切回原厂 MainUI？", "Switch to Stock MainUI?"),
+                              bu_tr("仅本次会话有效，重启掌机将自动回到 BrickToDAP。",
+                                    "Temporary session override for testing Stock UI. Reboot restores BrickToDAP."),
+                              bu_tr("切换", "Switch"), bu_tr("取消", "Cancel"));
+            } else if (r->id == ROW_REBOOT) {
+                g_sys.modal_action = 2;
+                bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM,
+                              bu_tr("确认重启掌机？", "Reboot Device?"),
+                              bu_tr("重启前将安全停止音频播放与后台服务。",
+                                    "BrickToDAP will stop audio/services cleanly before rebooting."),
+                              bu_tr("重启", "Reboot"), bu_tr("取消", "Cancel"));
+            } else if (r->id == ROW_POWEROFF) {
+                g_sys.modal_action = 3;
+                bu_modal_open_poweroff(&g_sys.modal);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int pg_update(uint32_t now_ms) {
+    if (g_sys.sub_tab == SYS_SUB_NET && now_ms >= g_sys.next_poll_ms) {
+        g_sys.next_poll_ms = now_ms + 3000u;
+        int prev_mtp = g_sys.mtp_active;
+        BtWifiStatus prev_w = g_sys.wifi;
+        g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+        wifi_get_status(&g_sys.wifi);
+        return (prev_mtp != g_sys.mtp_active || memcmp(&prev_w, &g_sys.wifi, sizeof(prev_w)) != 0);
+    }
+    return 0;
+}
+
+static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) {
+    if (total <= vis || h < 24) return;
+    const BuTheme *th = bu_theme_get_active();
+    bu_fill_round_rect(x, y, 6, h, 3, th->colors[BU_COL_CARD]);
+    int th_h = (h * vis) / total;
+    if (th_h < 20) th_h = 20;
+    int max_off = total - vis;
+    int th_y = y + ((h - th_h) * offset) / (max_off > 0 ? max_off : 1);
+    bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
+}
+
+static void render_subtabs(const BuTheme *th) {
+    const char *names[SYS_SUB_COUNT] = {
+        bu_tr("显示与输入", "Display & Input"),
+        bu_tr("Wi-Fi 与传输", "Wi-Fi & MTP"),
+        bu_tr("系统操作", "System Power")
+    };
+    int tw = 190;
+    int gap = 10;
+    for (int i = 0; i < SYS_SUB_COUNT; i++) {
+        int x = SU_CONTENT_X + i * (tw + gap);
+        int act = (i == g_sys.sub_tab);
+        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
+                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
+        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
+                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
+        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 8, SU_CONTENT_Y, 38, tw - 16,
+                             BU_ALIGN_CENTER,
+                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
+    }
+    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("SELECT 切子页", "SELECT Subtab"),
+                         SU_CONTENT_X + SU_CONTENT_W - 190, SU_CONTENT_Y, 38, 190,
+                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
+}
+
+static void pg_render(uint32_t now_ms) {
+    const BuTheme *th = bu_theme_get_active();
+    render_subtabs(th);
+
+    int ly = SU_CONTENT_Y + 48;
+    int lh = SU_CONTENT_H - 48;
+
+    if (g_sys.sub_tab == SYS_SUB_NET) {
+        int hy = ly, hh = 96;
+        bu_fill_round_rect(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
+        bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
+        char l1[192], l2[192];
+        if (g_sys.wifi.connected) {
+            snprintf(l1, sizeof(l1), "%s: %s   |   IP: %s",
+                     bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"),
+                     g_sys.wifi.ssid[0] ? g_sys.wifi.ssid : "--",
+                     g_sys.wifi.ip[0] ? g_sys.wifi.ip : "--");
+        } else {
+            snprintf(l1, sizeof(l1), "%s: %s",
+                     bu_tr("Wi-Fi 状态", "Wi-Fi Status"),
+                     g_sys.wifi.enabled ? bu_tr("已开启 (未连接)", "ON (Disconnected)")
+                                        : bu_tr("已关闭", "OFF"));
+        }
+        snprintf(l2, sizeof(l2), "%s: %s",
+                 bu_tr("USB 音乐 MTP 挂载 (/mnt/SDCARD/Music)", "USB Music MTP Mount (/mnt/SDCARD/Music)"),
+                 g_sys.mtp_active ? bu_tr("已开启", "ACTIVE") : bu_tr("关闭", "OFF"));
+        bu_draw_text(BU_FONT_S, l1, SU_CONTENT_X + 18, hy + 16, SU_CONTENT_W - 36, BU_ALIGN_LEFT,
+                     g_sys.wifi.connected ? th->colors[BU_COL_OK] : th->colors[BU_COL_TEXT]);
+        bu_draw_text(BU_FONT_XS, l2, SU_CONTENT_X + 18, hy + 56, SU_CONTENT_W - 36, BU_ALIGN_LEFT,
+                     g_sys.mtp_active ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_TEXT_SUB]);
+        ly = hy + hh + 12;
+        lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
+    } else if (g_sys.sub_tab == SYS_SUB_POWER) {
+        int hy = ly, hh = 86;
+        bu_fill_round_rect(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
+        bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
+        bu_draw_text(BU_FONT_S, bu_tr("全局系统电源与桌面控制", "Global System Power & Desktop Control"),
+                     SU_CONTENT_X + 18, hy + 14, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
+        bu_draw_text(BU_FONT_XS, bu_tr("切回原厂 MainUI 仅本次会话有效；关机或重启前会自动退出音频并同步配置。",
+                                       "Stock MainUI switch is session-only; Reboot/Poweroff flushes audio & configs cleanly."),
+                     SU_CONTENT_X + 18, hy + 48, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_SUB]);
+        ly = hy + hh + 12;
+        lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
+    }
+
+    bu_fill_round_rect(SU_CONTENT_X, ly, SU_CONTENT_W, lh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
+    bu_draw_round_outline(SU_CONTENT_X, ly, SU_CONTENT_W, lh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
+
+    SysRow rows[16];
+    int n = build_sub_rows(g_sys.sub_tab, rows, 16);
+    int vis = (g_sys.sub_tab == SYS_SUB_DISP) ? 6 : 5;
+    int first = g_sys.row_scroll[g_sys.sub_tab];
+    if (first > n - vis) first = (n > vis) ? (n - vis) : 0;
+    if (first < 0) first = 0;
+
+    int row_h = (lh - 24 - (vis - 1) * 8) / vis;
+    if (row_h > 68) row_h = 68;
+    int sel = g_sys.row_sel[g_sys.sub_tab];
+    if (sel >= n) sel = (n > 0) ? (n - 1) : 0;
+
+    for (int k = 0; k < vis; k++) {
+        int i = first + k;
+        if (i >= n) break;
+        int ry = ly + 12 + k * (row_h + 8);
+        int rx = SU_CONTENT_X + 14;
+        int rw = SU_CONTENT_W - (n > vis ? 40 : 28);
+        int is_sel = (i == sel);
+
+        bu_fill_round_rect(rx, ry, rw, row_h, 10,
+                           is_sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
+        if (is_sel) {
+            bu_draw_round_outline(rx, ry, rw, row_h, 10, 2, th->colors[BU_COL_FOCUS_RING]);
+        }
+        int vw = rows[i].is_choice ? 290 : 300;
+        if (vw > rw / 2) vw = rw / 2;
+        bu_draw_text_vcenter(BU_FONT_M, rows[i].label, rx + 18, ry, row_h, rw - vw - 36,
+                             BU_ALIGN_LEFT,
+                             is_sel ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
+        if (rows[i].is_choice) {
+            char disp[128];
+            snprintf(disp, sizeof(disp), "< %s >", rows[i].value);
+            bu_draw_text_vcenter(BU_FONT_S, disp, rx + rw - vw - 14, ry, row_h, vw,
+                                 BU_ALIGN_RIGHT,
+                                 is_sel ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_ACCENT_2]);
+        } else {
+            bu_draw_text_vcenter(BU_FONT_S, rows[i].value, rx + rw - vw - 14, ry, row_h, vw,
+                                 BU_ALIGN_RIGHT, th->colors[BU_COL_ACCENT]);
+        }
+    }
+    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, first, vis, n);
+
+    if (g_sys.sub_open) {
+        const SysRow *target = NULL;
+        for (int i = 0; i < n; i++) {
+            if (rows[i].id == g_sys.sub_row_id) { target = &rows[i]; break; }
+        }
+        if (target && target->is_choice && target->choice_count > 1) {
+            const BuPopupStyle *ps = &th->popup;
+            BuAnimEval sev;
+            bu_anim_eval(&ps->open_anim, now_ms - g_sys.sub_open_ms, th->reduced_motion, &sev);
+
+            bu_draw_modal_backdrop(sev.alpha_mul);
+
+            int cn = target->choice_count;
+            int pv = cn < SYS_POP_VIS ? cn : SYS_POP_VIS;
+            int srow_h = 50;
+            int mw = 540;
+            int mh = 78 + pv * (srow_h + 6) + 40;
+            int mx = (BU_SCREEN_W - mw) / 2;
+            int my = (BU_SCREEN_H - mh) / 2;
+            int ax, ay, aw, ah;
+            bu_anim_apply_rect(&sev, mx, my, mw, mh, &ax, &ay, &aw, &ah);
+
+            BuColor pbg = th->colors[BU_COL_MODAL_BG];
+            pbg.a = (uint8_t)((float)pbg.a * sev.alpha_mul);
+            bu_fill_round_rect(ax, ay, aw, ah, ps->panel_radius, pbg);
+            bu_draw_round_outline(ax, ay, aw, ah, ps->panel_radius, 2, th->colors[BU_COL_FOCUS_RING]);
+            bu_draw_text(BU_FONT_M, target->label, ax + 22, ay + 18, aw - 44,
+                         BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
+
+            for (int k = 0; k < pv; k++) {
+                int c = g_sys.sub_scroll + k;
+                if (c >= cn) break;
+                int cy = ay + 66 + k * (srow_h + 6);
+                int foc = (c == g_sys.sub_sel);
+                int act = (c == target->choice_idx);
+                bu_fill_round_rect(ax + 20, cy, aw - 40, srow_h, 9,
+                                   foc ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
+                if (foc) bu_draw_round_outline(ax + 20, cy, aw - 40, srow_h, 9, 2, th->colors[BU_COL_FOCUS_RING]);
+                bu_draw_text_vcenter(BU_FONT_S, choice_label_for_row(target->id, c),
+                                     ax + 34, cy, srow_h, aw - 130, BU_ALIGN_LEFT,
+                                     foc ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
+                if (act) {
+                    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("[当前]", "[ON]"), ax + aw - 96, cy, srow_h, 62,
+                                         BU_ALIGN_RIGHT, th->colors[BU_COL_ACCENT]);
+                }
+            }
+            bu_draw_text(BU_FONT_XS, bu_tr("A: 确认   B: 取消", "A: Confirm   B: Cancel"),
+                         ax + 20, ay + ah - 28, aw - 40, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_MUTED]);
+        }
+    }
+
+    if (g_sys.ap_picker_open) {
+        bu_draw_modal_backdrop(1.0f);
+        int px = 160, py = 90, pw = 704, ph = 588;
+        bu_fill_round_rect(px, py, pw, ph, th->popup.panel_radius, th->colors[BU_COL_MODAL_BG]);
+        bu_draw_round_outline(px, py, pw, ph, th->popup.panel_radius, 2, th->colors[BU_COL_FOCUS_RING]);
+        bu_draw_text(BU_FONT_L, bu_tr("选择 Wi-Fi 网络", "Select Wi-Fi Network"),
+                     px + 24, py + 18, pw - 48, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
+
+        int pv = 8;
+        int first_ap = (g_sys.ap_sel >= pv) ? (g_sys.ap_sel - pv + 1) : 0;
+        for (int i = first_ap; i < g_sys.ap_count && (i - first_ap) < pv; i++) {
+            int ay = py + 72 + (i - first_ap) * 56;
+            int foc = (i == g_sys.ap_sel);
+            bu_fill_round_rect(px + 20, ay, pw - 40, 48, 9,
+                               foc ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
+            if (foc) bu_draw_round_outline(px + 20, ay, pw - 40, 48, 9, 2, th->colors[BU_COL_FOCUS_RING]);
+            char info[64];
+            snprintf(info, sizeof(info), "%s  %ddBm", g_sys.aps[i].secured ? "WPA" : bu_tr("开放", "OPEN"),
+                     g_sys.aps[i].rssi);
+            bu_draw_text_vcenter(BU_FONT_S, g_sys.aps[i].ssid, px + 34, ay, 48, pw - 220,
+                                 BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
+            bu_draw_text_vcenter(BU_FONT_XS, info, px + pw - 190, ay, 48, 150,
+                                 BU_ALIGN_RIGHT, th->colors[BU_COL_ACCENT_2]);
+        }
+        bu_draw_text(BU_FONT_XS, bu_tr("A: 连接   B: 取消", "A: Connect   B: Cancel"),
+                     px + 20, py + ph - 30, pw - 40, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_MUTED]);
+    }
+
+    if (g_sys.kbd.open)   bu_kbd_render(&g_sys.kbd);
+    if (g_sys.modal.open) bu_modal_render(&g_sys.modal, now_ms);
+}
+
+static int pg_get_hints(BuHintItem *out, int max_n) {
+    if (!out || max_n < 4) return 0;
+    out[0].key_label = "L1/R1";
+    out[0].action_label = bu_tr("切换模块", "Page");
+    out[1].key_label = "SELECT";
+    out[1].action_label = bu_tr("子视图", "Subtab");
+    out[2].key_label = "L2/R2 · A";
+    out[2].action_label = bu_tr("快切/选择", "Step/Pick");
+    out[3].key_label = "B";
+    out[3].action_label = bu_tr("返回桌面", "Desktop");
+    return 4;
+}
+
+static const SuPage k_system_page = {
+    .id = SU_PAGE_SYSTEM,
+    .title = pg_title,
+    .init = pg_init,
+    .shutdown = pg_shutdown,
+    .on_enter = pg_on_enter,
+    .on_leave = pg_on_leave,
+    .handle_input = pg_handle_input,
+    .update = pg_update,
+    .render = pg_render,
+    .get_hints = pg_get_hints,
+    .is_modal_active = pg_is_modal_active
+};
+
+const SuPage *su_page_system(void) {
+    return &k_system_page;
+}

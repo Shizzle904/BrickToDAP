@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "meta": {
+    "id": "vinyl",
+    "name": "黑胶",
+    "name_en": "Vinyl",
+    "light": 0,
+    "order": 1
+  },
+  "palette": {
+    "bg": "#0F0C09FF",
+    "bg_alt": "#17120DF0",
+    "bar": "#130F0BF0",
+    "card": "#1D1712FF",
+    "card_sel": "#2A2016FF",
+    "card_border": "#3B2E21FF",
+    "focus_ring": "#D9A75BFF",
+    "accent": "#D9A75BFF",
+    "accent_2": "#EBD3A4FF",
+    "text": "#F5ECDDFF",
+    "text_sub": "#BBA78BFF",
+    "text_muted": "#8A7A64FF",
+    "pill_bg": "#241C14FF",
+    "modal_bg": "#1A1410F7",
+    "modal_scrim": "#000000A8",
+    "ok": "#9AD49AFF",
+    "warn": "#E8B04BFF",
+    "danger": "#E8735AFF",
+    "prog_track": "#30261BFF",
+    "prog_fill": "#D9A75BFF",
+    "vu_low": "#D9A75BFF",
+    "vu_peak": "#FF7A3DFF"
+  }
+}

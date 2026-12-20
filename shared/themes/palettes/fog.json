@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "meta": {
+    "id": "fog",
+    "name": "雾蓝",
+    "name_en": "Fog",
+    "light": 1,
+    "order": 7
+  },
+  "palette": {
+    "bg": "#E6EBF0FF",
+    "bg_alt": "#DCE3EAF0",
+    "bar": "#EEF2F6F2",
+    "card": "#F5F8FBFF",
+    "card_sel": "#FFFFFFFF",
+    "card_border": "#C3CDD8FF",
+    "focus_ring": "#1F4E79FF",
+    "accent": "#1F4E79FF",
+    "accent_2": "#B4572EFF",
+    "text": "#15202BFF",
+    "text_sub": "#44515EFF",
+    "text_muted": "#66727EFF",
+    "pill_bg": "#DDE4EBFF",
+    "modal_bg": "#F5F8FBF8",
+    "modal_scrim": "#15202B4D",
+    "ok": "#2E7D5BFF",
+    "warn": "#A86A12FF",
+    "danger": "#B3362CFF",
+    "prog_track": "#CAD3DCFF",
+    "prog_fill": "#1F4E79FF",
+    "vu_low": "#1F4E79FF",
+    "vu_peak": "#B4572EFF"
+  }
+}

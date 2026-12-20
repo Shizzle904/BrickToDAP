@@ -1,0 +1,10 @@
+{
+  "label": "Restore Stock UI",
+  "label.ch.lang": "恢复原厂桌面",
+  "icon": "icon.png",
+  "iconsel": "icon.png",
+  "launch": "launch.sh",
+  "description": "Put the stock TrimUI launcher back as the boot UI and reboot (BrickToDAP files stay on the SD card)",
+  "brick_category": "tools",
+  "brick_order": 90
+}

@@ -1,0 +1,24 @@
+# Build outputs & binaries
+build/
+dist/
+jellyfin
+test_api
+*.o
+*.log
+app.log
+build.log
+build_status.json
+
+# Runtime assets, credentials & offline downloads
+pkg/bin/ffmpeg
+pkg/config.ini
+pkg/session.ini
+config.ini
+session.ini
+jellyfin.cfg
+downloads/
+
+# Python / IDE
+__pycache__/
+*.pyc
+.vscode/

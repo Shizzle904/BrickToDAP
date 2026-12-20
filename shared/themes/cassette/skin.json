@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "extends": "hifi-dark",
+  "meta": {
+    "id": "cassette",
+    "name": "磁带机",
+    "name_en": "Cassette Deck",
+    "author": "BrickToDAP",
+    "version": "2.0.0",
+    "order": 3,
+    "palette": "vinyl"
+  },
+  "layout": {
+    "home_layout": "cassette",
+    "topbar_style": "counter",
+    "topbar_h": 64,
+    "card_radius": 10,
+    "item_radius": 6,
+    "icon_radius": 10,
+    "focus_ring_w": 2,
+    "home_show_mini_player": 0,
+    "home_show_wallpaper": 0,
+    "player_cover_radius": 10
+  },
+  "popup": {
+    "placement": "top_drop",
+    "panel_radius": 10,
+    "open_anim": {
+      "effect": "slide_down",
+      "ease": "out_quad",
+      "duration_ms": 160,
+      "distance_px": 48
+    },
+    "close_anim": {
+      "effect": "fade",
+      "ease": "out_quad",
+      "duration_ms": 120
+    }
+  },
+  "animations": {
+    "focus_move": {
+      "effect": "slide_down",
+      "ease": "out_quad",
+      "duration_ms": 90,
+      "distance_px": 4
+    },
+    "cover_change": {
+      "effect": "fade",
+      "ease": "out_cubic",
+      "duration_ms": 450
+    }
+  },
+  "led": {
+    "idle": {
+      "effect": "breath",
+      "use_accent": 1,
+      "brightness_pct": 50,
+      "speed_ms": 3600
+    }
+  }
+}

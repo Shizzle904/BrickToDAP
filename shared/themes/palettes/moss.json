@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "meta": {
+    "id": "moss",
+    "name": "苔原",
+    "name_en": "Moss",
+    "light": 0,
+    "order": 5
+  },
+  "palette": {
+    "bg": "#10140FFF",
+    "bg_alt": "#161C15F0",
+    "bar": "#131812F0",
+    "card": "#1B2219FF",
+    "card_sel": "#26301FFF",
+    "card_border": "#34412DFF",
+    "focus_ring": "#B5C97AFF",
+    "accent": "#B5C97AFF",
+    "accent_2": "#D8A657FF",
+    "text": "#EEF0E6FF",
+    "text_sub": "#AEB8A0FF",
+    "text_muted": "#7E8A72FF",
+    "pill_bg": "#20281DFF",
+    "modal_bg": "#192017F7",
+    "modal_scrim": "#000000A8",
+    "ok": "#8FD19EFF",
+    "warn": "#E5B567FF",
+    "danger": "#E58A7AFF",
+    "prog_track": "#2C3627FF",
+    "prog_fill": "#B5C97AFF",
+    "vu_low": "#B5C97AFF",
+    "vu_peak": "#D8A657FF"
+  }
+}

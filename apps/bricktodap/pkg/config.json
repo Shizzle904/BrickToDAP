@@ -1,0 +1,9 @@
+{
+  "label": "BrickToDAP",
+  "label.ch.lang": "BrickToDAP 桌面",
+  "icon": "icon.png",
+  "launch": "launch.sh",
+  "description": "Pure Hi-Fi DAP Desktop Shell for Trimui Brick",
+  "brick_category": "hidden",
+  "brick_order": 99
+}

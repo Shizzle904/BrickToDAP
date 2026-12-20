@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "extends": "hifi-dark",
+  "meta": {
+    "id": "petal",
+    "name": "花信",
+    "name_en": "Petals",
+    "author": "BrickToDAP",
+    "version": "2.0.0",
+    "order": 5,
+    "palette": "sakura"
+  },
+  "layout": {
+    "home_layout": "petal",
+    "topbar_style": "island",
+    "topbar_h": 64,
+    "card_radius": 22,
+    "item_radius": 14,
+    "icon_radius": 50,
+    "focus_ring_w": 2,
+    "home_show_mini_player": 0,
+    "home_show_wallpaper": 0,
+    "player_cover_radius": 22
+  },
+  "popup": {
+    "placement": "center",
+    "panel_radius": 24,
+    "open_anim": {
+      "effect": "zoom_fade",
+      "ease": "out_back",
+      "duration_ms": 320,
+      "scale_from": 0.9,
+      "scale_to": 1.0
+    },
+    "close_anim": {
+      "effect": "fade",
+      "ease": "out_quad",
+      "duration_ms": 120
+    }
+  },
+  "animations": {
+    "focus_move": {
+      "effect": "scale",
+      "ease": "out_back",
+      "duration_ms": 320,
+      "scale_from": 1.0,
+      "scale_to": 1.06
+    },
+    "cover_change": {
+      "effect": "fade",
+      "ease": "out_cubic",
+      "duration_ms": 450
+    }
+  },
+  "led": {
+    "idle": {
+      "effect": "breath",
+      "use_accent": 1,
+      "brightness_pct": 50,
+      "speed_ms": 3600
+    }
+  }
+}
