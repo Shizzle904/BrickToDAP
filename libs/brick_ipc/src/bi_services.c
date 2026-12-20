@@ -817,6 +817,30 @@ int bi_powertuner_send_cmd(const char *cmd) {
     return bi_send_ctl_cmd(p, cmd);
 }
 
+static int json_uint(const char *json, const char *key, int *out) {
+    const char *p = strstr(json, key);
+    if (!p) return -1;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == ':') p++;
+    if (*p < '0' || *p > '9') return -1;
+    *out = atoi(p);
+    return 0;
+}
+
+int bi_powertuner_state_read(int *preset, int *eco_mode) {
+    char p[BI_MAX_PATH], buf[384];
+    int pid = 0, tune = 0, eco = 0;
+    make_rt_path(p, sizeof(p), "powertuner_daemon.pid");
+    /* A state file left behind by a dead daemon no longer describes the hardware */
+    if (read_int_file(p, &pid) != 0 || !pid_alive_in_proc(pid, "powertuner")) return -1;
+    make_rt_path(p, sizeof(p), "powertuner_state.json");
+    if (bi_read_file_cached(p, NULL, buf, sizeof(buf), NULL) != 0) return -1;
+    if (json_uint(buf, "\"preset\"", &tune) != 0 || json_uint(buf, "\"eco_mode\"", &eco) != 0) return -1;
+    if (preset) *preset = tune;
+    if (eco_mode) *eco_mode = eco;
+    return 0;
+}
+
 int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path, int duration_ms) {
     char p[BI_MAX_PATH];
     make_rt_path(p, sizeof(p), "trimui_osd/osd_toast_msg");

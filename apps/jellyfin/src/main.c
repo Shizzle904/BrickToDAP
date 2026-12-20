@@ -2061,6 +2061,24 @@ static void launch_settings_ui(const char *page) {
 static void open_global_menu(void);
 static void open_player_menu(void);
 
+/* The CPU preset and screen-off eco live in powertuner_daemon (power.conf); this process's own
+ * bp_*_get_*() start at Stock Auto / off and only matter when no daemon is running. */
+static void current_power_modes(BpTunePreset *tune, BpEcoMode *eco) {
+    int t = (int)bp_tune_get_preset();
+    int e = (int)bp_eco_get_mode();
+    (void)bi_powertuner_state_read(&t, &e);
+    if (t < 0 || t > BP_TUNE_CUSTOM) t = BP_TUNE_STOCK;
+    if (e < 0 || e >= BP_ECO_COUNT) e = BP_ECO_OFF;
+    if (tune) *tune = (BpTunePreset)t;
+    if (eco) *eco = (BpEcoMode)e;
+}
+
+static const char *current_tune_name(void) {
+    BpTunePreset tune;
+    current_power_modes(&tune, NULL);
+    return bp_tune_preset_name(tune);
+}
+
 static void open_sub_menu(MenuKind kind, MenuKind parent) {
     poll_ipc_telemetry();
     g_menu_parent = parent;
@@ -2179,17 +2197,19 @@ static void open_sub_menu(MenuKind kind, MenuKind parent) {
                          bu_tr("打开 SettingsUI 音频", "Open SettingsUI Audio"), ">");
     } else if (kind == MENU_SUB_POWER) {
         bu_menu_init(&g_menu, bu_tr("电源与性能", "Power & Performance"));
-        const char *tune_opts[BP_TUNE_COUNT];
-        for (int i = 0; i < BP_TUNE_COUNT; i++) tune_opts[i] = bp_tune_preset_name((BpTunePreset)i);
-        BpTunePreset cur_tune = bp_tune_get_preset();
-        if (cur_tune >= BP_TUNE_COUNT) cur_tune = BP_TUNE_STOCK;
-        bu_menu_add_choice(&g_menu, MI_PWR_TUNE, 0, bu_tr("性能预设", "CPU Tune"),
-                           tune_opts, BP_TUNE_COUNT, (int)cur_tune);
+        BpTunePreset cur_tune;
+        BpEcoMode cur_eco;
+        current_power_modes(&cur_tune, &cur_eco);
+        /* "Custom" (tuned by hand in SettingsUI) is listed only while it is the live state */
+        const char *tune_opts[BP_TUNE_COUNT + 1];
+        for (int i = 0; i <= BP_TUNE_CUSTOM; i++) tune_opts[i] = bp_tune_preset_name((BpTunePreset)i);
+        bu_menu_add_choice(&g_menu, MI_PWR_TUNE, 0, bu_tr("性能预设", "CPU Tune"), tune_opts,
+                           cur_tune == BP_TUNE_CUSTOM ? BP_TUNE_COUNT + 1 : BP_TUNE_COUNT, (int)cur_tune);
 
         const char *eco_opts[BP_ECO_COUNT];
         for (int i = 0; i < BP_ECO_COUNT; i++) eco_opts[i] = bp_eco_mode_name((BpEcoMode)i);
         bu_menu_add_choice(&g_menu, MI_PWR_ECO, 0, bu_tr("息屏省电", "Screen-Off Eco"),
-                           eco_opts, BP_ECO_COUNT, (int)bp_eco_get_mode());
+                           eco_opts, BP_ECO_COUNT, (int)cur_eco);
 
         const char *dim_opts[2] = { bu_tr("关闭", "Off"), bu_tr("开启", "On") };
         bu_menu_add_choice(&g_menu, MI_PWR_DIM, 1, bu_tr("夜间遮罩", "Night Dim"),
@@ -2257,7 +2277,7 @@ static void open_global_menu(void) {
     bu_menu_add_item(&g_menu, MI_ROUTE_SUB, 1, bu_tr("音频路由 / DAC", "Audio Route / DAC"),
                      route_short_label());
     bu_menu_add_item(&g_menu, MI_POWER_SUB, 1, bu_tr("电源与性能", "Power & Performance"),
-                     bp_tune_preset_name(bp_tune_get_preset()));
+                     current_tune_name());
     const char *lang_opts[2] = { "简体中文", "English" };
     bu_menu_add_choice(&g_menu, MI_LANG, 1, bu_tr("界面语言", "Language"),
                        lang_opts, 2, bu_lang_get() == BU_LANG_EN ? 1 : 0);
@@ -2316,7 +2336,7 @@ static void open_player_menu(void) {
                      g_bt_st.connected ? g_bt_st.active_codec : bu_tr("未连", "Off"));
     bu_menu_add_item(&g_menu, MI_EQ_SUB, 1, bu_tr("均衡器 (EQ)", "Equalizer (EQ)"), ">");
     bu_menu_add_item(&g_menu, MI_POWER_SUB, 1, bu_tr("电源与性能", "Power & Performance"),
-                     bp_tune_preset_name(bp_tune_get_preset()));
+                     current_tune_name());
     bu_menu_add_item(&g_menu, MI_PL_EXIT, 1, bu_tr("停止播放", "Stop Playback"), "");
     g_menu.open = 1;
 }

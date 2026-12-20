@@ -1,13 +1,16 @@
+#define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include "brick_ipc.h"
 
 #include <assert.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void cleanup_dir(const char *dir) {
@@ -457,6 +460,41 @@ static void test_player_preempt_no_peers(void) {
     printf("[PASS] test_player_preempt_no_peers\n");
 }
 
+static void test_powertuner_state(const char *rt) {
+    char pidp[256], statep[256], line[32];
+    snprintf(pidp, sizeof(pidp), "%s/powertuner_daemon.pid", rt);
+    snprintf(statep, sizeof(statep), "%s/powertuner_state.json", rt);
+    const char *json = "{\"preset\":4,\"uv_tier\":2,\"freq_step\":9,\"cores\":4,\"uv_steps\":4,\"eco_mode\":2,\"thermal_mode\":1}\n";
+    assert(bi_write_file_atomic(statep, json, strlen(json)) == 0);
+
+    /* No daemon: a leftover state file must be ignored and the caller's values kept */
+    int tune = -7, eco = -7;
+    unlink(pidp);
+    assert(bi_powertuner_state_read(&tune, &eco) != 0);
+    assert(tune == -7 && eco == -7);
+
+    /* Stand-in daemon: any live process whose argv[0] says powertuner */
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        execl("/bin/sleep", "powertuner_daemon", "10", (char *)NULL);
+        _exit(127);
+    }
+    int n = snprintf(line, sizeof(line), "%d\n", (int)child);
+    assert(bi_write_file_atomic(pidp, line, (size_t)n) == 0);
+    int rc = -1;
+    for (int i = 0; i < 100 && rc != 0; i++) {
+        usleep(10000); /* wait for exec to replace argv */
+        rc = bi_powertuner_state_read(&tune, &eco);
+    }
+    assert(rc == 0 && tune == 4 && eco == 2);
+
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+    assert(bi_powertuner_state_read(&tune, &eco) != 0);
+    printf("[PASS] test_powertuner_state\n");
+}
+
 int main(void) {
     char rt[128];
     snprintf(rt, sizeof(rt), "/tmp/bricktodap_test_ipc_%ld", (long)getpid());
@@ -471,6 +509,7 @@ int main(void) {
     test_common_eq_bt_route_and_settings_ui(rt);
     test_inode_seqlock_and_tailscale_bool(rt);
     test_player_preempt_no_peers();
+    test_powertuner_state(rt);
 
     cleanup_dir(rt);
     printf("ALL test_ipc TESTS PASSED\n");

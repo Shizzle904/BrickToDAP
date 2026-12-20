@@ -257,6 +257,10 @@ int bi_usbdsd_is_locked(void);
  * ========================================================================= */
 
 int bi_powertuner_send_cmd(const char *cmd);
+/* What the running daemon currently has applied (BpTunePreset / BpEcoMode values). The CPU settings belong
+ * to the daemon, so a UI must not show its own process-local bp_*_get_*() while this succeeds.
+ * Returns 0 on success; -1 (outputs untouched) when the daemon is not running or publishes no state. */
+int bi_powertuner_state_read(int *preset, int *eco_mode);
 int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path, int duration_ms);
 
 /* =========================================================================
