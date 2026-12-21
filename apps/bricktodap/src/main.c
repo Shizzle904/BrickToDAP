@@ -461,6 +461,7 @@ int main(int argc, char **argv) {
         prev_toast_active = toast_active;
 
         int anim_pending = (quick_menu.open && (uint32_t)(loop_now - quick_menu.open_ms) < 350u) ||
+                           (quick_menu.open && quick_menu.sub_open && (uint32_t)(loop_now - quick_menu.sub_open_ms) < 350u) ||
                            (confirm_modal.open && (uint32_t)(loop_now - confirm_modal.open_ms) < 350u);
         int home_frame_ms = scr_off_cached ? 0 : home_view_frame_ms(loop_now);
         int low_bat_now = (!sys_st.charging && sys_st.bat_pct > 0 && sys_st.bat_pct <= 10);
@@ -914,6 +915,7 @@ int main(int argc, char **argv) {
         memcpy(hv.cards, home_cards, sizeof(hv.cards));
 
         int anim_active = (quick_menu.open && (uint32_t)(now - quick_menu.open_ms) < 350u) ||
+                          (quick_menu.open && quick_menu.sub_open && (uint32_t)(now - quick_menu.sub_open_ms) < 350u) ||
                           (confirm_modal.open && (uint32_t)(now - confirm_modal.open_ms) < 350u);
         if (!dirty && anim_active && (now - last_anim_ms) >= 50u) {
             dirty = 1;

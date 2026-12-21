@@ -893,7 +893,7 @@ void draw_menu(void) {
     int m_sk = sonata_skin();
     /* Sub-panels render statically centred: keep the scrim at full alpha immediately
      * instead of inheriting the main menu's in-progress slide-in fade. */
-    int in_subpanel = (theme_open || pick_open || queue_open || controls_open || sub_open);
+    int in_subpanel = (theme_open || pick_open || queue_open || controls_open || sub_open || opt_popup_is_open());
     float m_e = 1.0f, m_a = 1.0f;
     if (!in_subpanel) {
         /* Open animation: the main panel enters from the skin's popup placement */

@@ -821,8 +821,17 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
     const BuPopupStyle *ps = &th->popup;
 
     BuAnimEval ev;
-    uint32_t elapsed = (now_ms >= menu->open_ms) ? (now_ms - menu->open_ms) : 0u;
-    bu_anim_eval(&ps->open_anim, elapsed, th->reduced_motion, &ev);
+    if (menu->sub_open) {
+        /* Keep parent drawer and backdrop settled whenever a nested choice popup is open */
+        memset(&ev, 0, sizeof(ev));
+        ev.scale = 1.0f;
+        ev.alpha_mul = 1.0f;
+        ev.progress = 1.0f;
+        ev.finished = 1;
+    } else {
+        uint32_t elapsed = (now_ms >= menu->open_ms) ? (now_ms - menu->open_ms) : 0u;
+        bu_anim_eval(&ps->open_anim, elapsed, th->reduced_motion, &ev);
+    }
 
     bu_draw_modal_backdrop(ev.alpha_mul);
 
@@ -919,10 +928,9 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
     if (menu->sub_open && menu->sub_item_idx >= 0 && menu->sub_item_idx < menu->count) {
         const BuMenuItem *sit = &menu->items[menu->sub_item_idx];
         if (sit->choice_count > 1) {
-            BuAnimEval sev;
-            bu_anim_eval(&ps->open_anim, now_ms - menu->sub_open_ms, th->reduced_motion, &sev);
-
-            BuColor dim = { 0, 0, 0, (uint8_t)(120.0f * sev.alpha_mul) };
+            /* Nested choice popup: draw full scrim, opaque panel, and final centred geometry
+             * immediately on frame 1 so borders/text never bleed over an un-faded slide frame. */
+            BuColor dim = { 0, 0, 0, 120 };
             bu_fill_rect(0, 0, BU_SCREEN_W, BU_SCREEN_H, dim);
 
             int n = sit->choice_count;
@@ -930,13 +938,12 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
             int sw = 440;
             int sh = 76 + n * (srow_h + 6) + 38;
             if (sh > BU_SCREEN_H - 96) sh = BU_SCREEN_H - 96;
-            int sx = (BU_SCREEN_W - sw) / 2;
-            int sy = (BU_SCREEN_H - sh) / 2;
-            int sax, say, saw, sah;
-            bu_anim_apply_rect(&sev, sx, sy, sw, sh, &sax, &say, &saw, &sah);
+            int sax = (BU_SCREEN_W - sw) / 2;
+            int say = (BU_SCREEN_H - sh) / 2;
+            int saw = sw;
+            int sah = sh;
 
             BuColor spbg = th->colors[BU_COL_MODAL_BG];
-            spbg.a = (uint8_t)((float)spbg.a * sev.alpha_mul);
             bu_fill_round_rect(sax, say, saw, sah, ps->panel_radius, spbg);
             bu_draw_round_outline(sax, say, saw, sah, ps->panel_radius, 2, th->colors[BU_COL_FOCUS_RING]);
 
