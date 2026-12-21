@@ -638,6 +638,18 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            if (ev->kind == BP_EV_PRESS && (ev->btn == BP_BTN_F1 || ev->btn == BP_BTN_F2) &&
+                (quick_menu.open || card_ed.open || all_apps_open)) {
+                BpInputConfig icfg;
+                bp_input_get_config(&icfg);
+                BpQuickKeyAction act = (ev->btn == BP_BTN_F1) ? icfg.f1_action : icfg.f2_action;
+                if (act == BP_QK_PLAY_TOGGLE || act == BP_QK_NEXT_TRACK || act == BP_QK_PREV_TRACK) {
+                    (void)trigger_quick_key(act);
+                    dirty = 1;
+                    continue;
+                }
+            }
+
             if (quick_menu.open) {
                 int act = -1;
                 if (bu_menu_handle_input(&quick_menu, ev, &act)) {

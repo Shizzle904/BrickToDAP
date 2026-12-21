@@ -890,13 +890,19 @@ static int menu_item_is_adjustable(int id) {
 void draw_menu(void) {
     SonataStyle st;
     theme_get_style(&st);
-    /* Open animation: the main panel enters from the skin's popup placement */
-    Uint32 m_el = SDL_GetTicks() - menu_open_ms;
-    float m_t = m_el >= 260u ? 1.0f : (float)m_el / 260.0f;
-    if (m_t < 1.0f) anim = 1;
     int m_sk = sonata_skin();
-    float m_e = (m_sk == SK_PETAL) ? sk_ease_back(m_t) : sk_ease_oc(m_t);
-    float m_a = m_t > 1.0f ? 1.0f : sk_ease_oc(m_t);
+    /* Sub-panels render statically centred: keep the scrim at full alpha immediately
+     * instead of inheriting the main menu's in-progress slide-in fade. */
+    int in_subpanel = (theme_open || pick_open || queue_open || controls_open || sub_open);
+    float m_e = 1.0f, m_a = 1.0f;
+    if (!in_subpanel) {
+        /* Open animation: the main panel enters from the skin's popup placement */
+        Uint32 m_el = SDL_GetTicks() - menu_open_ms;
+        float m_t = m_el >= 260u ? 1.0f : (float)m_el / 260.0f;
+        if (m_t < 1.0f) anim = 1;
+        m_e = (m_sk == SK_PETAL) ? sk_ease_back(m_t) : sk_ease_oc(m_t);
+        m_a = sk_ease_oc(m_t);
+    }
     fill(0, 0, W, H, st.modal_scrim.r, st.modal_scrim.g, st.modal_scrim.b, (int)(st.scrim_alpha * m_a));
     if (theme_open) { draw_theme_modal(&st); return; }
     if (pick_open) {
@@ -1075,7 +1081,7 @@ void draw_menu(void) {
 
     fill_round(mx, my, mw, mh, S(st.panel_radius), st.modal_bg.r, st.modal_bg.g, st.modal_bg.b, 250);
     draw_round_outline(mx, my, mw, mh, S(st.panel_radius), S(2), st.focus_ring.r, st.focus_ring.g, st.focus_ring.b, 240);
-    draw_text_vcenter(F_L, TR("快捷菜单与设置", "Menu & Settings"), W / 2, my + S(6), S(54), S(420), 1, WHITE);
+    draw_text_vcenter(F_L, TR("快捷菜单与设置", "Menu & Settings"), mx + mw / 2, my + S(6), S(54), S(420), 1, WHITE);
 
     int col_w = S(408), lx = mx + S(28), rx = mx + mw - S(28) - col_w;
     int hdr_y = my + S(64), list_y = my + S(100);
@@ -1112,14 +1118,14 @@ void draw_menu(void) {
     if (usb_on) {
         draw_text(F_S, TR("\xE2\x97\x8F USB 传歌模式 (MTP) 已开启：连接电脑即可向 /Music 传歌",
                           "\xE2\x97\x8F USB MTP Active: Connect PC to transfer music to /Music"),
-                  W / 2, my + mh - S(62), mw - S(48), 1, ACCENT);
+                  mx + mw / 2, my + mh - S(62), mw - S(48), 1, ACCENT);
     } else if (usb_dirty) {
         draw_text(F_S, TR("检测到新音乐文件，请执行「重新扫描曲库」", "New files detected — run Rescan Library"),
-                  W / 2, my + mh - S(62), mw - S(48), 1, ACCENT);
+                  mx + mw / 2, my + mh - S(62), mw - S(48), 1, ACCENT);
     }
     draw_text(F_S, TR("方向键 导航   A 弹窗/执行   L2/R2 快切选项   B 关闭",
                       "D-Pad Navigate   A Open/Select   L2/R2 Step Option   B Close"),
-              W / 2, my + mh - S(36), mw - S(48), 1, DIM);
+              mx + mw / 2, my + mh - S(36), mw - S(48), 1, DIM);
     if (opt_popup_is_open()) opt_popup_draw();
 }
 

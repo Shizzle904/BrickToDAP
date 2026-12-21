@@ -1118,6 +1118,7 @@ void gfx_shutdown(void) {
     }
     sys_status_gfx_shutdown();
     skin_gfx_shutdown();
+    skin_now_gfx_shutdown();
     for (int i = 0; i < NF; i++) if (fonts[i]) { TTF_CloseFont(fonts[i]); fonts[i] = NULL; }
     for (int j = 0; j < NFB; j++) for (int i = 0; i < NF; i++) if (fbf[j][i]) { TTF_CloseFont(fbf[j][i]); fbf[j][i] = NULL; }
     nfb = 0;

@@ -179,8 +179,31 @@ void process_event(const SDL_Event *e) {
             if (jmap[BT_SELECT] == e->jbutton.button && !platform_powerkey_active()) wake();
             break;
         }
-        if ((e->jbutton.button == 9 && platform_quick_key(1)) ||
-            (e->jbutton.button == 10 && platform_quick_key(2))) break;
+        if (e->jbutton.button == 9 || e->jbutton.button == 10) {
+            int qk = platform_quick_key(e->jbutton.button == 9 ? 1 : 2);
+            if (qk == QK_BRIGHTNESS_HANDLED) break;
+            if (qk != QK_NONE) {
+                /* Keep brightness bypassing FN hold/dim above; gate other quick actions after them */
+                if (!g_fn_hold_lock && !g_poweroff_modal && !platform_is_dim_mode()) {
+                    switch (qk) {
+                    case QK_PLAY_TOGGLE: sonata_toggle_pause(); break;
+                    case QK_NEXT_TRACK:  sonata_next(); break;
+                    case QK_PREV_TRACK:  sonata_prev(); break;
+                    case QK_DIM_TOGGLE:
+                        g_dim_last_a_ms = 0;
+                        set_dim_mode_with_eq(1);
+                        ui_toast(TR("已进入暗屏模式 (双击 A 暂停 / SELECT 或 B 退出)", "Dim Mode On (2xA Pause / SELECT or B Exit)"));
+                        break;
+                    case QK_SCREEN_OFF:
+                        screen_off_enter();
+                        break;
+                    default: break;
+                    }
+                    dirty = 1;
+                }
+                break;
+            }
+        }
         for (int i = BT_A; i < BT_COUNT; i++) if (jmap[i] == e->jbutton.button) { press(i); break; }
         break;
     case SDL_JOYHATMOTION: {

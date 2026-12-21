@@ -231,7 +231,20 @@ int platform_dim_overlay_alpha(void) {
 }
 
 int platform_quick_key(int n) {
-    return bp_quick_key_brightness(n == 1 ? BP_BTN_F1 : BP_BTN_F2);
+    BpButton btn = (n == 1) ? BP_BTN_F1 : BP_BTN_F2;
+    BpInputConfig icfg;
+    if (bp_input_config_load(NULL, &icfg) == 0) bp_input_set_config(&icfg);
+    if (bp_quick_key_brightness(btn)) return QK_BRIGHTNESS_HANDLED;
+    bp_input_get_config(&icfg);
+    BpQuickKeyAction act = (btn == BP_BTN_F1) ? icfg.f1_action : icfg.f2_action;
+    switch (act) {
+    case BP_QK_PLAY_TOGGLE: return QK_PLAY_TOGGLE;
+    case BP_QK_NEXT_TRACK:  return QK_NEXT_TRACK;
+    case BP_QK_PREV_TRACK:  return QK_PREV_TRACK;
+    case BP_QK_DIM_TOGGLE:  return QK_DIM_TOGGLE;
+    case BP_QK_SCREEN_OFF:  return QK_SCREEN_OFF;
+    default:                return QK_NONE;
+    }
 }
 
 int platform_quick_key_repeat(void) {

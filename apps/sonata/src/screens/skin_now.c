@@ -576,8 +576,11 @@ static void draw_reel(int cx, int cy, int pack_d, float deg) {
  * rounded edge, outside the inset cover's rounded edge), so the full-bleed cover keeps a
  * uniform gap M from the shell border and rounded corners like a real cassette. */
 static SDL_Texture *g_ring_mask;
+static int          g_ring_w, g_ring_h, g_ring_r, g_ring_m;
 static SDL_Texture *ring_mask(int w, int h, int R, int M) {
-    if (g_ring_mask) return g_ring_mask;
+    if (g_ring_mask && g_ring_w == w && g_ring_h == h && g_ring_r == R && g_ring_m == M)
+        return g_ring_mask;
+    if (g_ring_mask) { SDL_DestroyTexture(g_ring_mask); g_ring_mask = NULL; }
     uint8_t *px = (uint8_t *)calloc((size_t)w * h, 4);
     if (!px) return NULL;
     for (int yy = 0; yy < h; yy++) {
@@ -600,6 +603,7 @@ static SDL_Texture *ring_mask(int w, int h, int R, int M) {
     SDL_UpdateTexture(g_ring_mask, NULL, px, w * 4);
     SDL_SetTextureBlendMode(g_ring_mask, SDL_BLENDMODE_BLEND);
     free(px);
+    g_ring_w = w; g_ring_h = h; g_ring_r = R; g_ring_m = M;
     return g_ring_mask;
 }
 
@@ -642,7 +646,8 @@ static void frost_blur_box(uint8_t *img, uint8_t *tmp, int w, int h, int r) {
 }
 
 static SDL_Texture *g_frost_strip;
-static int         g_frost_strip_song = -1;
+static int          g_frost_strip_song = -1;
+static int          g_frost_strip_sw, g_frost_strip_sh;
 static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv);
 
 /* The strip's blurred backdrop, baked per song with a rounded-rect alpha so the square blur
@@ -650,8 +655,11 @@ static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv);
 static SDL_Texture *frost_strip_tex(int song, SDL_Texture *cv, int sw, int sh) {
     SDL_Texture *fb = frost_blur_tex(song, cv);
     if (!fb) return NULL;
-    if (g_frost_strip_song == song && g_frost_strip) return g_frost_strip;
+    if (g_frost_strip_song == song && g_frost_strip &&
+        g_frost_strip_sw == sw && g_frost_strip_sh == sh) return g_frost_strip;
     g_frost_strip_song = song;
+    g_frost_strip_sw = sw;
+    g_frost_strip_sh = sh;
     uint8_t *px = (uint8_t *)calloc((size_t)sw * sh * 4, 1);
     if (!px) return g_frost_strip;
     SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
@@ -1058,6 +1066,16 @@ static void now_petal(const NowInfo *ni) {
     sk_text_vc(F_S, ni->t1, S(150), ty - S(16), S(32), S(110), 0, ni->seeking ? st.accent : st.text_sub);
     sk_text_vc(F_S, ni->t2, W - S(150), ty - S(16), S(32), S(110), 2, st.text_sub);
     transport_row(cx - S(2) * S(96), S(4) * S(96), ty, 1);
+}
+
+void skin_now_gfx_shutdown(void) {
+    if (g_ring_mask)   { SDL_DestroyTexture(g_ring_mask);   g_ring_mask = NULL; }
+    if (g_frost_blur)  { SDL_DestroyTexture(g_frost_blur);  g_frost_blur = NULL; }
+    if (g_frost_strip) { SDL_DestroyTexture(g_frost_strip); g_frost_strip = NULL; }
+    g_ring_w = g_ring_h = g_ring_r = g_ring_m = 0;
+    g_frost_blur_song = -1;
+    g_frost_strip_song = -1;
+    g_frost_strip_sw = g_frost_strip_sh = 0;
 }
 
 /* ============================ entry ============================ */

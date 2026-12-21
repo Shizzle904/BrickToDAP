@@ -14,7 +14,17 @@ void platform_set_dim_mode(int on);
 int  platform_is_dim_mode(void);
 int  platform_dim_overlay_alpha(void);
 void platform_restore_brightness(void);
-int  platform_quick_key(int n);   /* F1 = 1, F2 = 2; 1 if handled */
+typedef enum {
+    QK_NONE = 0,
+    QK_BRIGHTNESS_HANDLED,   /* brightness cycled and auto-repeat armed */
+    QK_PLAY_TOGGLE,
+    QK_NEXT_TRACK,
+    QK_PREV_TRACK,
+    QK_DIM_TOGGLE,
+    QK_SCREEN_OFF
+} QuickKeyAction;
+
+int  platform_quick_key(int n);   /* F1 = 1, F2 = 2; returns QuickKeyAction */
 int  platform_quick_key_repeat(void);   /* held brightness key: ms to the next step, -1 if none */
 
 /* RGB LED synchronization & 23-slot stereo VU reactive lighting */

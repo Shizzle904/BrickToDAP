@@ -3463,6 +3463,35 @@ static void handle_press(int bt) {
         return;
     }
 
+    if (bt == BT_F1 || bt == BT_F2) {
+        BpInputConfig icfg;
+        bp_input_get_config(&icfg);
+        BpQuickKeyAction act = (bt == BT_F1) ? icfg.f1_action : icfg.f2_action;
+        if (act == BP_QK_PLAY_TOGGLE) {
+            EngineSnap sn_pre;
+            engine_snapshot(&sn_pre);
+            if (sn_pre.valid && sn_pre.paused) kikoeru_preempt_bg_streams();
+            engine_toggle_pause();
+            resume_capture_current(1);
+            publish_player_state(bp_now_ms(), 1);
+        } else if (act == BP_QK_NEXT_TRACK) {
+            kikoeru_preempt_bg_streams();
+            engine_next();
+            publish_player_state(bp_now_ms(), 1);
+        } else if (act == BP_QK_PREV_TRACK) {
+            kikoeru_preempt_bg_streams();
+            engine_prev();
+            publish_player_state(bp_now_ms(), 1);
+        } else if (act == BP_QK_DIM_TOGGLE) {
+            g_dim_last_a_ms = 0;
+            set_dim_mode_with_eq(1);
+            show_toast(TR("暗屏模式已开启 (SELECT/B 退出)", "Dim Mode ON (SELECT/B Exit)"));
+        } else if (act == BP_QK_SCREEN_OFF) {
+            platform_screen_off(ui_renderer());
+        }
+        return;
+    }
+
     if (opt_popup_is_open()) {
         int tag = opt_popup_tag();
         int picked = -1;

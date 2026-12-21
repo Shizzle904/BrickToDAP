@@ -364,6 +364,7 @@ void        skin_gfx_shutdown(void);
 
 /* screens/skin_now.c + screens/skin_browse.c */
 void draw_now_skin(int sk);
+void skin_now_gfx_shutdown(void);
 void draw_header_skin(int sk, const View *v, int n);
 void draw_mini_player_skin(int sk);
 int  draw_browse_skin(int sk, View *v, int n, int top, int area_h);   /* 1 = handled */
