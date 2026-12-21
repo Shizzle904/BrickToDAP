@@ -28,6 +28,7 @@ typedef struct {
     char        chip[4][72];
     int         nchip;
     char        src[128];
+    char        fmt_badge[40];
 } NowInfo;
 
 static void fmt_khz(int hz, char *out, size_t n) {
@@ -105,6 +106,17 @@ static void now_collect(NowInfo *ni, int song) {
         if (ai.src_bit_depth > 0 && o < (int)sizeof(ni->src)) o += snprintf(ni->src + o, sizeof(ni->src) - o, " \xC2\xB7 %d-bit", ai.src_bit_depth);
         if (ssr[0] && o < (int)sizeof(ni->src)) o += snprintf(ni->src + o, sizeof(ni->src) - o, " \xC2\xB7 %s", ssr);
         if (ai.src_bitrate_kbps > 0 && o < (int)sizeof(ni->src)) snprintf(ni->src + o, sizeof(ni->src) - o, " \xC2\xB7 %d kbps", ai.src_bitrate_kbps);
+        if (ai.src_bit_depth > 0 && ai.src_sample_rate > 0) {
+            int khz = ai.src_sample_rate / 1000;
+            if ((ai.src_sample_rate % 1000) == 0)
+                snprintf(ni->fmt_badge, sizeof(ni->fmt_badge), "%s %d/%d \xC2\xB7 %s", cd, ai.src_bit_depth, khz, ni->t2);
+            else
+                snprintf(ni->fmt_badge, sizeof(ni->fmt_badge), "%s %d/%.1f \xC2\xB7 %s", cd, ai.src_bit_depth, (double)ai.src_sample_rate / 1000.0, ni->t2);
+        } else {
+            snprintf(ni->fmt_badge, sizeof(ni->fmt_badge), "%s \xC2\xB7 %s", cd, ni->t2);
+        }
+    } else if (ni->dur > 0) {
+        snprintf(ni->fmt_badge, sizeof(ni->fmt_badge), "%s", ni->t2);
     }
 }
 
@@ -465,20 +477,60 @@ static void now_turntable(const NowInfo *ni) {
     transport_row(x0 + S(22), w - S(44), cy_tr, 0);
 }
 
-/* ============================ CD 盒 Jewel case ============================ */
+/* Perspective-mapped textured quad split into vertical strips so SDL_RenderGeometry stays straight */
+static void sk_persp_tex(SDL_Texture *tex, float x0, float y0t, float y0b, float x1, float y1t, float y1b,
+                         Uint8 alpha) {
+    if (!tex || !ren || fabsf(x1 - x0) < 1.5f) return;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    enum { STRIPS = 8 };
+    SDL_SetTextureAlphaMod(tex, alpha);
+    SDL_Color wh = { 255, 255, 255, 255 };
+    for (int i = 0; i < STRIPS; i++) {
+        float u0 = (float)i / STRIPS, u1 = (float)(i + 1) / STRIPS;
+        float lx = x0 + (x1 - x0) * u0, rx = x0 + (x1 - x0) * u1;
+        float lt = y0t + (y1t - y0t) * u0, lb = y0b + (y1b - y0b) * u0;
+        float rt = y0t + (y1t - y0t) * u1, rb = y0b + (y1b - y0b) * u1;
+        SDL_Vertex v[4] = {
+            { { lx, lt }, wh, { u0, 0.0f } },
+            { { rx, rt }, wh, { u1, 0.0f } },
+            { { rx, rb }, wh, { u1, 1.0f } },
+            { { lx, lb }, wh, { u0, 1.0f } }
+        };
+        const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+        SDL_RenderGeometry(ren, tex, v, 4, idx, 6);
+    }
+    SDL_SetTextureAlphaMod(tex, 255);
+#else
+    (void)y0t; (void)y0b; (void)y1t; (void)y1b; (void)alpha;
+#endif
+}
+
+/* ============================ CD 盒 Jewel case (Scheme B: perspective flip) ============================ */
 static void now_cd(const NowInfo *ni) {
     sk_fill(0, 0, W, H, st.bg);
-    const int bx = S(44), by = S(40), bw = S(420), bh = S(372), hinge = S(18);
-    sk_fill_round(bx + S(6), by + S(10), bw, bh, S(8), sk_a(K_BLACK, 90));
-    sk_fill_round(bx, by, bw, bh, S(6), (SDL_Color){ 20, 20, 21, 255 });
-    int cx = bx + hinge + (bw - hinge) / 2, cy = by + bh / 2;
+    float lt = sk_ease_oc(g_sk.lid);
+    const int bw = S(420), bh = S(372), hinge = S(18);
+    const int bx = S(44) + (int)(S(28) * lt), by = S(40);
+    const int cx = bx + hinge + (bw - hinge) / 2, cy = by + bh / 2;
     float ang = (float)fmod(g_sk.spin_ms * 360.0 / 3600.0, 360.0);
-    sk_disc(cx, cy, S(56), (SDL_Color){ 52, 52, 54, 255 });
-    for (int k = 0; k < 12; k++) {
-        float a = k * 30.0f * (float)M_PI / 180.0f;
-        sk_rot_rect(cx + (int)(S(46) * cosf(a)) - S(5), cy + (int)(S(46) * sinf(a)) - S(2), S(10), S(4), k * 30.0f, (SDL_Color){ 34, 34, 36, 255 });
+
+    /* Deep recessed tray base + shadow + molded horizontal ribs */
+    sk_fill_round(bx + S(6), by + S(10), bw, bh, S(10), sk_a(K_BLACK, 98));
+    SDL_Color tray = st.light ? sk_mix(st.bg_alt, K_BLACK, 0.08f) : (SDL_Color){ 24, 24, 26, 255 };
+    sk_fill_round(bx, by, bw, bh, S(10), tray);
+    for (int k = -4; k <= 4; k++) {
+        sk_fill(bx + hinge + S(10), cy + k * S(32), bw - hinge - S(20), S(2),
+                st.light ? sk_a(K_BLACK, 18) : sk_a(K_WHITE, 12));
     }
-    const int dr = S(160);
+
+    /* Center spindle hub + teeth */
+    sk_disc(cx, cy, S(56), st.light ? sk_mix(tray, K_BLACK, 0.14f) : (SDL_Color){ 52, 52, 54, 255 });
+    for (int k = 0; k < 12; k++) {
+        float ta = k * 30.0f * (float)M_PI / 180.0f;
+        sk_rot_rect(cx + (int)(S(46) * cosf(ta)) - S(5), cy + (int)(S(46) * sinf(ta)) - S(2),
+                    S(10), S(4), k * 30.0f, st.light ? sk_mix(tray, K_BLACK, 0.25f) : (SDL_Color){ 34, 34, 36, 255 });
+    }
+    const int dr = S(162);
     sk_tex(sk_cd_tex(), cx - dr, cy - dr, dr * 2, dr * 2, 0.0f, 255);
     if (now_round_tex) sk_tex(now_round_tex, cx - dr + S(3), cy - dr + S(3), dr * 2 - S(6), dr * 2 - S(6), ang, 228);
     sk_tex(sk_sheen_tex(), cx - dr, cy - dr, dr * 2, dr * 2, 0.0f, 255);
@@ -489,22 +541,59 @@ static void now_cd(const NowInfo *ni) {
     sk_ring(cx, cy, S(26), S(2), (SDL_Color){ 150, 156, 164, 180 });
     sk_disc(cx, cy, S(17), (SDL_Color){ 18, 18, 18, 255 });
 
-    /* Lid with the booklet: hinged left, folds open while playing */
-    float lt = sk_ease_oc(g_sk.lid);
-    int lid_full = bw - hinge, lid_w = (int)(lid_full * (1.0f - 0.95f * lt)), lx = bx + hinge;
-    if (lid_w > 2) {
-        SDL_Texture *cv = cover_tex(ni->song);
-        if (cv) { SDL_Rect d = { lx, by, lid_w, bh }; SDL_SetTextureAlphaMod(cv, 255); SDL_RenderCopy(ren, cv, NULL, &d); }
-        else {
-            sk_fill(lx, by, lid_w, bh, st.card);
-            if (lid_w > S(220)) sk_text_vc(F_L, "SONATA", lx + lid_w / 2, by + bh / 2 - S(30), S(60), lid_w, 1, st.accent);
+    /* Perspective flipping booklet lid hinged on the left (0 -> ~97 deg) */
+    {
+        float flip = lt * (float)(M_PI * 0.54);
+        float cosA = cosf(flip), sinA = sinf(flip);
+        float full_w = (float)(bw - hinge);
+        float lx = (float)(bx + hinge);
+        float rx = lx + cosA * full_w;
+        float persp = sinA * (float)S(22);
+        float y0t = (float)by, y0b = (float)(by + bh);
+        float y1t = (float)by - persp, y1b = (float)(by + bh) + persp;
+
+        if (cosA >= 0.0f) {
+            if (rx - lx > 2.0f) {
+                SDL_Texture *cv = cover_tex(ni->song);
+                if (cv) {
+                    sk_persp_tex(cv, lx, y0t, y0b, rx, y1t, y1b, 255);
+                } else {
+                    sk_quad(lx, y0t, rx, y1t, rx, y1b, lx, y0b, st.card);
+                    if (rx - lx > S(180)) {
+                        sk_text_vc(F_L, "SONATA", (int)((lx + rx) * 0.5f), by + bh / 2 - S(30),
+                                   S(60), (int)(rx - lx) - S(16), 1, st.accent);
+                    }
+                }
+                /* Tilt shading + diagonal acrylic sheen */
+                sk_quad(lx, y0t, rx, y1t, rx, y1b, lx, y0b, sk_a(K_BLACK, (int)(sinA * 72.0f)));
+                float sx0 = lx + (rx - lx) * 0.55f, sx1 = lx + (rx - lx) * 0.74f;
+                float sx2 = lx + (rx - lx) * 0.34f, sx3 = lx + (rx - lx) * 0.15f;
+                float sy0 = y0t + (y1t - y0t) * 0.55f, sy1 = y0t + (y1t - y0t) * 0.74f;
+                float sy2 = y0b + (y1b - y0b) * 0.34f, sy3 = y0b + (y1b - y0b) * 0.15f;
+                sk_quad(sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3, sk_a(K_WHITE, 32));
+                /* Acrylic edge highlight */
+                sk_line(rx, y1t, rx, y1b, (float)S(3), sk_a(K_WHITE, 125));
+            }
+        } else {
+            /* Flipped past 90 deg: show inner booklet flap */
+            sk_quad(rx, y1t, lx, y0t, lx, y0b, rx, y1b, sk_mix(st.card, K_BLACK, 0.12f));
+            float inset = 0.22f;
+            float ax = rx + (lx - rx) * inset;
+            float at = y1t + (y0t - y1t) * inset, ab = y1b + (y0b - y1b) * inset;
+            sk_quad(ax, at + S(22), lx - S(4), y0t + S(22), lx - S(4), y0b - S(22), ax, ab - S(22),
+                    sk_a(st.accent, 52));
+            sk_line(rx, y1t, rx, y1b, (float)S(3), sk_a(K_WHITE, 115));
+            sk_line(rx, y1t, lx, y0t, 1.5f, sk_a(K_WHITE, 55));
+            sk_line(rx, y1b, lx, y0b, 1.5f, sk_a(K_WHITE, 55));
         }
-        sk_quad(lx + lid_w * 0.55f, by, lx + lid_w * 0.75f, by, lx + lid_w * 0.35f, by + bh, lx + lid_w * 0.15f, by + bh, sk_a(K_WHITE, 34));
-        sk_fill(lx + lid_w - S(2), by, S(2), bh, sk_a(K_WHITE, 80));
     }
-    sk_fill_round(bx, by, hinge, bh, S(6), (SDL_Color){ 46, 46, 48, 255 });
-    for (int k = by + S(14); k < by + bh - S(10); k += S(22)) sk_fill(bx + S(4), k, hinge - S(8), S(2), (SDL_Color){ 70, 70, 74, 255 });
-    sk_outline(bx, by, bw, bh, S(6), 1, sk_a(K_WHITE, 40));
+
+    /* Molded left hinge + subtle acrylic rim */
+    SDL_Color hcol = st.light ? sk_mix(st.bg_alt, K_BLACK, 0.18f) : (SDL_Color){ 46, 46, 48, 255 };
+    SDL_Color hrib = st.light ? sk_a(K_BLACK, 35) : (SDL_Color){ 76, 76, 82, 255 };
+    sk_fill_round(bx, by, hinge, bh, S(6), hcol);
+    for (int k = by + S(14); k < by + bh - S(10); k += S(20)) sk_fill(bx + S(4), k, hinge - S(8), S(2), hrib);
+    sk_outline(bx, by, bw, bh, S(10), 1, sk_a(K_WHITE, st.light ? 90 : 48));
 
     /* Info column */
     int x0 = S(504), w = S(492), y = S(44);
@@ -560,60 +649,105 @@ static void now_cd(const NowInfo *ni) {
     }
 }
 
-/* ============================ 磁带机 Cassette deck ============================ */
+/* ============================ 磁带机 Cassette deck (方案 1 · 透明水晶壳) ============================ */
+static SDL_Color ink_on(SDL_Color bg) {
+    float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
+    return lum > 155.0f ? (SDL_Color){ 17, 17, 17, 255 } : K_WHITE;
+}
+
+static void draw_screw(int cx, int cy, int r) {
+    SDL_Color hole = st.light ? (SDL_Color){ 140, 130, 115, 255 } : (SDL_Color){ 21, 20, 18, 255 };
+    SDL_Color rim  = st.light ? sk_a(K_BLACK, 64) : sk_a(K_WHITE, 56);
+    SDL_Color slot = st.light ? sk_a(K_BLACK, 115) : sk_a(K_WHITE, 90);
+    sk_disc(cx, cy, r, hole);
+    sk_ring(cx, cy, r, 1, rim);
+    int arm = (int)(r * 0.55f);
+    if (arm < 2) arm = 2;
+    sk_fill(cx - arm, cy, arm * 2 + 1, 1, slot);
+    sk_fill(cx, cy - arm, 1, arm * 2 + 1, slot);
+}
+
 static void draw_reel(int cx, int cy, int pack_d, float deg) {
-    if (pack_d > 0) sk_disc(cx, cy, pack_d / 2, (SDL_Color){ 59, 42, 30, 255 });
-    sk_disc(cx, cy, S(22), (SDL_Color){ 236, 236, 236, 255 });
+    const int hub_r = S(21);
+    const int pack_r = pack_d / 2;
+    if (pack_r > hub_r) {
+        sk_disc(cx, cy, pack_r, (SDL_Color){ 48, 34, 24, 255 });
+        sk_ring(cx, cy, pack_r, S(2), (SDL_Color){ 32, 22, 15, 255 });
+        /* Concentric magnetic tape winding rings */
+        for (int r = hub_r + S(5); r < pack_r - S(2); r += S(5)) {
+            sk_ring(cx, cy, r, 1, (SDL_Color){ 96, 70, 48, 120 });
+        }
+    }
+    sk_disc(cx, cy, hub_r, (SDL_Color){ 234, 230, 223, 255 });
+    sk_ring(cx, cy, hub_r, 1, (SDL_Color){ 170, 163, 152, 255 });
     for (int k = 0; k < 6; k++) {
         float a = (deg + k * 60.0f) * (float)M_PI / 180.0f;
         int tx = cx + (int)(S(13) * cosf(a)), ty = cy + (int)(S(13) * sinf(a));
-        sk_rot_rect(tx - S(5), ty - S(2), S(10), S(5), deg + k * 60.0f, (SDL_Color){ 150, 150, 150, 255 });
+        sk_rot_rect(tx - S(4), ty - S(2), S(8), S(4), deg + k * 60.0f, (SDL_Color){ 125, 119, 109, 255 });
     }
-    sk_disc(cx, cy, S(7), (SDL_Color){ 40, 40, 40, 255 });
+    sk_disc(cx, cy, S(7), (SDL_Color){ 24, 22, 20, 255 });
 }
 
-/* Corner-crescent mask for the shell: opaque where the well ring shows (inside the shell's
- * rounded edge, outside the inset cover's rounded edge), so the full-bleed cover keeps a
- * uniform gap M from the shell border and rounded corners like a real cassette. */
+/* Single rounded-corner mask (r x r): opaque outside the quarter-circle, flipped 4x to clip
+ * the inset cover sheet cleanly with <1 KB VRAM and no full-frame alpha blend. */
 static SDL_Texture *g_ring_mask;
-static int          g_ring_w, g_ring_h, g_ring_r, g_ring_m;
-static SDL_Texture *ring_mask(int w, int h, int R, int M) {
-    if (g_ring_mask && g_ring_w == w && g_ring_h == h && g_ring_r == R && g_ring_m == M)
-        return g_ring_mask;
+static int          g_ring_r;
+static SDL_Texture *corner_mask(int r) {
+    if (r < 2) return NULL;
+    if (g_ring_mask && g_ring_r == r) return g_ring_mask;
     if (g_ring_mask) { SDL_DestroyTexture(g_ring_mask); g_ring_mask = NULL; }
-    uint8_t *px = (uint8_t *)calloc((size_t)w * h, 4);
+    uint8_t *px = (uint8_t *)calloc((size_t)r * r, 4);
     if (!px) return NULL;
-    for (int yy = 0; yy < h; yy++) {
-        for (int xx = 0; xx < w; xx++) {
-            float fx = xx + 0.5f, fy = yy + 0.5f;
-            float dx = fmaxf(fmaxf((float)R - fx, fx - (w - 1.0f - R)), 0.0f);
-            float dy = fmaxf(fmaxf((float)R - fy, fy - (h - 1.0f - R)), 0.0f);
-            int in_shell = (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= (float)R * R);
-            float ix = fx - M, iy = fy - M;
-            float dx2 = fmaxf(fmaxf((float)(R - M) - ix, ix - (w - 1.0f - R - M)), 0.0f);
-            float dy2 = fmaxf(fmaxf((float)(R - M) - iy, iy - (h - 1.0f - R - M)), 0.0f);
-            int in_cover = (dx2 == 0.0f || dy2 == 0.0f || dx2 * dx2 + dy2 * dy2 <= (float)(R - M) * (R - M));
-            uint8_t *o = px + ((size_t)yy * w + xx) * 4;
+    for (int yy = 0; yy < r; yy++) {
+        for (int xx = 0; xx < r; xx++) {
+            float dx = (float)r - (xx + 0.5f);
+            float dy = (float)r - (yy + 0.5f);
+            float dist = sqrtf(dx * dx + dy * dy);
+            float cov = (dist - ((float)r - 0.5f));
+            if (cov < 0.0f) cov = 0.0f;
+            if (cov > 1.0f) cov = 1.0f;
+            uint8_t *o = px + ((size_t)yy * r + xx) * 4;
             o[0] = o[1] = o[2] = 255;
-            o[3] = (in_shell && !in_cover) ? 255 : 0;
+            o[3] = (uint8_t)(cov * 255.0f + 0.5f);
         }
     }
-    g_ring_mask = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    g_ring_mask = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, r, r);
     if (!g_ring_mask) { free(px); return NULL; }
-    SDL_UpdateTexture(g_ring_mask, NULL, px, w * 4);
+    SDL_UpdateTexture(g_ring_mask, NULL, px, r * 4);
     SDL_SetTextureBlendMode(g_ring_mask, SDL_BLENDMODE_BLEND);
     free(px);
-    g_ring_w = w; g_ring_h = h; g_ring_r = R; g_ring_m = M;
+    g_ring_r = r;
     return g_ring_mask;
 }
 
-/* Frosted-glass backdrop for the title strip: the cover is GPU-downsampled to 96x60 (bilinear
- * 2:1 averaging), box-blurred on the CPU once per song and cached; the strip then copies a top
- * slice of that blur, so the glass really blurs what is behind it instead of just tinting. */
+static void clip_cover_corners(int fx, int fy, int fw, int fh, int r, SDL_Color shell_col) {
+    SDL_Texture *m = corner_mask(r);
+    if (!m) return;
+    SDL_SetTextureColorMod(m, shell_col.r, shell_col.g, shell_col.b);
+    SDL_SetTextureAlphaMod(m, 255);
+    SDL_Rect dst[4] = {
+        { fx,          fy,          r, r },
+        { fx + fw - r, fy,          r, r },
+        { fx,          fy + fh - r, r, r },
+        { fx + fw - r, fy + fh - r, r, r }
+    };
+    SDL_RendererFlip flp[4] = {
+        SDL_FLIP_NONE,
+        SDL_FLIP_HORIZONTAL,
+        SDL_FLIP_VERTICAL,
+        (SDL_RendererFlip)(SDL_FLIP_HORIZONTAL | SDL_FLIP_VERTICAL)
+    };
+    for (int i = 0; i < 4; i++) SDL_RenderCopyEx(ren, m, NULL, &dst[i], 0.0, NULL, flp[i]);
+}
+
+/* Frosted-glass backdrop for the title strip: captures the exact centre-cropped cover aspect
+ * matching `face` into 96x60, box-blurs once per (song, tex), then samples the exact sub-rect
+ * occupied by `strip` so background hues align 1:1 with no vertical stretch. */
 #define FROST_BW 96
 #define FROST_BH 60
 static SDL_Texture *g_frost_blur;
-static int         g_frost_blur_song = -1;
+static int          g_frost_blur_song = -1;
+static SDL_Texture *g_frost_blur_src = NULL;
 
 static void frost_blur_box(uint8_t *img, uint8_t *tmp, int w, int h, int r) {
     const int win = 2 * r + 1;
@@ -647,57 +781,20 @@ static void frost_blur_box(uint8_t *img, uint8_t *tmp, int w, int h, int r) {
 
 static SDL_Texture *g_frost_strip;
 static int          g_frost_strip_song = -1;
+static SDL_Texture *g_frost_strip_src = NULL;
 static int          g_frost_strip_sw, g_frost_strip_sh;
-static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv);
 
-/* The strip's blurred backdrop, baked per song with a rounded-rect alpha so the square blur
- * slice cannot leak dark corners outside the glass outline */
-static SDL_Texture *frost_strip_tex(int song, SDL_Texture *cv, int sw, int sh) {
-    SDL_Texture *fb = frost_blur_tex(song, cv);
-    if (!fb) return NULL;
-    if (g_frost_strip_song == song && g_frost_strip &&
-        g_frost_strip_sw == sw && g_frost_strip_sh == sh) return g_frost_strip;
-    g_frost_strip_song = song;
-    g_frost_strip_sw = sw;
-    g_frost_strip_sh = sh;
-    uint8_t *px = (uint8_t *)calloc((size_t)sw * sh * 4, 1);
-    if (!px) return g_frost_strip;
-    SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
-    if (!cap) { free(px); return g_frost_strip; }
-    SDL_SetRenderTarget(ren, cap);
-    SDL_RenderCopy(ren, fb, &(SDL_Rect){ 0, 0, FROST_BW, FROST_BH / 3 }, NULL);
-    SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, sw * 4);
-    SDL_SetRenderTarget(ren, NULL);
-    SDL_DestroyTexture(cap);
-    const float r = (float)S(12);
-    for (int yy = 0; yy < sh; yy++) {
-        for (int xx = 0; xx < sw; xx++) {
-            float fx = xx + 0.5f, fy = yy + 0.5f;
-            float dx = fmaxf(fmaxf(r - fx, fx - (sw - 1.0f - r)), 0.0f);
-            float dy = fmaxf(fmaxf(r - fy, fy - (sh - 1.0f - r)), 0.0f);
-            px[((size_t)yy * sw + xx) * 4 + 3] =
-                (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= r * r) ? 255 : 0;
-        }
-    }
-    if (g_frost_strip) SDL_DestroyTexture(g_frost_strip);
-    g_frost_strip = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, sw, sh);
-    if (!g_frost_strip) { free(px); return NULL; }
-    SDL_SetTextureBlendMode(g_frost_strip, SDL_BLENDMODE_BLEND);
-    SDL_UpdateTexture(g_frost_strip, NULL, px, sw * 4);
-    free(px);
-    return g_frost_strip;
-}
-
-static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv) {
+static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv, const SDL_Rect *src_crop) {
     if (!cv) return NULL;
-    if (song == g_frost_blur_song) return g_frost_blur;
+    if (song == g_frost_blur_song && cv == g_frost_blur_src && g_frost_blur) return g_frost_blur;
     g_frost_blur_song = song;
+    g_frost_blur_src = cv;
     uint8_t *px = (uint8_t *)calloc((size_t)FROST_BW * FROST_BH * 4, 1);
     if (!px) return g_frost_blur;
     SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, FROST_BW, FROST_BH);
     if (!cap) { free(px); return g_frost_blur; }
     SDL_SetRenderTarget(ren, cap);
-    SDL_RenderCopy(ren, cv, NULL, NULL);
+    SDL_RenderCopy(ren, cv, src_crop, NULL);
     SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, FROST_BW * 4);
     SDL_SetRenderTarget(ren, NULL);
     uint8_t *tmp = (uint8_t *)malloc((size_t)FROST_BW * FROST_BH * 4);
@@ -716,91 +813,243 @@ static SDL_Texture *frost_blur_tex(int song, SDL_Texture *cv) {
     return g_frost_blur;
 }
 
+/* Baked per (song, cover tex, size) with rounded-rect alpha matching strip radius */
+static SDL_Texture *frost_strip_tex(int song, SDL_Texture *cv, const SDL_Rect *src_crop,
+                                    const SDL_Rect *face, const SDL_Rect *strip, int sr) {
+    SDL_Texture *fb = frost_blur_tex(song, cv, src_crop);
+    if (!fb) return NULL;
+    int sw = strip->w, sh = strip->h;
+    if (g_frost_strip_song == song && g_frost_strip_src == cv && g_frost_strip &&
+        g_frost_strip_sw == sw && g_frost_strip_sh == sh) return g_frost_strip;
+    g_frost_strip_song = song;
+    g_frost_strip_src = cv;
+    g_frost_strip_sw = sw;
+    g_frost_strip_sh = sh;
+    /* Exact sub-rect inside FROST_BW x FROST_BH corresponding to strip inside face */
+    int bx = (strip->x - face->x) * FROST_BW / face->w;
+    int by = (strip->y - face->y) * FROST_BH / face->h;
+    int bw = sw * FROST_BW / face->w;
+    int bh = sh * FROST_BH / face->h;
+    if (bw < 1) bw = 1;
+    if (bh < 1) bh = 1;
+    if (bx + bw > FROST_BW) bw = FROST_BW - bx;
+    if (by + bh > FROST_BH) bh = FROST_BH - by;
+    SDL_Rect bsrc = { bx, by, bw, bh };
+
+    uint8_t *px = (uint8_t *)calloc((size_t)sw * sh * 4, 1);
+    if (!px) return g_frost_strip;
+    SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
+    if (!cap) { free(px); return g_frost_strip; }
+    SDL_SetRenderTarget(ren, cap);
+    SDL_RenderCopy(ren, fb, &bsrc, NULL);
+    SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, sw * 4);
+    SDL_SetRenderTarget(ren, NULL);
+    SDL_DestroyTexture(cap);
+    const float r = (float)sr;
+    for (int yy = 0; yy < sh; yy++) {
+        for (int xx = 0; xx < sw; xx++) {
+            float fx = xx + 0.5f, fy = yy + 0.5f;
+            float dx = fmaxf(fmaxf(r - fx, fx - (sw - 1.0f - r)), 0.0f);
+            float dy = fmaxf(fmaxf(r - fy, fy - (sh - 1.0f - r)), 0.0f);
+            px[((size_t)yy * sw + xx) * 4 + 3] =
+                (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= r * r) ? 255 : 0;
+        }
+    }
+    if (g_frost_strip) SDL_DestroyTexture(g_frost_strip);
+    g_frost_strip = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, sw, sh);
+    if (!g_frost_strip) { free(px); return NULL; }
+    SDL_SetTextureBlendMode(g_frost_strip, SDL_BLENDMODE_BLEND);
+    SDL_UpdateTexture(g_frost_strip, NULL, px, sw * 4);
+    free(px);
+    return g_frost_strip;
+}
+
+static void draw_head_mech(int cx, int bottom_y, int shell_w, float head_t) {
+    const float e = sk_ease_oc(head_t);
+    const int off = (int)((1.0f - e) * S(26) + 0.5f);
+    const int trap_w = S(330), th = S(48);
+    const int tx0 = cx - trap_w / 2;
+    const int oy = bottom_y - th;
+    const int tape_y = bottom_y - S(22);
+    const int sag = (int)((1.0f - e) * S(4) + 0.5f);
+    SDL_Color recess = st.light ? (SDL_Color){ 38, 34, 29, 255 } : (SDL_Color){ 9, 8, 7, 255 };
+    SDL_Color rim    = st.light ? sk_a(K_BLACK, 58) : sk_a(K_WHITE, 42);
+
+    /* 1. Trapezoid recess well */
+    sk_quad((float)(tx0 + S(22)), (float)oy,
+            (float)(tx0 + trap_w - S(22)), (float)oy,
+            (float)(tx0 + trap_w), (float)bottom_y,
+            (float)tx0, (float)bottom_y, recess);
+
+    /* 2. Registration pin holes on the lower skirt flanks */
+    for (int side = -1; side <= 1; side += 2) {
+        int hx = cx + side * (trap_w * 36 / 100);
+        int hy = bottom_y - S(12);
+        sk_disc(hx, hy, S(6), (SDL_Color){ 31, 29, 27, 255 });
+        sk_ring(hx, hy, S(6), 1, sk_a(K_WHITE, 38));
+    }
+
+    /* 3. Clip heads & tape path strictly inside the bottom trapezoid opening */
+    SDL_Rect clip = { tx0 - S(4), oy - S(2), trap_w + S(8), th + S(2) };
+    SDL_RenderSetClipRect(ren, &clip);
+
+    /* Magnetic tape strip (drawn AFTER recess so it is always clearly visible) */
+    const int t0x = tx0 + S(18), t1x = tx0 + trap_w - S(18);
+    if (sag > 0) {
+        sk_line((float)t0x, (float)(tape_y + S(2)), (float)cx, (float)(tape_y + S(2) + sag), (float)S(4), (SDL_Color){ 125, 85, 56, 255 });
+        sk_line((float)cx, (float)(tape_y + S(2) + sag), (float)t1x, (float)(tape_y + S(2)), (float)S(4), (SDL_Color){ 125, 85, 56, 255 });
+    } else {
+        sk_fill(t0x, tape_y, t1x - t0x, S(4), (SDL_Color){ 125, 85, 56, 255 });
+    }
+    sk_fill(t0x + S(6), tape_y, t1x - t0x - S(12), 1, sk_a((SDL_Color){ 255, 215, 170, 255 }, 72));
+
+    /* Dual brass guide posts */
+    const int guide_dx = trap_w * 30 / 100;
+    const int guide_off = (int)(off * 0.4f);
+    for (int side = -1; side <= 1; side += 2) {
+        int gx = cx + side * guide_dx - S(4);
+        int gy = tape_y - S(10) + guide_off;
+        sk_fill_round(gx, gy, S(8), S(22), S(3), (SDL_Color){ 184, 147, 90, 255 });
+        sk_fill(gx + S(2), gy + S(2), S(2), S(18), sk_a(K_WHITE, 88));
+    }
+
+    /* Erase head (left) */
+    int ex = cx - S(54);
+    sk_fill_round(ex - S(11), tape_y + S(2) + off, S(22), S(22), S(4), (SDL_Color){ 115, 120, 128, 255 });
+    sk_fill(ex - S(2), tape_y + S(4) + off, S(4), S(14), (SDL_Color){ 74, 78, 85, 255 });
+
+    /* Main play head (center, polished metal face + accent contact glow) */
+    int pw = S(38), ph = S(26);
+    sk_fill_round(cx - pw / 2, tape_y + off, pw, ph, S(5), (SDL_Color){ 118, 124, 132, 255 });
+    sk_fill_round(cx - pw / 2 + S(6), tape_y + off + 1, pw - S(12), ph - S(2), S(3), (SDL_Color){ 214, 218, 224, 255 });
+    sk_fill(cx - S(2), tape_y + S(2) + off, S(4), S(10), (SDL_Color){ 42, 45, 50, 255 });
+    if (e > 0.90f) {
+        sk_fill(cx - pw / 2 + S(4), tape_y - 1, pw - S(8), S(3), st.accent);
+    }
+
+    /* Rubber pinch roller + chrome capstan pin (right) */
+    int rx = cx + S(56), ry = tape_y + S(12) + off;
+    sk_disc(rx, ry, S(13), (SDL_Color){ 30, 30, 32, 255 });
+    sk_ring(rx, ry, S(13), S(2), (SDL_Color){ 74, 74, 79, 255 });
+    sk_disc(rx, ry, S(4), (SDL_Color){ 213, 218, 224, 255 });
+    sk_disc(rx, tape_y - S(3), S(3), (SDL_Color){ 220, 224, 229, 255 });
+
+    SDL_RenderSetClipRect(ren, NULL);
+
+    /* 4. Subtle molded trapezoid rim */
+    sk_line((float)tx0, (float)bottom_y, (float)(tx0 + S(22)), (float)oy, 1.2f, rim);
+    sk_line((float)(tx0 + S(22)), (float)oy, (float)(tx0 + trap_w - S(22)), (float)oy, 1.2f, rim);
+    sk_line((float)(tx0 + trap_w - S(22)), (float)oy, (float)(tx0 + trap_w), (float)bottom_y, 1.2f, rim);
+    (void)shell_w;
+}
+
 static void cassette_shell(const NowInfo *ni, int x, int y) {
     const int w = S(590), h = S(360);
-    const int M = S(10), R = S(28);          /* uniform cover gap + cassette-style corner radius */
-    const SDL_Color well = sk_mix(st.bg, K_BLACK, 0.25f);
-    sk_fill_round(x, y, w, h, R, well);
+    const int R = S(24);
+    const SDL_Color shell_bg = st.light ? sk_mix(st.bg_alt, K_WHITE, 0.55f) : (SDL_Color){ 24, 22, 20, 255 };
+    const SDL_Color well = st.light ? (SDL_Color){ 199, 191, 175, 255 } : (SDL_Color){ 10, 8, 7, 255 };
 
-    /* Cover fills the inset shell face (centre-cropped), corners trimmed by the ring mask */
-    SDL_Rect face = { x + M, y + M, w - 2 * M, h - 2 * M };
+    /* Drop shadow + molded transparent crystal shell */
+    sk_fill_round(x + S(3), y + S(6), w, h, R, sk_a(K_BLACK, st.light ? 48 : 96));
+    sk_fill_round(x, y, w, h, R, shell_bg);
+    sk_outline(x + S(2), y + S(2), w - S(4), h - S(4), R - S(2), S(2),
+               st.light ? sk_a(K_BLACK, 36) : sk_a(K_WHITE, 40));
+
+    /* Subtle molded grip ribs on outer left/right crystal borders */
+    SDL_Color rib = st.light ? sk_a(K_BLACK, 24) : sk_a(K_WHITE, 26);
+    for (int k = 0; k < 5; k++) {
+        int ry = y + S(130) + k * S(18);
+        sk_fill(x + S(7), ry, S(12), S(2), rib);
+        sk_fill(x + w - S(19), ry, S(12), S(2), rib);
+    }
+
+    /* Inner full-bleed cover label sheet (inset so corner screws stay OUTSIDE cover art) */
+    const int lx = x + S(26), ly = y + S(18), lw = w - S(52), lh = h - S(72), lr = S(14);
+    SDL_Rect face = { lx, ly, lw, lh };
+    SDL_Rect src = { 0, 0, 0, 0 };
     SDL_Texture *cv = cover_tex(ni->song);
     if (cv) {
         int tw = 0, th = 0;
         SDL_QueryTexture(cv, NULL, NULL, &tw, &th);
         float ar = (float)face.w / (float)face.h;
-        SDL_Rect src = { 0, 0, tw, th };
+        src.w = tw; src.h = th;
         if ((float)tw / (float)th > ar) { src.w = (int)(th * ar); src.x = (tw - src.w) / 2; }
         else { src.h = (int)(tw / ar); src.y = (th - src.h) / 2; }
         SDL_SetTextureAlphaMod(cv, 255);
         SDL_RenderCopy(ren, cv, &src, &face);
-        SDL_Texture *msk = ring_mask(w, h, R, M);
-        if (msk) {
-            /* Only the corner crescents carry alpha: copy four small squares instead of
-             * blending the whole face every frame */
-            SDL_SetTextureColorMod(msk, well.r, well.g, well.b);
-            const int CS = R + S(4);
-            SDL_Rect s4[4] = { { 0, 0, CS, CS }, { w - CS, 0, CS, CS }, { 0, h - CS, CS, CS }, { w - CS, h - CS, CS, CS } };
-            SDL_Rect d4[4] = { { x, y, CS, CS }, { x + w - CS, y, CS, CS }, { x, y + h - CS, CS, CS }, { x + w - CS, y + h - CS, CS, CS } };
-            for (int i = 0; i < 4; i++) SDL_RenderCopy(ren, msk, &s4[i], &d4[i]);
-        }
+        clip_cover_corners(face.x, face.y, face.w, face.h, lr, shell_bg);
     } else {
-        sk_fill_round(face.x, face.y, face.w, face.h, R - M, st.bg_alt);
-        for (int k = 0; k < 5; k++) sk_fill(face.x + S(12), face.y + S(60) + k * S(56), face.w - S(24), S(22), sk_a(k % 2 ? st.accent2 : st.accent, 130));
+        sk_fill_round(face.x, face.y, face.w, face.h, lr, st.bg_alt);
+        for (int k = 0; k < 4; k++)
+            sk_fill(face.x + S(16), face.y + S(66) + k * S(52), face.w - S(32), S(20),
+                    sk_a(k % 2 ? st.accent2 : st.accent, 115));
     }
 
-    /* Title strip pinned to the very top of the tape face: real backdrop blur (cached per song)
-     * plus a colour tint and top sheen; no badge, title only */
-    const int G = S(10), TS = S(48), HH = S(36);
-    const int sh = TS - S(8);
-    /* Inset from the face edges so the strip never overlaps the corner screws */
-    SDL_Rect strip = { face.x + S(28), face.y + S(4), face.w - S(56), sh };
-    SDL_Texture *fb = frost_strip_tex(ni->song, cv, strip.w, strip.h);
+    /* Fixed frosted double-segment title strip (no half-pill artifact, exact blur crop) */
+    const int sr = S(10);
+    SDL_Rect strip = { face.x + S(14), face.y + S(10), face.w - S(28), S(40) };
+    SDL_Texture *fb = frost_strip_tex(ni->song, cv, cv ? &src : NULL, &face, &strip, sr);
     if (fb) SDL_RenderCopy(ren, fb, NULL, &strip);
-    sk_fill_round(strip.x, strip.y, strip.w, strip.h, S(12), st.light ? sk_a(K_WHITE, 150) : sk_a(K_BLACK, 120));
-    sk_fill_round(strip.x, strip.y, strip.w, sh / 2, S(12), sk_a(K_WHITE, 20));
-    sk_outline(strip.x, strip.y, strip.w, strip.h, S(12), 1, sk_a(st.card_border, 140));
+    sk_fill_round(strip.x, strip.y, strip.w, strip.h, sr,
+                  st.light ? sk_a(K_WHITE, 182) : sk_a(K_BLACK, 142));
+    sk_fill(strip.x + sr, strip.y + 1, strip.w - 2 * sr, 1,
+            sk_a(K_WHITE, st.light ? 96 : 50));
+    sk_outline(strip.x, strip.y, strip.w, strip.h, sr, 1,
+               st.light ? sk_a(K_BLACK, 46) : sk_a(K_WHITE, 56));
+    /* Left SIDE A badge */
+    sk_fill_round(strip.x + S(6), strip.y + S(6), S(28), S(28), S(6), st.accent);
+    sk_text_vc(F_S, "A", strip.x + S(20), strip.y + S(6), S(28), S(28), 1, ink_on(st.accent));
+    /* Right compact format/duration + left-aligned title */
+    int bw = ni->fmt_badge[0] ? chain_width(F_S, ni->fmt_badge) : 0;
+    if (bw > strip.w / 2) bw = strip.w / 2;
     SDL_Color ink = st.light ? (SDL_Color){ 31, 27, 22, 255 } : st.text;
-    sk_text_vc(F_M, ni->title, strip.x + S(12), strip.y, sh, strip.w - S(24), 0, ink);
+    SDL_Color sub = st.light ? sk_a((SDL_Color){ 31, 27, 22, 255 }, 178) : sk_a(st.text, 190);
+    if (ni->fmt_badge[0]) {
+        sk_text_vc(F_S, ni->fmt_badge, strip.x + strip.w - S(12), strip.y, strip.h, bw + S(6), 2, sub);
+    }
+    int title_max = strip.w - S(58) - (bw > 0 ? bw + S(16) : 0);
+    if (title_max < S(80)) title_max = S(80);
+    sk_text_vc(F_M, ni->title, strip.x + S(44), strip.y, strip.h, title_max, 0, ink);
 
-    /* Reel window: capsule cut-out hugging the reel window, centred in the free band */
-    const int ww = S(310), wh = S(96);
-    const int hw = ww + S(16), hh = wh + S(16);
-    const int zone_top = face.y + TS + G, zone_bot = y + h - M - HH - G;
-    const int hx = x + (w - hw) / 2;
-    const int hy = zone_top + (zone_bot - zone_top - hh) / 2;
-    sk_fill_round(hx, hy, hw, hh, hh / 2, well);
-    const int wx = hx + (hw - ww) / 2, wy = hy + (hh - wh) / 2;
-    sk_fill_round(wx - S(4), wy - S(4), ww + S(8), wh + S(8), (wh + S(8)) / 2, st.bg_alt);
-    sk_fill_round(wx, wy, ww, wh, wh / 2, (SDL_Color){ 13, 13, 13, 255 });
+    /* Recessed tape window with visible tape bridge, progress-driven reels & scale ticks */
+    const int ww = S(340), wh = S(118);
+    const int wx = x + (w - ww) / 2, wy = y + S(114);
+    const int wr = S(40);
+    sk_fill_round(wx - S(8), wy - S(8), ww + S(16), wh + S(16), wr + S(8), well);
+    sk_outline(wx - S(8), wy - S(8), ww + S(16), wh + S(16), wr + S(8), 1,
+               st.light ? sk_a(K_BLACK, 52) : sk_a(K_WHITE, 36));
+    sk_fill_round(wx, wy, ww, wh, wr, (SDL_Color){ 15, 14, 13, 255 });
+    sk_fill(wx + S(26), wy + wh - S(10), ww - S(52), S(3), (SDL_Color){ 107, 76, 53, 255 });
+
+    /* Center reels changing diameter smoothly with playback progress */
     float deg = (float)fmod(g_sk.spin_ms * 360.0 / 2200.0, 360.0);
     float p = (float)ni->frac;
-    draw_reel(wx + S(56), wy + wh / 2, (int)(S(92) - S(44) * p), deg);
-    draw_reel(wx + ww - S(56), wy + wh / 2, (int)(S(48) + S(44) * p), deg);
-    sk_fill_round(wx, wy, ww, wh, wh / 2, sk_a(K_WHITE, 14));
+    draw_reel(wx + S(72), wy + wh / 2, (int)(S(96) - S(44) * p), deg);
+    draw_reel(wx + ww - S(72), wy + wh / 2, (int)(S(52) + S(44) * p), deg);
 
-    /* Head opening: clean trapezoid well band (v3 width) below the tape strip, no cover behind
-     * it; the mechanism sits low so it is not fully embedded in the band */
-    const int ox = x + S(170), ow = S(250), oy = y + h - M - HH;
-    sk_fill(ox + S(8), oy + HH - S(10), ow - S(16), S(3), (SDL_Color){ 74, 54, 38, 255 }); /* tape strip low in the band */
-    sk_quad(ox + S(24), oy, ox + ow - S(24), oy, ox + ow, oy + HH, ox, oy + HH, well);
-    float e = sk_ease_oc(g_sk.head);
-    int off = (int)((1.0f - e) * S(30) + 0.5f);
-    /* Mechanism rides low: only a small slice stays visible above the shell bottom edge */
-    SDL_Rect clip = { ox, oy, ow, HH + S(10) };
-    SDL_RenderSetClipRect(ren, &clip);
-    sk_fill_round(ox + S(40), oy + HH - S(2) + off, S(30), S(44), S(3), (SDL_Color){ 138, 138, 138, 255 });
-    sk_fill_round(ox + S(106), oy + HH - S(6) + off, S(38), S(48), S(4), (SDL_Color){ 201, 201, 201, 255 });
-    if (e > 0.95f) sk_fill(ox + S(108), oy + HH - S(6), S(34), S(3), st.accent);
-    sk_disc(ox + S(196), oy + HH + S(6) + off, S(14), (SDL_Color){ 34, 34, 34, 255 });
-    sk_ring(ox + S(196), oy + HH + S(6) + off, S(14), S(4), (SDL_Color){ 85, 85, 85, 255 });
-    SDL_RenderSetClipRect(ren, NULL);
-
-    for (int k = 0; k < 4; k++) {
-        int sx = (k % 2) ? x + w - S(20) : x + S(20), sy = (k / 2) ? y + h - S(20) : y + S(20);
-        sk_disc(sx, sy, S(6), well);
-        sk_fill(sx - S(4), sy, S(9), 1, st.card_border);
+    /* Scale ticks centered in the clear gap between the two reels */
+    SDL_Color tick_col = sk_a(K_WHITE, 68);
+    const int mid_x = wx + ww / 2, mid_y = wy + wh / 2;
+    for (int k = -4; k <= 4; k++) {
+        int tx = mid_x + k * S(11);
+        int th = (k % 2) ? S(12) : S(24);
+        sk_fill(tx, mid_y - th / 2, 1, th, tick_col);
     }
+    sk_fill(mid_x - S(44), mid_y, S(89), 1, sk_a(K_WHITE, 28));
+
+    /* Diagonal acrylic glass sheen across window */
+    sk_quad((float)(wx + S(204)), (float)wy, (float)(wx + S(254)), (float)wy,
+            (float)(wx + S(174)), (float)(wy + wh), (float)(wx + S(124)), (float)(wy + wh),
+            sk_a(K_WHITE, 14));
+
+    /* 4 Phillips screws in the outer crystal frame (clear of the cover art) */
+    draw_screw(x + S(14), y + S(14), S(6));
+    draw_screw(x + w - S(14), y + S(14), S(6));
+    draw_screw(x + S(14), y + h - S(14), S(6));
+    draw_screw(x + w - S(14), y + h - S(14), S(6));
+
+    /* Integrated bottom trapezoid head opening + full animated head mechanism */
+    draw_head_mech(x + w / 2, y + h - S(2), w, g_sk.head);
     sk_outline(x, y, w, h, R, S(2), st.card_border);
 }
 
@@ -1072,9 +1321,11 @@ void skin_now_gfx_shutdown(void) {
     if (g_ring_mask)   { SDL_DestroyTexture(g_ring_mask);   g_ring_mask = NULL; }
     if (g_frost_blur)  { SDL_DestroyTexture(g_frost_blur);  g_frost_blur = NULL; }
     if (g_frost_strip) { SDL_DestroyTexture(g_frost_strip); g_frost_strip = NULL; }
-    g_ring_w = g_ring_h = g_ring_r = g_ring_m = 0;
+    g_ring_r = 0;
     g_frost_blur_song = -1;
+    g_frost_blur_src = NULL;
     g_frost_strip_song = -1;
+    g_frost_strip_src = NULL;
     g_frost_strip_sw = g_frost_strip_sh = 0;
 }
 

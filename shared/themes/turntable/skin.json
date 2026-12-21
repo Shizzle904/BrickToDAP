@@ -40,8 +40,8 @@
   "animations": {
     "focus_move": {
       "effect": "scale",
-      "ease": "in_out_quad",
-      "duration_ms": 240,
+      "ease": "out_cubic",
+      "duration_ms": 140,
       "scale_from": 1.0,
       "scale_to": 1.0
     },

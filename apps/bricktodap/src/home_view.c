@@ -173,19 +173,27 @@ static int item_icon_slot(int i) {
     }
 }
 
-static void draw_icon(int x, int y, int size, int i, int sel) {
+static void draw_icon_t(int x, int y, int size, int i, float sel_t) {
     int slot = item_icon_slot(i);
     SDL_Texture *ico = (slot >= 0) ? bu_theme_asset_texture((BuAssetSlot)slot) : NULL;
     if (ico) {
         bu_draw_nine_slice(ico, x, y, size, size, NULL, 255);
         return;
     }
+    sel_t = clampf(sel_t, 0.0f, 1.0f);
     int rad = icon_radius();
     if (rad * 2 > size) rad = size / 2;
-    bu_fill_round_rect(x, y, size, size, rad, sel ? C(BU_COL_ACCENT) : C(BU_COL_PILL_BG));
-    if (!sel) bu_draw_round_outline(x, y, size, size, rad, 1, C(BU_COL_CARD_BORDER));
+    bu_fill_round_rect(x, y, size, size, rad, mix(C(BU_COL_PILL_BG), C(BU_COL_ACCENT), sel_t));
+    if (sel_t < 0.99f) {
+        bu_draw_round_outline(x, y, size, size, rad, 1,
+                              with_a(C(BU_COL_CARD_BORDER), (uint8_t)(255.0f * (1.0f - sel_t))));
+    }
     bu_draw_text_vcenter(size >= 80 ? BU_FONT_XL : BU_FONT_L, item_glyph(i), x, y, size, size,
-                         BU_ALIGN_CENTER, sel ? C(BU_COL_BG) : C(BU_COL_ACCENT));
+                         BU_ALIGN_CENTER, mix(C(BU_COL_ACCENT), C(BU_COL_BG), sel_t));
+}
+
+static void draw_icon(int x, int y, int size, int i, int sel) {
+    draw_icon_t(x, y, size, i, sel ? 1.0f : 0.0f);
 }
 
 /* =========================================================================
@@ -295,7 +303,10 @@ static int        g_cov_player = -1;
 static uint32_t   g_cov_fade_ms = 0;
 static uint32_t   g_cov_retry_ms = 0;
 
+static SDL_Texture *g_hv_frost_src;
+
 static void cover_free(CoverTex *c) {
+    if (c->sq && c->sq == g_hv_frost_src) g_hv_frost_src = NULL;
     if (c->sq) SDL_DestroyTexture(c->sq);
     if (c->rnd) SDL_DestroyTexture(c->rnd);
     c->sq = c->rnd = NULL;
@@ -554,6 +565,15 @@ static SDL_Rect focus_rect(int lay, uint32_t now) {
     return o;
 }
 
+static float focus_weight(int i, int sel, int focus_visible, uint32_t now) {
+    if (!focus_visible) return 0.0f;
+    if (g_focus_prev < 0 || !focus_anim_active(now)) return (i == sel) ? 1.0f : 0.0f;
+    float p = focus_progress(now);
+    if (i == g_focus_cur)  return p;
+    if (i == g_focus_prev) return 1.0f - p;
+    return 0.0f;
+}
+
 static SDL_Rect scaled(SDL_Rect r, float s) {
     if (s == 1.0f) return r;
     int nw = (int)(r.w * s), nh = (int)(r.h * s);
@@ -626,8 +646,16 @@ static void render_turntable(uint32_t now, const HvModel *m, int sel) {
     bu_draw_text(BU_FONT_MONO, tt, 384, 660, 140, BU_ALIGN_RIGHT, C(BU_COL_TEXT_MUTED));
     bu_draw_progress_bar(52, 690, 472, 5, np_ratio(m), C(BU_COL_PROG_TRACK), C(BU_COL_PROG_FILL));
 
-    /* Menu rows with a sliding focus plate */
+    /* Menu rows with a sliding focus plate:
+     * 1) static unselected card backs + divider, 2) sliding focus plate on top (never clipped
+     *    by the outgoing card), 3) icons/text with icon tint locked to focus_progress(). */
     int ir = item_radius();
+    for (int i = 0; i < HV_ITEM_COUNT; i++) {
+        SDL_Rect r = item_rect(lay, i);
+        bu_fill_round_rect(r.x, r.y, r.w, r.h, ir, C(BU_COL_CARD));
+        bu_draw_round_outline(r.x, r.y, r.w, r.h, ir, g_th->layout.border_w, C(BU_COL_CARD_BORDER));
+        if (i == 3) bu_fill_rect(r.x + 8, r.y - 7, r.w - 16, 1, with_a(C(BU_COL_CARD_BORDER), 160));
+    }
     if (m->focus_visible) {
         SDL_Rect f = focus_rect(lay, now);
         bu_fill_round_rect(f.x, f.y, f.w, f.h, ir, C(BU_COL_CARD_SEL));
@@ -635,16 +663,11 @@ static void render_turntable(uint32_t now, const HvModel *m, int sel) {
     }
     for (int i = 0; i < HV_ITEM_COUNT; i++) {
         SDL_Rect r = item_rect(lay, i);
-        int s = (i == sel && m->focus_visible);
-        if (!s) {
-            bu_fill_round_rect(r.x, r.y, r.w, r.h, ir, C(BU_COL_CARD));
-            bu_draw_round_outline(r.x, r.y, r.w, r.h, ir, g_th->layout.border_w, C(BU_COL_CARD_BORDER));
-        }
-        draw_icon(r.x + 16, r.y + 14, 64, i, s);
+        float wt = focus_weight(i, sel, m->focus_visible, now);
+        draw_icon_t(r.x + 16, r.y + 14, 64, i, wt);
         bu_draw_text(BU_FONT_M, item_title(i), r.x + 98, r.y + 14, r.w - 120, BU_ALIGN_LEFT, C(BU_COL_TEXT));
         bu_draw_text(BU_FONT_XS, item_sub(i, m), r.x + 98, r.y + 52, r.w - 120, BU_ALIGN_LEFT,
                      item_live(i, m) ? C(BU_COL_OK) : C(BU_COL_TEXT_SUB));
-        if (i == 3) bu_fill_rect(r.x + 8, r.y - 7, r.w - 16, 1, with_a(C(BU_COL_CARD_BORDER), 160));
     }
 }
 
@@ -652,22 +675,57 @@ static void render_turntable(uint32_t now, const HvModel *m, int sel) {
  * Layout: Jewel case CD
  * ========================================================================= */
 
+static void draw_persp_tex(SDL_Texture *tex, float x0, float y0t, float y0b,
+                           float x1, float y1t, float y1b, uint8_t alpha) {
+    SDL_Renderer *ren = bu_gfx_renderer();
+    if (!tex || !ren || fabsf(x1 - x0) < 1.5f) return;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    enum { STRIPS = 8 };
+    SDL_SetTextureAlphaMod(tex, alpha);
+    SDL_Color wh = { 255, 255, 255, 255 };
+    for (int i = 0; i < STRIPS; i++) {
+        float u0 = (float)i / STRIPS, u1 = (float)(i + 1) / STRIPS;
+        float lx = x0 + (x1 - x0) * u0, rx = x0 + (x1 - x0) * u1;
+        float lt = y0t + (y1t - y0t) * u0, lb = y0b + (y1b - y0b) * u0;
+        float rt = y0t + (y1t - y0t) * u1, rb = y0b + (y1b - y0b) * u1;
+        SDL_Vertex v[4] = {
+            { { lx, lt }, wh, { u0, 0.0f } },
+            { { rx, rt }, wh, { u1, 0.0f } },
+            { { rx, rb }, wh, { u1, 1.0f } },
+            { { lx, lb }, wh, { u0, 1.0f } }
+        };
+        const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+        SDL_RenderGeometry(ren, tex, v, 4, idx, 6);
+    }
+    SDL_SetTextureAlphaMod(tex, 255);
+#else
+    (void)y0t; (void)y0b; (void)y1t; (void)y1b; (void)alpha;
+#endif
+}
+
 static void render_jewel_cd(uint32_t now, const HvModel *m, int sel) {
     const int lay = L_JEWEL_CD;
-    const int bx = 72, by = 92, bw = 400, bh = 352, hinge = 18;
-    BuColor tray = mix(C(BU_COL_BG_ALT), C(BU_COL_CARD), 0.5f);
-    bu_fill_round_rect(bx + 6, by + 8, bw, bh, 8, with_a(K_BLACK, 90)); /* Shadow */
-    bu_fill_round_rect(bx, by, bw, bh, 6, tray);
-    bu_draw_round_outline(bx, by, bw, bh, 6, 1, C(BU_COL_CARD_BORDER));
-    bu_fill_rect(bx, by, hinge, bh, C(BU_COL_PILL_BG));
-    for (int k = by + 14; k < by + bh - 10; k += 22) {
-        bu_fill_rect(bx + 4, k, hinge - 8, 2, with_a(C(BU_COL_CARD_BORDER), 200));
+    float lt = ease_out_cubic(g_lid_t);
+    const int bx = 72 + (int)(24.0f * lt), by = 92, bw = 400, bh = 352, hinge = 18;
+    const int cx = bx + hinge + (bw - hinge) / 2, cy = by + bh / 2;
+    BuColor tray = g_th->palette_light ? mix(C(BU_COL_BG_ALT), K_BLACK, 0.08f)
+                                       : mix(C(BU_COL_BG_ALT), C(BU_COL_CARD), 0.35f);
+    bu_fill_round_rect(bx + 6, by + 10, bw, bh, 10, with_a(K_BLACK, 98)); /* Shadow */
+    bu_fill_round_rect(bx, by, bw, bh, 10, tray);
+    /* Molded tray ribs */
+    for (int k = -4; k <= 4; k++) {
+        bu_fill_rect(bx + hinge + 10, cy + k * 30, bw - hinge - 20, 2,
+                     g_th->palette_light ? with_a(K_BLACK, 18) : with_a(K_WHITE, 12));
     }
 
-    const int cx = bx + hinge + (bw - hinge) / 2, cy = by + bh / 2;
     float angle = (float)fmod(g_spin_ms * 360.0 / 3600.0, 360.0); /* ~17 rpm */
-    /* Tray hub teeth (visible when the disc is out of the way) */
-    bu_fill_circle(cx, cy, 30, mix(tray, C(BU_COL_TEXT), 0.12f));
+    /* Tray hub teeth */
+    bu_fill_circle(cx, cy, 46, mix(tray, C(BU_COL_TEXT), 0.12f));
+    for (int k = 0; k < 12; k++) {
+        float ta = k * 30.0f * (float)M_PI / 180.0f;
+        solid_rot(cx + (int)(38 * cosf(ta)) - 4, cy + (int)(38 * sinf(ta)) - 2,
+                  8, 4, k * 30.0f, mix(tray, K_BLACK, 0.30f));
+    }
     if (g_cd_tex) bu_draw_tex_ex(g_cd_tex, cx - 150, cy - 150, 300, 300, 0.0f, 255);
     (void)draw_cover(now, cx - 146, cy - 146, 292, 292, angle, 1, 225);
     if (g_cd_sheen) bu_draw_tex_ex(g_cd_sheen, cx - 150, cy - 150, 300, 300, 0.0f, 255);
@@ -678,30 +736,59 @@ static void render_jewel_cd(uint32_t now, const HvModel *m, int sel) {
     bu_draw_ring(cx, cy, 22, 2, with_a(C(BU_COL_TEXT_MUTED), 160));
     bu_fill_circle(cx, cy, 11, C(BU_COL_BG));
 
-    /* Lid with booklet: hinged on the left, folds open while playing */
-    float lt = ease_out_cubic(g_lid_t);
-    int lid_full = bw - hinge;
-    int lid_w = (int)(lid_full * (1.0f - 0.95f * lt));
-    int lx = bx + hinge;
-    if (lid_w > 2) {
-        SDL_Rect clip = { lx, by, lid_w, bh };
-        if (g_cov.sq || g_cov_prev.sq) {
-            (void)draw_cover(now, clip.x + 4, clip.y + 4, clip.w - 8, clip.h - 8, 0.0f, 0, 255);
-        } else {
-            bu_fill_rect(clip.x + 4, clip.y + 4, clip.w - 8, clip.h - 8, C(BU_COL_CARD));
-            if (lid_w > 220) {
-                bu_draw_text_vcenter(BU_FONT_L, "BrickToDAP", clip.x, clip.y + 120, 60, clip.w,
-                                     BU_ALIGN_CENTER, C(BU_COL_ACCENT));
-                bu_draw_text_vcenter(BU_FONT_XS, bu_tr("插入一张唱片开始聆听", "Play something to open the case"),
-                                     clip.x, clip.y + 180, 40, clip.w, BU_ALIGN_CENTER, C(BU_COL_TEXT_SUB));
+    /* Perspective flipping booklet lid hinged on the left (0 -> ~97 deg) */
+    {
+        float flip = lt * (float)(M_PI * 0.54);
+        float cosA = cosf(flip), sinA = sinf(flip);
+        float full_w = (float)(bw - hinge);
+        float lx = (float)(bx + hinge);
+        float rx = lx + cosA * full_w;
+        float persp = sinA * 22.0f;
+        float y0t = (float)by, y0b = (float)(by + bh);
+        float y1t = (float)by - persp, y1b = (float)(by + bh) + persp;
+
+        if (cosA >= 0.0f) {
+            if (rx - lx > 2.0f) {
+                float ft = cover_fade_t(now);
+                SDL_Texture *cur = g_cov.sq, *prev = g_cov_prev.sq;
+                if (cur || prev) {
+                    if (prev && ft < 1.0f) draw_persp_tex(prev, lx, y0t, y0b, rx, y1t, y1b, (uint8_t)(255 * (1.0f - ft)));
+                    if (cur) draw_persp_tex(cur, lx, y0t, y0b, rx, y1t, y1b, (uint8_t)(255 * (prev ? ft : 1.0f)));
+                } else {
+                    bu_fill_quad(lx, y0t, rx, y1t, rx, y1b, lx, y0b, C(BU_COL_CARD));
+                    if (rx - lx > 200.0f) {
+                        bu_draw_text_vcenter(BU_FONT_L, "BrickToDAP", (int)lx, by + 120, 60,
+                                             (int)(rx - lx), BU_ALIGN_CENTER, C(BU_COL_ACCENT));
+                        bu_draw_text_vcenter(BU_FONT_XS, bu_tr("插入一张唱片开始聆听", "Play something to open the case"),
+                                             (int)lx, by + 180, 40, (int)(rx - lx), BU_ALIGN_CENTER, C(BU_COL_TEXT_SUB));
+                    }
+                }
+                bu_fill_quad(lx, y0t, rx, y1t, rx, y1b, lx, y0b, with_a(K_BLACK, (int)(sinA * 72.0f)));
+                float sx0 = lx + (rx - lx) * 0.55f, sx1 = lx + (rx - lx) * 0.74f;
+                float sx2 = lx + (rx - lx) * 0.34f, sx3 = lx + (rx - lx) * 0.15f;
+                float sy0 = y0t + (y1t - y0t) * 0.55f, sy1 = y0t + (y1t - y0t) * 0.74f;
+                float sy2 = y0b + (y1b - y0b) * 0.34f, sy3 = y0b + (y1b - y0b) * 0.15f;
+                bu_fill_quad(sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3, with_a(K_WHITE, 28));
+                bu_fill_quad(rx - 1.5f, y1t, rx + 1.5f, y1t, rx + 1.5f, y1b, rx - 1.5f, y1b, with_a(K_WHITE, 120));
             }
+        } else {
+            bu_fill_quad(rx, y1t, lx, y0t, lx, y0b, rx, y1b, mix(C(BU_COL_CARD), K_BLACK, 0.12f));
+            float inset = 0.22f;
+            float ax = rx + (lx - rx) * inset;
+            float at = y1t + (y0t - y1t) * inset, ab = y1b + (y0b - y1b) * inset;
+            bu_fill_quad(ax, at + 22, lx - 4, y0t + 22, lx - 4, y0b - 22, ax, ab - 22, with_a(C(BU_COL_ACCENT), 52));
+            bu_fill_quad(rx - 1.5f, y1t, rx + 1.5f, y1t, rx + 1.5f, y1b, rx - 1.5f, y1b, with_a(K_WHITE, 115));
         }
-        bu_fill_rect(clip.x, clip.y, clip.w, clip.h, with_a(K_WHITE, 16));
-        bu_fill_quad(clip.x + clip.w * 0.55f, clip.y, clip.x + clip.w * 0.75f, clip.y,
-                     clip.x + clip.w * 0.35f, clip.y + clip.h, clip.x + clip.w * 0.15f, clip.y + clip.h,
-                     with_a(K_WHITE, 18));
-        bu_fill_rect(clip.x + clip.w - 2, clip.y, 2, clip.h, with_a(K_WHITE, 70));
     }
+
+    /* Molded left hinge + subtle acrylic rim */
+    BuColor hcol = g_th->palette_light ? mix(C(BU_COL_BG_ALT), K_BLACK, 0.18f) : C(BU_COL_PILL_BG);
+    BuColor hrib = g_th->palette_light ? with_a(K_BLACK, 35) : with_a(C(BU_COL_CARD_BORDER), 200);
+    bu_fill_round_rect(bx, by, hinge, bh, 6, hcol);
+    for (int k = by + 14; k < by + bh - 10; k += 20) {
+        bu_fill_rect(bx + 4, k, hinge - 8, 2, hrib);
+    }
+    bu_draw_round_outline(bx, by, bw, bh, 10, 1, with_a(K_WHITE, g_th->palette_light ? 90 : 48));
 
     /* Info column */
     const int ix = 520, iw = 476;
@@ -728,16 +815,22 @@ static void render_jewel_cd(uint32_t now, const HvModel *m, int sel) {
     bu_draw_text(BU_FONT_MONO, pos, ix, 404, 200, BU_ALIGN_LEFT, C(BU_COL_TEXT_MUTED));
     bu_draw_text(BU_FONT_MONO, dur, ix + iw - 200, 404, 200, BU_ALIGN_RIGHT, C(BU_COL_TEXT_MUTED));
 
-    /* Tile row */
+    /* Tile row with sliding focus plate (same 3-pass + synced icon tint as turntable) */
     int ir = item_radius();
-    float sc = sel_scale(now);
     for (int i = 0; i < HV_ITEM_COUNT; i++) {
-        int s = (i == sel && m->focus_visible);
-        SDL_Rect r = s ? scaled(item_rect(lay, i), sc) : item_rect(lay, i);
-        bu_fill_round_rect(r.x, r.y, r.w, r.h, ir, s ? C(BU_COL_CARD_SEL) : C(BU_COL_CARD));
-        bu_draw_round_outline(r.x, r.y, r.w, r.h, ir, s ? g_th->layout.focus_ring_w : g_th->layout.border_w,
-                              s ? C(BU_COL_FOCUS_RING) : C(BU_COL_CARD_BORDER));
-        draw_icon(r.x + (r.w - 64) / 2, r.y + 16, 64, i, s);
+        SDL_Rect r = item_rect(lay, i);
+        bu_fill_round_rect(r.x, r.y, r.w, r.h, ir, C(BU_COL_CARD));
+        bu_draw_round_outline(r.x, r.y, r.w, r.h, ir, g_th->layout.border_w, C(BU_COL_CARD_BORDER));
+    }
+    if (m->focus_visible) {
+        SDL_Rect f = focus_rect(lay, now);
+        bu_fill_round_rect(f.x, f.y, f.w, f.h, ir, C(BU_COL_CARD_SEL));
+        bu_draw_round_outline(f.x, f.y, f.w, f.h, ir, g_th->layout.focus_ring_w, C(BU_COL_FOCUS_RING));
+    }
+    for (int i = 0; i < HV_ITEM_COUNT; i++) {
+        SDL_Rect r = item_rect(lay, i);
+        float wt = focus_weight(i, sel, m->focus_visible, now);
+        draw_icon_t(r.x + (r.w - 64) / 2, r.y + 16, 64, i, wt);
         bu_draw_text(BU_FONT_S, item_title(i), r.x + 6, r.y + 90, r.w - 12, BU_ALIGN_CENTER, C(BU_COL_TEXT));
         HvKind k = card_at(i)->kind;
         const char *st = kind_is_app(k) ? (card_at(i)->installed ? bu_tr("就绪", "Ready") : bu_tr("未安装", "Missing"))
@@ -753,96 +846,417 @@ static void render_jewel_cd(uint32_t now, const HvModel *m, int sel) {
 }
 
 /* =========================================================================
- * Layout: Cassette deck
+ * Layout: Cassette deck (Scheme 1 · Transparent Crystal Shell)
  * ========================================================================= */
 
+static int theme_is_light(void) {
+    BuColor bg = C(BU_COL_BG);
+    return (0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b) > 140.0f;
+}
+
+static BuColor ink_on_color(BuColor bg) {
+    float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
+    return lum > 155.0f ? (BuColor){ 17, 17, 17, 255 } : K_WHITE;
+}
+
+static void hv_draw_line(float x0, float y0, float x1, float y1, float w, BuColor col) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.01f) return;
+    float nx = -dy / len * (w * 0.5f), ny = dx / len * (w * 0.5f);
+    bu_fill_quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, col);
+}
+
+static void draw_screw_hv(int cx, int cy, int r) {
+    int light = theme_is_light();
+    BuColor hole = light ? (BuColor){ 140, 130, 115, 255 } : (BuColor){ 21, 20, 18, 255 };
+    BuColor rim  = light ? with_a(K_BLACK, 64) : with_a(K_WHITE, 56);
+    BuColor slot = light ? with_a(K_BLACK, 115) : with_a(K_WHITE, 90);
+    bu_fill_circle(cx, cy, r, hole);
+    bu_draw_ring(cx, cy, r, 1, rim);
+    int arm = (int)(r * 0.55f);
+    if (arm < 2) arm = 2;
+    bu_fill_rect(cx - arm, cy, arm * 2 + 1, 1, slot);
+    bu_fill_rect(cx, cy - arm, 1, arm * 2 + 1, slot);
+}
+
+static SDL_Texture *g_hv_corner_mask = NULL;
+static int          g_hv_corner_r = 0;
+
+static SDL_Texture *hv_corner_mask(int r) {
+    if (r < 2) return NULL;
+    if (g_hv_corner_mask && g_hv_corner_r == r) return g_hv_corner_mask;
+    if (g_hv_corner_mask) { SDL_DestroyTexture(g_hv_corner_mask); g_hv_corner_mask = NULL; }
+    uint8_t *px = (uint8_t *)calloc((size_t)r * (size_t)r, 4);
+    if (!px) return NULL;
+    for (int yy = 0; yy < r; yy++) {
+        for (int xx = 0; xx < r; xx++) {
+            float dx = (float)r - (xx + 0.5f);
+            float dy = (float)r - (yy + 0.5f);
+            float cov = clampf(sqrtf(dx * dx + dy * dy) - ((float)r - 0.5f), 0.0f, 1.0f);
+            uint8_t *o = px + ((size_t)yy * (size_t)r + (size_t)xx) * 4;
+            o[0] = o[1] = o[2] = 255;
+            o[3] = (uint8_t)(cov * 255.0f + 0.5f);
+        }
+    }
+    g_hv_corner_mask = bu_tex_from_rgba(px, r, r);
+    free(px);
+    if (g_hv_corner_mask) SDL_SetTextureBlendMode(g_hv_corner_mask, SDL_BLENDMODE_BLEND);
+    g_hv_corner_r = r;
+    return g_hv_corner_mask;
+}
+
+static void hv_clip_cover_corners(int fx, int fy, int fw, int fh, int r, BuColor shell_col) {
+    SDL_Renderer *ren = bu_gfx_renderer();
+    SDL_Texture *m = hv_corner_mask(r);
+    if (!m || !ren) return;
+    SDL_SetTextureColorMod(m, shell_col.r, shell_col.g, shell_col.b);
+    SDL_SetTextureAlphaMod(m, 255);
+    SDL_Rect dst[4] = {
+        { fx,          fy,          r, r },
+        { fx + fw - r, fy,          r, r },
+        { fx,          fy + fh - r, r, r },
+        { fx + fw - r, fy + fh - r, r, r }
+    };
+    SDL_RendererFlip flp[4] = {
+        SDL_FLIP_NONE,
+        SDL_FLIP_HORIZONTAL,
+        SDL_FLIP_VERTICAL,
+        (SDL_RendererFlip)(SDL_FLIP_HORIZONTAL | SDL_FLIP_VERTICAL)
+    };
+    for (int i = 0; i < 4; i++) SDL_RenderCopyEx(ren, m, NULL, &dst[i], 0.0, NULL, flp[i]);
+}
+
+#define HV_FROST_W 96
+#define HV_FROST_H 60
+static SDL_Texture *g_hv_frost_blur = NULL;
+static SDL_Texture *g_hv_frost_strip = NULL;
+static int          g_hv_frost_sw = 0, g_hv_frost_sh = 0;
+
+static void hv_box_blur(uint8_t *img, uint8_t *tmp, int w, int h, int r) {
+    const int win = 2 * r + 1;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *row = img + (size_t)y * w * 4;
+        uint8_t *out = tmp + (size_t)y * w * 4;
+        for (int c = 0; c < 3; c++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) sum += row[(k < 0 ? 0 : (k >= w ? w - 1 : k)) * 4 + c];
+            for (int x = 0; x < w; x++) {
+                out[x * 4 + c] = (uint8_t)(sum / win);
+                int xa = x + r + 1 >= w ? w - 1 : x + r + 1;
+                int xr = x - r < 0 ? 0 : x - r;
+                sum += row[xa * 4 + c] - row[xr * 4 + c];
+            }
+        }
+    }
+    for (int x = 0; x < w; x++) {
+        for (int c = 0; c < 3; c++) {
+            int sum = 0;
+            for (int k = -r; k <= r; k++) sum += tmp[((size_t)(k < 0 ? 0 : (k >= h ? h - 1 : k)) * w + x) * 4 + c];
+            for (int y = 0; y < h; y++) {
+                img[((size_t)y * w + x) * 4 + c] = (uint8_t)(sum / win);
+                int ya = y + r + 1 >= h ? h - 1 : y + r + 1;
+                int yr = y - r < 0 ? 0 : y - r;
+                sum += tmp[((size_t)ya * w + x) * 4 + c] - tmp[((size_t)yr * w + x) * 4 + c];
+            }
+        }
+    }
+}
+
+static SDL_Texture *hv_frost_strip_tex(SDL_Texture *cv, const SDL_Rect *src_crop,
+                                       const SDL_Rect *face, const SDL_Rect *strip, int sr) {
+    SDL_Renderer *ren = bu_gfx_renderer();
+    if (!cv || !ren) return NULL;
+    if (cv != g_hv_frost_src || !g_hv_frost_blur) {
+        g_hv_frost_src = cv;
+        g_hv_frost_sw = g_hv_frost_sh = 0;
+        uint8_t *px = (uint8_t *)calloc((size_t)HV_FROST_W * HV_FROST_H * 4, 1);
+        SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, HV_FROST_W, HV_FROST_H);
+        if (px && cap) {
+            SDL_SetRenderTarget(ren, cap);
+            SDL_RenderCopy(ren, cv, src_crop, NULL);
+            SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, HV_FROST_W * 4);
+            SDL_SetRenderTarget(ren, NULL);
+            uint8_t *tmp = (uint8_t *)malloc((size_t)HV_FROST_W * HV_FROST_H * 4);
+            if (tmp) {
+                hv_box_blur(px, tmp, HV_FROST_W, HV_FROST_H, 2);
+                hv_box_blur(px, tmp, HV_FROST_W, HV_FROST_H, 2);
+                free(tmp);
+            }
+            if (g_hv_frost_blur) SDL_DestroyTexture(g_hv_frost_blur);
+            g_hv_frost_blur = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, HV_FROST_W, HV_FROST_H);
+            if (g_hv_frost_blur) {
+                SDL_SetTextureBlendMode(g_hv_frost_blur, SDL_BLENDMODE_BLEND);
+                SDL_UpdateTexture(g_hv_frost_blur, NULL, px, HV_FROST_W * 4);
+            }
+        }
+        if (cap) SDL_DestroyTexture(cap);
+        free(px);
+    }
+    if (!g_hv_frost_blur) return NULL;
+    int sw = strip->w, sh = strip->h;
+    if (g_hv_frost_strip && g_hv_frost_sw == sw && g_hv_frost_sh == sh) return g_hv_frost_strip;
+    g_hv_frost_sw = sw;
+    g_hv_frost_sh = sh;
+    int bx = (strip->x - face->x) * HV_FROST_W / face->w;
+    int by = (strip->y - face->y) * HV_FROST_H / face->h;
+    int bw = sw * HV_FROST_W / face->w;
+    int bh = sh * HV_FROST_H / face->h;
+    if (bw < 1) bw = 1;
+    if (bh < 1) bh = 1;
+    if (bx + bw > HV_FROST_W) bw = HV_FROST_W - bx;
+    if (by + bh > HV_FROST_H) bh = HV_FROST_H - by;
+    SDL_Rect bsrc = { bx, by, bw, bh };
+    uint8_t *px = (uint8_t *)calloc((size_t)sw * sh * 4, 1);
+    SDL_Texture *cap = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, sw, sh);
+    if (px && cap) {
+        SDL_SetRenderTarget(ren, cap);
+        SDL_RenderCopy(ren, g_hv_frost_blur, &bsrc, NULL);
+        SDL_RenderReadPixels(ren, NULL, SDL_PIXELFORMAT_ABGR8888, px, sw * 4);
+        SDL_SetRenderTarget(ren, NULL);
+        const float r = (float)sr;
+        for (int yy = 0; yy < sh; yy++) {
+            for (int xx = 0; xx < sw; xx++) {
+                float fx = xx + 0.5f, fy = yy + 0.5f;
+                float dx = fmaxf(fmaxf(r - fx, fx - (sw - 1.0f - r)), 0.0f);
+                float dy = fmaxf(fmaxf(r - fy, fy - (sh - 1.0f - r)), 0.0f);
+                px[((size_t)yy * sw + xx) * 4 + 3] =
+                    (dx == 0.0f || dy == 0.0f || dx * dx + dy * dy <= r * r) ? 255 : 0;
+            }
+        }
+        if (g_hv_frost_strip) SDL_DestroyTexture(g_hv_frost_strip);
+        g_hv_frost_strip = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, sw, sh);
+        if (g_hv_frost_strip) {
+            SDL_SetTextureBlendMode(g_hv_frost_strip, SDL_BLENDMODE_BLEND);
+            SDL_UpdateTexture(g_hv_frost_strip, NULL, px, sw * 4);
+        }
+    }
+    if (cap) SDL_DestroyTexture(cap);
+    free(px);
+    return g_hv_frost_strip;
+}
+
 static void draw_reel(int cx, int cy, int pack_d, float deg) {
-    BuColor tape = mix(C(BU_COL_TEXT_MUTED), K_BLACK, 0.68f);
-    if (pack_d > 0) bu_fill_circle(cx, cy, pack_d / 2, with_a(tape, 255));
-    bu_fill_circle(cx, cy, 19, C(BU_COL_CARD_SEL));
-    bu_draw_ring(cx, cy, 19, 2, C(BU_COL_CARD_BORDER));
+    const int hub_r = 19;
+    const int pack_r = pack_d / 2;
+    if (pack_r > hub_r) {
+        bu_fill_circle(cx, cy, pack_r, (BuColor){ 48, 34, 24, 255 });
+        bu_draw_ring(cx, cy, pack_r, 2, (BuColor){ 32, 22, 15, 255 });
+        for (int r = hub_r + 5; r < pack_r - 2; r += 5) {
+            bu_draw_ring(cx, cy, r, 1, (BuColor){ 96, 70, 48, 120 });
+        }
+    }
+    bu_fill_circle(cx, cy, hub_r, (BuColor){ 234, 230, 223, 255 });
+    bu_draw_ring(cx, cy, hub_r, 1, (BuColor){ 170, 163, 152, 255 });
     for (int k = 0; k < 6; k++) {
         float a = (deg + k * 60.0f) * (float)M_PI / 180.0f;
         int tx = cx + (int)(12 * cosf(a)), ty = cy + (int)(12 * sinf(a));
-        solid_rot(tx - 4, ty - 2, 8, 4, deg + k * 60.0f, C(BU_COL_TEXT_SUB));
+        solid_rot(tx - 4, ty - 2, 8, 4, deg + k * 60.0f, (BuColor){ 125, 119, 109, 255 });
     }
-    bu_fill_circle(cx, cy, 7, C(BU_COL_BG));
+    bu_fill_circle(cx, cy, 6, (BuColor){ 24, 22, 20, 255 });
+}
+
+/* Integrated deck mechanism inside the bottom trapezoid recess of the crystal shell */
+static void draw_deck_heads(int cx, int bottom_y, float head_t) {
+    SDL_Renderer *ren = bu_gfx_renderer();
+    int light = theme_is_light();
+    float e = ease_out_cubic(head_t);
+    int off = (int)((1.0f - e) * 24.0f + 0.5f);
+    const int trap_w = 302, th = 44;
+    const int tx0 = cx - trap_w / 2;
+    const int oy = bottom_y - th;
+    const int tape_y = bottom_y - 20;
+    const int sag = (int)((1.0f - e) * 4.0f + 0.5f);
+    BuColor recess = light ? (BuColor){ 38, 34, 29, 255 } : (BuColor){ 9, 8, 7, 255 };
+    BuColor rim    = light ? with_a(K_BLACK, 58) : with_a(K_WHITE, 42);
+
+    /* 1. Trapezoid recess well */
+    bu_fill_quad((float)(tx0 + 20), (float)oy,
+                 (float)(tx0 + trap_w - 20), (float)oy,
+                 (float)(tx0 + trap_w), (float)bottom_y,
+                 (float)tx0, (float)bottom_y, recess);
+
+    /* 2. Registration holes on lower skirt flanks */
+    for (int side = -1; side <= 1; side += 2) {
+        int hx = cx + side * (trap_w * 36 / 100);
+        int hy = bottom_y - 11;
+        bu_fill_circle(hx, hy, 6, (BuColor){ 31, 29, 27, 255 });
+        bu_draw_ring(hx, hy, 6, 1, with_a(K_WHITE, 38));
+    }
+
+    /* 3. Clip tape & animated heads strictly inside the opening */
+    SDL_Rect prev_clip;
+    int had_clip = 0;
+    if (ren) {
+        had_clip = SDL_RenderIsClipEnabled(ren);
+        if (had_clip) SDL_RenderGetClipRect(ren, &prev_clip);
+        SDL_Rect clip = { tx0 - 2, oy - 2, trap_w + 4, th + 2 };
+        if (had_clip) SDL_IntersectRect(&prev_clip, &clip, &clip);
+        SDL_RenderSetClipRect(ren, &clip);
+    }
+
+    const int t0x = tx0 + 16, t1x = tx0 + trap_w - 16;
+    if (sag > 0) {
+        hv_draw_line((float)t0x, (float)(tape_y + 2), (float)cx, (float)(tape_y + 2 + sag), 4.0f, (BuColor){ 125, 85, 56, 255 });
+        hv_draw_line((float)cx, (float)(tape_y + 2 + sag), (float)t1x, (float)(tape_y + 2), 4.0f, (BuColor){ 125, 85, 56, 255 });
+    } else {
+        bu_fill_rect(t0x, tape_y, t1x - t0x, 4, (BuColor){ 125, 85, 56, 255 });
+    }
+    bu_fill_rect(t0x + 6, tape_y, t1x - t0x - 12, 1, with_a((BuColor){ 255, 215, 170, 255 }, 72));
+
+    /* Brass guide posts */
+    const int guide_dx = trap_w * 30 / 100;
+    const int guide_off = (int)(off * 0.4f);
+    for (int side = -1; side <= 1; side += 2) {
+        int gx = cx + side * guide_dx - 4;
+        int gy = tape_y - 9 + guide_off;
+        bu_fill_round_rect(gx, gy, 7, 20, 3, (BuColor){ 184, 147, 90, 255 });
+        bu_fill_rect(gx + 2, gy + 2, 2, 16, with_a(K_WHITE, 88));
+    }
+
+    /* Erase head */
+    int ex = cx - 49;
+    bu_fill_round_rect(ex - 10, tape_y + 2 + off, 20, 20, 4, (BuColor){ 115, 120, 128, 255 });
+    bu_fill_rect(ex - 2, tape_y + 4 + off, 4, 12, (BuColor){ 74, 78, 85, 255 });
+
+    /* Main play head */
+    int pw = 35, ph = 24;
+    bu_fill_round_rect(cx - pw / 2, tape_y + off, pw, ph, 5, (BuColor){ 118, 124, 132, 255 });
+    bu_fill_round_rect(cx - pw / 2 + 5, tape_y + off + 1, pw - 10, ph - 2, 3, (BuColor){ 214, 218, 224, 255 });
+    bu_fill_rect(cx - 2, tape_y + 2 + off, 4, 9, (BuColor){ 42, 45, 50, 255 });
+    if (e > 0.90f) bu_fill_rect(cx - pw / 2 + 4, tape_y - 1, pw - 8, 3, C(BU_COL_ACCENT));
+
+    /* Rubber pinch roller + chrome capstan */
+    int rx = cx + 51, ry = tape_y + 11 + off;
+    bu_fill_circle(rx, ry, 12, (BuColor){ 30, 30, 32, 255 });
+    bu_draw_ring(rx, ry, 12, 2, (BuColor){ 74, 74, 79, 255 });
+    bu_fill_circle(rx, ry, 4, (BuColor){ 213, 218, 224, 255 });
+    bu_fill_circle(rx, tape_y - 3, 3, (BuColor){ 220, 224, 229, 255 });
+
+    if (ren) SDL_RenderSetClipRect(ren, had_clip ? &prev_clip : NULL);
+
+    /* 4. Molded trapezoid rim */
+    hv_draw_line((float)tx0, (float)bottom_y, (float)(tx0 + 20), (float)oy, 1.2f, rim);
+    hv_draw_line((float)(tx0 + 20), (float)oy, (float)(tx0 + trap_w - 20), (float)oy, 1.2f, rim);
+    hv_draw_line((float)(tx0 + trap_w - 20), (float)oy, (float)(tx0 + trap_w), (float)bottom_y, 1.2f, rim);
 }
 
 static void draw_cassette_shell(uint32_t now, const HvModel *m, int x, int y) {
-    const int w = 520, h = 316;
-    bu_fill_round_rect(x, y, w, h, 12, C(BU_COL_CARD));
-    bu_draw_round_outline(x, y, w, h, 12, 2, C(BU_COL_CARD_BORDER));
-    for (int k = 0; k < 4; k++) {
-        int sx = (k % 2) ? x + w - 16 : x + 16, sy = (k / 2) ? y + h - 16 : y + 16;
-        bu_fill_circle(sx, sy, 5, C(BU_COL_BG_ALT));
-        bu_fill_rect(sx - 3, sy, 7, 1, C(BU_COL_CARD_BORDER));
+    const int w = 540, h = 330, R = 22;
+    const int light = theme_is_light();
+    const BuColor shell_bg = light ? mix(C(BU_COL_BG_ALT), K_WHITE, 0.55f) : (BuColor){ 24, 22, 20, 255 };
+    const BuColor well     = light ? (BuColor){ 199, 191, 175, 255 } : (BuColor){ 10, 8, 7, 255 };
+
+    /* Drop shadow + molded transparent crystal shell */
+    bu_fill_round_rect(x + 3, y + 6, w, h, R, with_a(K_BLACK, light ? 46 : 96));
+    bu_fill_round_rect(x, y, w, h, R, shell_bg);
+    bu_draw_round_outline(x + 2, y + 2, w - 4, h - 4, R - 2, 2,
+                          light ? with_a(K_BLACK, 36) : with_a(K_WHITE, 40));
+
+    /* Molded grip ribs on outer left/right crystal borders */
+    BuColor rib = light ? with_a(K_BLACK, 24) : with_a(K_WHITE, 26);
+    for (int k = 0; k < 5; k++) {
+        int ry = y + 118 + k * 17;
+        bu_fill_rect(x + 7, ry, 10, 2, rib);
+        bu_fill_rect(x + w - 17, ry, 10, 2, rib);
     }
-    /* Label band (cover) + title strip */
-    SDL_Rect band = { x + 26, y + 20, w - 52, 116 };
-    bu_fill_rect(band.x, band.y, band.w, band.h, C(BU_COL_BG_ALT));
+
+    /* Inner full-bleed cover label sheet (inset so corner screws stay OUTSIDE cover art) */
+    SDL_Rect face = { x + 24, y + 16, w - 48, h - 66 };
+    const int lr = 13;
     SDL_Renderer *ren = bu_gfx_renderer();
     SDL_Texture *cv = g_cov.sq ? g_cov.sq : g_cov_prev.sq;
+    SDL_Rect src = { 0, 0, 0, 0 };
     if (cv && ren) {
         int tw = 0, th = 0;
         SDL_QueryTexture(cv, NULL, NULL, &tw, &th);
-        SDL_Rect src = { 0, th / 2 - (th * band.h / band.w) / 2, tw, th * band.h / band.w };
-        SDL_SetTextureAlphaMod(cv, 255);
-        SDL_RenderCopy(ren, cv, &src, &band);
+        float ar = (float)face.w / (float)face.h;
+        src.w = tw; src.h = th;
+        if ((float)tw / (float)th > ar) { src.w = (int)(th * ar); src.x = (tw - src.w) / 2; }
+        else { src.h = (int)(tw / ar); src.y = (th - src.h) / 2; }
+        float ft = cover_fade_t(now);
+        if (g_cov_prev.sq && g_cov.sq && ft < 1.0f) {
+            SDL_SetTextureAlphaMod(g_cov_prev.sq, 255);
+            SDL_RenderCopy(ren, g_cov_prev.sq, &src, &face);
+            SDL_SetTextureAlphaMod(g_cov.sq, (uint8_t)(255.0f * ft));
+            SDL_RenderCopy(ren, g_cov.sq, &src, &face);
+            SDL_SetTextureAlphaMod(g_cov.sq, 255);
+        } else {
+            SDL_SetTextureAlphaMod(cv, 255);
+            SDL_RenderCopy(ren, cv, &src, &face);
+        }
+        hv_clip_cover_corners(face.x, face.y, face.w, face.h, lr, shell_bg);
     } else {
+        bu_fill_round_rect(face.x, face.y, face.w, face.h, lr, C(BU_COL_BG_ALT));
         for (int k = 0; k < 4; k++) {
-            bu_fill_rect(band.x, band.y + 18 + k * 24, band.w, 10,
-                         with_a(k % 2 ? C(BU_COL_ACCENT_2) : C(BU_COL_ACCENT), 120));
+            bu_fill_rect(face.x + 14, face.y + 60 + k * 48, face.w - 28, 18,
+                         with_a(k % 2 ? C(BU_COL_ACCENT_2) : C(BU_COL_ACCENT), 115));
         }
     }
-    bu_fill_rect(band.x, band.y + band.h, band.w, 38, C(BU_COL_BG));
-    bu_fill_round_rect(band.x + 8, band.y + band.h + 6, 26, 26, 4, C(BU_COL_ACCENT));
-    bu_draw_text_vcenter(BU_FONT_S, "A", band.x + 8, band.y + band.h + 6, 26, 26, BU_ALIGN_CENTER, C(BU_COL_BG));
-    bu_draw_text_vcenter(BU_FONT_XS, np_title(m), band.x + 44, band.y + band.h, 38, band.w - 170,
-                         BU_ALIGN_LEFT, C(BU_COL_TEXT));
-    if (m->has_player && m->play && m->play->format[0]) {
-        bu_draw_text_vcenter(BU_FONT_MONO, m->play->format, band.x + band.w - 128, band.y + band.h, 38, 120,
-                             BU_ALIGN_RIGHT, C(BU_COL_TEXT_SUB));
+
+    /* Fixed frosted double-segment title strip (no half-pill artifact, exact blur crop) */
+    const int sr = 9;
+    SDL_Rect strip = { face.x + 12, face.y + 9, face.w - 24, 36 };
+    SDL_Texture *fb = hv_frost_strip_tex(cv, cv ? &src : NULL, &face, &strip, sr);
+    if (fb && ren) SDL_RenderCopy(ren, fb, NULL, &strip);
+    bu_fill_round_rect(strip.x, strip.y, strip.w, strip.h, sr,
+                       light ? with_a(K_WHITE, 182) : with_a(K_BLACK, 142));
+    bu_fill_rect(strip.x + sr, strip.y + 1, strip.w - 2 * sr, 1,
+                 with_a(K_WHITE, light ? 96 : 50));
+    bu_draw_round_outline(strip.x, strip.y, strip.w, strip.h, sr, 1,
+                          light ? with_a(K_BLACK, 46) : with_a(K_WHITE, 56));
+    bu_fill_round_rect(strip.x + 5, strip.y + 5, 26, 26, 6, C(BU_COL_ACCENT));
+    bu_draw_text_vcenter(BU_FONT_S, "A", strip.x + 5, strip.y + 5, 26, 26, BU_ALIGN_CENTER,
+                         ink_on_color(C(BU_COL_ACCENT)));
+    const char *fmt = (m->has_player && m->play && m->play->format[0]) ? m->play->format : "";
+    int fw = fmt[0] ? bu_text_width(BU_FONT_XS, fmt) : 0;
+    if (fw > strip.w / 2) fw = strip.w / 2;
+    BuColor ink = light ? (BuColor){ 31, 27, 22, 255 } : C(BU_COL_TEXT);
+    BuColor sub = light ? with_a((BuColor){ 31, 27, 22, 255 }, 178) : with_a(C(BU_COL_TEXT), 190);
+    if (fmt[0]) {
+        bu_draw_text_vcenter(BU_FONT_XS, fmt, strip.x + strip.w - fw - 12, strip.y, strip.h, fw + 4,
+                             BU_ALIGN_RIGHT, sub);
     }
-    /* Tape window with two reels */
-    const int wx = x + (w - 300) / 2, wy = y + 190;
-    bu_fill_round_rect(wx - 14, wy - 8, 328, 112, 40, C(BU_COL_BG_ALT));
-    bu_fill_round_rect(wx, wy, 300, 96, 30, mix(C(BU_COL_BG), K_BLACK, 0.3f));
+    int title_max = strip.w - 54 - (fw > 0 ? fw + 14 : 0);
+    if (title_max < 80) title_max = 80;
+    bu_draw_text_vcenter(BU_FONT_S, np_title(m), strip.x + 40, strip.y, strip.h, title_max,
+                         BU_ALIGN_LEFT, ink);
+
+    /* Recessed tape window with visible tape bridge, progress-driven reels & scale ticks */
+    const int ww = 312, wh = 108, wr = 36;
+    const int wx = x + (w - ww) / 2, wy = y + 104;
+    bu_fill_round_rect(wx - 7, wy - 7, ww + 14, wh + 14, wr + 7, well);
+    bu_draw_round_outline(wx - 7, wy - 7, ww + 14, wh + 14, wr + 7, 1,
+                          light ? with_a(K_BLACK, 52) : with_a(K_WHITE, 36));
+    bu_fill_round_rect(wx, wy, ww, wh, wr, (BuColor){ 15, 14, 13, 255 });
+    bu_fill_rect(wx + 24, wy + wh - 9, ww - 48, 3, (BuColor){ 107, 76, 53, 255 });
+
     float p = np_ratio(m);
     float deg = (float)fmod(g_spin_ms * 360.0 / 2200.0, 360.0);
-    draw_reel(wx + 54, wy + 48, (int)(92 - 44 * p), deg);
-    draw_reel(wx + 246, wy + 48, (int)(48 + 44 * p), deg);
-    bu_fill_rect(wx + 54, wy + 90, 192, 3, mix(C(BU_COL_TEXT_MUTED), K_BLACK, 0.6f));
-    bu_fill_round_rect(wx, wy, 300, 96, 30, with_a(K_WHITE, 14));
-    /* Head opening in the bottom edge, tape running across it */
-    const int cx = x + w / 2, by = y + h;
-    bu_fill_quad(cx - 96, by - 1, cx + 96, by - 1, cx + 76, by - 24, cx - 76, by - 24,
-                 mix(C(BU_COL_BG), K_BLACK, 0.45f));
-    bu_fill_rect(cx - 80, by - 20, 160, 3, mix(C(BU_COL_TEXT_MUTED), K_BLACK, 0.55f));
-    (void)now;
-}
+    draw_reel(wx + 66, wy + wh / 2, (int)(88 - 40 * p), deg);
+    draw_reel(wx + ww - 66, wy + wh / 2, (int)(48 + 40 * p), deg);
 
-/* Deck mechanism under the shell: erase head, play head and pinch roller rise into the
- * opening while playing and drop away on pause/stop. */
-static void draw_deck_heads(int shell_x, int shell_y) {
-    const int cx = shell_x + 260, tape_y = shell_y + 316 - 20;
-    float e = ease_out_cubic(g_head_t);
-    int off = (int)((1.0f - e) * 30.0f + 0.5f);
-    BuColor metal = mix(C(BU_COL_TEXT_SUB), K_WHITE, 0.25f);
-    BuColor metal_dk = mix(metal, K_BLACK, 0.45f);
-    /* Erase head (small) */
-    bu_fill_round_rect(cx - 66, tape_y + 2 + off, 20, 26, 4, metal_dk);
-    /* Play head */
-    bu_fill_round_rect(cx - 22, tape_y + off, 44, 34, 8, metal);
-    bu_fill_rect(cx - 2, tape_y + off + 2, 4, 10, metal_dk);
-    bu_draw_round_outline(cx - 22, tape_y + off, 44, 34, 8, 1, metal_dk);
-    /* Pinch roller (rubber) + capstan */
-    int ry = tape_y + 12 + off;
-    bu_fill_circle(cx + 56, ry, 12, mix(C(BU_COL_BG), K_BLACK, 0.55f));
-    bu_draw_ring(cx + 56, ry, 12, 2, mix(C(BU_COL_TEXT_MUTED), K_BLACK, 0.3f));
-    bu_fill_circle(cx + 56, ry, 3, metal);
-    /* Tape pressed against the head: bright contact glint once engaged */
-    if (e > 0.95f) bu_fill_rect(cx - 18, tape_y - 1, 36, 2, with_a(C(BU_COL_ACCENT), 160));
+    BuColor tick_col = with_a(K_WHITE, 68);
+    const int mid_x = wx + ww / 2, mid_y = wy + wh / 2;
+    for (int k = -4; k <= 4; k++) {
+        int tx = mid_x + k * 10;
+        int th = (k % 2) ? 11 : 22;
+        bu_fill_rect(tx, mid_y - th / 2, 1, th, tick_col);
+    }
+    bu_fill_rect(mid_x - 40, mid_y, 81, 1, with_a(K_WHITE, 28));
+    bu_fill_quad((float)(wx + 186), (float)wy, (float)(wx + 232), (float)wy,
+                 (float)(wx + 158), (float)(wy + wh), (float)(wx + 112), (float)(wy + wh),
+                 with_a(K_WHITE, 14));
+
+    /* 4 Phillips screws in the outer crystal frame (clear of the cover art) */
+    draw_screw_hv(x + 13, y + 13, 5);
+    draw_screw_hv(x + w - 13, y + 13, 5);
+    draw_screw_hv(x + 13, y + h - 13, 5);
+    draw_screw_hv(x + w - 13, y + h - 13, 5);
+
+    /* Integrated bottom trapezoid opening + animated head mechanism */
+    draw_deck_heads(x + w / 2, y + h - 2, g_head_t);
+    bu_draw_round_outline(x, y, w, h, R, 2, C(BU_COL_CARD_BORDER));
 }
 
 /* Piano-style transport key that latches down */
@@ -871,10 +1285,9 @@ static void render_cassette(uint32_t now, const HvModel *m, int sel) {
     float it = g_insert_t;
     if (it > 0.001f) {
         float e = bu_anim_ease(BU_EASE_OUT_BACK, it);
-        int sy = well.y + 20 - (int)((1.0f - e) * 380.0f);
+        int sy = well.y + 13 - (int)((1.0f - e) * 380.0f);
         if (ren) SDL_RenderSetClipRect(ren, &well);
-        draw_cassette_shell(now, m, well.x + 18, sy);
-        if (it > 0.99f) draw_deck_heads(well.x + 18, sy);
+        draw_cassette_shell(now, m, well.x + 8, sy);
         if (ren) SDL_RenderSetClipRect(ren, NULL);
     } else {
         bu_draw_text_vcenter(BU_FONT_L, bu_tr("未装入磁带", "NO TAPE"), well.x, well.y + 130, 60, well.w,
@@ -1155,11 +1568,15 @@ void home_view_render(uint32_t now, const HvModel *m, int sel) {
 void home_view_shutdown(void) {
     cover_free(&g_cov);
     cover_free(&g_cov_prev);
-    SDL_Texture **ts[4] = { &g_vinyl_tex, &g_cd_tex, &g_cd_sheen, &g_white_tex };
-    for (int i = 0; i < 4; i++) {
+    SDL_Texture **ts[7] = { &g_vinyl_tex, &g_cd_tex, &g_cd_sheen, &g_white_tex,
+                            &g_hv_corner_mask, &g_hv_frost_blur, &g_hv_frost_strip };
+    for (int i = 0; i < 7; i++) {
         if (*ts[i]) SDL_DestroyTexture(*ts[i]);
         *ts[i] = NULL;
     }
+    g_hv_corner_r = 0;
+    g_hv_frost_src = NULL;
+    g_hv_frost_sw = g_hv_frost_sh = 0;
     g_cov_rev = 0;
     g_cov_player = -1;
 }

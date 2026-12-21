@@ -41,10 +41,10 @@
   "animations": {
     "focus_move": {
       "effect": "scale",
-      "ease": "out_expo",
-      "duration_ms": 180,
+      "ease": "out_cubic",
+      "duration_ms": 140,
       "scale_from": 1.0,
-      "scale_to": 1.02
+      "scale_to": 1.0
     },
     "cover_change": {
       "effect": "fade",
