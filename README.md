@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.3-ff8a65" />
+  <img alt="version" src="https://img.shields.io/badge/version-v0.1.4-ff8a65" />
   <img alt="platform" src="https://img.shields.io/badge/TrimUI%20Brick-Stock%20OS%201.1.0%20%7C%201.1.1-37474f" />
   <img alt="abi" src="https://img.shields.io/badge/aarch64-GLIBC%20%E2%89%A4%202.27-546e7a" />
   <img alt="lang" src="https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-78909c" />
@@ -42,7 +42,7 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 **桌面：5 套布局 × 8 套配色，可自由组合**
 
-| 唱机 · 黑胶（默认） | CD 盒 · 曜石 | 磁带机 · 暮光 |
+| 唱机 · 黑胶（默认） | CD 盒 · 曜石 | 磁带机 · 黑胶 |
 | :---: | :---: | :---: |
 | ![唱机](docs/screenshots/desktop-turntable.jpg) | ![CD 盒](docs/screenshots/desktop-jewel-cd.jpg) | ![磁带机](docs/screenshots/desktop-cassette.jpg) |
 | **杂志 · 纸本** | **花信 · 樱夜** | **桌面卡片编辑** |
@@ -50,11 +50,13 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 **Sonata：每套布局都有自己的播放页和曲库页，也可以单独覆盖桌面主题**
 
-| 唱机 · 播放页 | CD 盒 · 唱片架 | 磁带机 · 播放页 |
+| 唱机 · 播放页 | CD 盒 · 播放页（透视翻盖） | 磁带机 · 播放页（透明水晶壳） |
 | :---: | :---: | :---: |
-| ![Sonata 唱机](docs/screenshots/sonata-turntable.jpg) | ![Sonata CD 唱片架](docs/screenshots/sonata-cd-rack.jpg) | ![Sonata 磁带机](docs/screenshots/sonata-cassette.jpg) |
-| **杂志 · 播放页** | **花信 · 播放页** | **应用内主题覆盖** |
-| ![Sonata 杂志](docs/screenshots/sonata-magazine.jpg) | ![Sonata 花信](docs/screenshots/sonata-petal.jpg) | ![主题覆盖](docs/screenshots/sonata-theme-override.jpg) |
+| ![Sonata 唱机](docs/screenshots/sonata-turntable.jpg) | ![Sonata CD 播放页](docs/screenshots/sonata-jewel-cd.jpg) | ![Sonata 磁带机](docs/screenshots/sonata-cassette.jpg) |
+| **CD 盒 · 唱片架** | **杂志 · 播放页** | **花信 · 播放页** |
+| ![Sonata CD 唱片架](docs/screenshots/sonata-cd-rack.jpg) | ![Sonata 杂志](docs/screenshots/sonata-magazine.jpg) | ![Sonata 花信](docs/screenshots/sonata-petal.jpg) |
+| **应用内主题覆盖** | | |
+| ![主题覆盖](docs/screenshots/sonata-theme-override.jpg) | | |
 
 **Kikoeru：离线曲库、音轨目录与带字幕的播放页**
 
@@ -101,7 +103,7 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 适用：TrimUI Brick 原厂系统。固件 `1.1.0` 已完整验证安装与恢复；固件 `1.1.1` 已确认能识别覆盖包、原厂「应用」里出现安装入口。
 
-1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.3_StockOverlay.zip`，可用同名 `.sha256` 校验。
+1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.4_StockOverlay.zip`，可用同名 `.sha256` 校验。
 2. **解压到 TF 卡根目录**：得到 `System/`、`Apps/` 和 `README_BrickToDAP.txt`，与卡上已有文件夹合并。
 3. **运行安装器**：插卡开机，在原厂界面「应用」中运行 **「安装 BrickToDAP」**。
    - 指示灯琥珀色 = 正在安装；绿色 = 成功，约 2 秒后自动重启进入 BrickToDAP；
@@ -196,7 +198,7 @@ reboot
 <details>
 <summary><strong>卡上其他内容正常，只是没有「安装 BrickToDAP」</strong></summary>
 
-检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.3_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
+检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.4_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
 
 </details>
 
@@ -248,7 +250,7 @@ docker run --rm -v "$PWD:/work" \
 | `tests/` | 宿主机 C99 单元测试 |
 | `LICENSES/` | 许可证全文 |
 
-### ⚠️ 已知问题（v0.1.3）
+### ⚠️ 已知问题（v0.1.4）
 
 - 安装器没有屏幕进度，只用指示灯和 `install.log` 反馈。
 - 覆盖包本身不带 SSH：固件 1.1.1 原厂自带，固件 1.1.0 需另装 BrickTools。
@@ -258,6 +260,7 @@ docker run --rm -v "$PWD:/work" \
 
 ### 📝 版本记录
 
+- **v0.1.4**（2026-12-21）：Sonata 与桌面端磁带主题重构为透明水晶壳（修复毛玻璃裁切错位与底槽磁带条遮挡、双带盘随进度移带与缠绕环纹、完整磁头机械组压合/退回与磁带微垂动画），切歌触发 `REW` / `FF` 钢琴键按下回弹动画；CD 盒主题新增透视翻折内页盖；唱机与 CD 盒桌面焦点高亮框与图标着色同步插值（`140ms out_cubic`）；修复 `BuMenu` 子菜单首帧透明与偏移、`F1`/`F2` 全局快捷分发、杂志子菜单遮罩与 Jellyfin 电源菜单预设读取。
 - **v0.1.3**（2026-12-20）：断电或 SD 卡写满时不再丢曲库、设置和歌单，标签编辑中断后能找回原文件；覆盖升级保留主题与 Sonata 配置；修复 Tailscale 开机自启无法关闭、均衡器状态偶发读错；覆盖包附带许可证文本。
 - **v0.1.2**（2026-12-20）：闲置自动暗屏与深度休眠由本项目接管，时长可设；系统弹窗改为跟随主题；实体 `F1` / `F2` 现在有反应了；Sonata 新增胆味模拟（电子管 H2），CD 盒频谱分左右声道。
 - **v0.1.1**（2026-12-19）：修复 Kikoeru 续播偶发解码失败与声卡占用时静音空转；系统设置弹窗改为毛玻璃背景。
@@ -303,7 +306,7 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 
 Target: TrimUI Brick stock firmware. Install and restore are fully verified on `1.1.0`; on `1.1.1` the overlay is recognized and the installer entry appears in Apps.
 
-1. **Download** `BrickToDAP_v0.1.3_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
+1. **Download** `BrickToDAP_v0.1.4_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
 2. **Extract to the SD card root**. You get `System/`, `Apps/` and `README_BrickToDAP.txt`; merge them with existing folders.
 3. **Run the installer**: boot the stock UI and run **"Install BrickToDAP"** from Apps.
    - Amber LED = installing; green = done, the device reboots into BrickToDAP after about 2 s.
@@ -347,7 +350,7 @@ docker run --rm -v "$PWD:/work" \
 
 The first build downloads and compiles zlib, the FFmpeg decoder libraries, libsoxr and r8brain into `build/deps/`. Two sets of large binaries are not tracked and are only warned about if missing: a static arm64 `ffmpeg` at `build/assets/kikoeru/ffmpeg` (or `KIKOERU_FFMPEG`), and the official static arm64 `tailscale` / `tailscaled` in `daemons/tailscale/pkg/bin/`.
 
-### ⚠️ Known issues (v0.1.3)
+### ⚠️ Known issues (v0.1.4)
 
 - The installer has no on-screen progress; it reports through the LED and `install.log` only.
 - SD cards with a stale GPT header are not mounted by the stock OS.
@@ -356,6 +359,7 @@ The first build downloads and compiles zlib, the FFmpeg decoder libraries, libso
 
 ### 📝 Changelog
 
+- **v0.1.4** (2026-12-21): redesigned the Cassette theme in Sonata and the desktop shell with a transparent crystal shell (fixed frosted-strip crop and hidden tape path, concentric progress-driven reels, full animated head mechanism with tape sag on pause) plus tactile `REW`/`FF` piano-key press rebound on track change; added a perspective-flipped booklet lid to the Jewel CD theme on both Sonata and desktop; synced Turntable and Jewel CD desktop focus ring and icon tinting (`140ms out_cubic`); fixed `BuMenu` submenu first-frame flicker, global `F1`/`F2` quick-key dispatch, Magazine submenu scrim, and Jellyfin power-menu preset readout.
 - **v0.1.3** (2026-12-20): power loss or a full SD card no longer loses the library, settings or playlists, and an interrupted tag edit can be recovered; overlay upgrades keep the theme and Sonata settings; fixed Tailscale autostart that could not be turned off and an occasional wrong equalizer state; the overlay now ships license texts.
 - **v0.1.2** (2026-12-20): idle dimming and deep sleep, themed system pop-ups, working `F1` / `F2`, the tube (H2) stage and a stereo CD-case spectrum.
 - **v0.1.1** (2026-12-19): Kikoeru decode and busy-sound-card fixes; frosted-glass settings popups.

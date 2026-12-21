@@ -1,4 +1,4 @@
-BrickToDAP v0.1.3 - stock OS overlay for TrimUI Brick (TG3040)
+BrickToDAP v0.1.4 - stock OS overlay for TrimUI Brick (TG3040)
 ================================================================
 
 [简体中文]
