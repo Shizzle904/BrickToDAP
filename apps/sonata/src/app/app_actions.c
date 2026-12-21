@@ -282,11 +282,13 @@ int sonata_shuffle_queue(const int *songs, int n) {
 
 void sonata_next(void) {
     sonata_preempt_bg_streams();
+    if (sonata_skin() == SK_CASSETTE) skin_key_flash(4); /* cassette FF key */
     engine_next();
 }
 
 void sonata_prev(void) {
     sonata_preempt_bg_streams();
+    if (sonata_skin() == SK_CASSETTE) skin_key_flash(0); /* cassette REW key */
     engine_prev();
 }
 

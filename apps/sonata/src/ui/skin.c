@@ -146,7 +146,7 @@ void skin_clock_update(void) {
         g_sk.head   = approach(g_sk.head, (playing && g_sk.insert > 0.99f) ? 1.0f : 0.0f, dt, 260.0f);
         g_sk.kplay  = approach(g_sk.kplay, playing ? 1.0f : 0.0f, dt, 120.0f);
         g_sk.kpause = approach(g_sk.kpause, (active && !playing) ? 1.0f : 0.0f, dt, 120.0f);
-        for (int k = 0; k < 5; k++) g_sk.flash[k] = approach(g_sk.flash[k], 0.0f, dt, 260.0f);
+        for (int k = 0; k < 5; k++) g_sk.flash[k] = approach(g_sk.flash[k], 0.0f, dt, 320.0f);
         g_sk.focus  = approach(g_sk.focus, 1.0f, dt, 300.0f);
     } else {
         /* Dimmed: freeze continuous motion, settle transitions instantly */
