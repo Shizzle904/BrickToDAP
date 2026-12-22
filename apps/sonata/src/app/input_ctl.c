@@ -30,8 +30,10 @@ void input_reset_state(void) {
 static void dir_press(int d) {
     if (!held[d]) {
         held[d] = 1;
-        nextfire[d] = SDL_GetTicks() + 350;
         press(d);
+        /* Counted from here: re-opening the DAC inside press() can outlast the delay, and the release
+         * waiting in the queue would come too late to stop a second step */
+        nextfire[d] = SDL_GetTicks() + 350;
     }
 }
 
@@ -48,8 +50,8 @@ void input_poll_repeat(Uint32 now) {
     for (int d = 0; d < 4; d++) {
         if (held[d] && !platform_is_screen_off() && !platform_is_dim_mode() &&
             (int32_t)(now - nextfire[d]) >= 0) {
-            nextfire[d] = now + 70;
             press(d);
+            nextfire[d] = SDL_GetTicks() + 70;
         }
     }
 }
