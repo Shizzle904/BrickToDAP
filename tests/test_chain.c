@@ -7,6 +7,7 @@
 
 static int g_rows[3] = { 8, 3, 1 };
 static int g_step_id, g_step_dir, g_step_big, g_steps, g_act_id, g_bypassed = -1, g_reset = -1, g_low;
+static int g_reset_row = -1, g_changed, g_accent;
 
 static void build(void *u, int stage, int row, BuChainView *v) {
     (void)u; (void)row;
@@ -21,6 +22,7 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         v->rows[i].kind = stage == 2 ? BU_CHAIN_ROW_ACTION : BU_CHAIN_ROW_VALUE;
         snprintf(v->rows[i].label, sizeof(v->rows[i].label), "row%d", i);
     }
+    if (g_changed) { v->stages[1].changed = 1; v->rows[0].changed = 1; }
     v->can_reset = (stage == 1);
     snprintf(v->help_title, sizeof(v->help_title), "help");
 }
@@ -28,9 +30,11 @@ static void step(void *u, int id, int dir, int big) { (void)u; g_step_id = id; g
 static void activate(void *u, int id) { (void)u; g_act_id = id; }
 static void bypass(void *u, int s) { (void)u; g_bypassed = s; }
 static void reset(void *u, int s) { (void)u; g_reset = s; }
+static void reset_row(void *u, int s, int id) { (void)u; (void)s; g_reset_row = id; }
 
 static void box(void *c, int x, int y, int w, int h, BuChainColor f, BuChainColor b, int px) {
-    (void)c; (void)f; (void)b; (void)px;
+    (void)c; (void)b; (void)px;
+    if (f == BU_CHAIN_C_ACCENT) g_accent++;
     assert(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 1024);
     if (y + h > g_low) g_low = y + h;
 }
@@ -42,7 +46,7 @@ static void text(void *c, BuChainFont f, const char *s, int x, int y, int w, int
 }
 
 int main(void) {
-    BuChainOps ops = { NULL, build, step, activate, bypass, reset };
+    BuChainOps ops = { NULL, build, step, activate, bypass, reset, NULL };
     BuChainPainter p = { NULL, box, text };
     BuChain c;
     memset(&c, 0, sizeof(c));
@@ -80,6 +84,20 @@ int main(void) {
     g_rows[0] = BU_CHAIN_MAX_ROWS; g_low = 0;
     bu_chain_draw(&c, &ops, &p);
     assert(g_low <= 748);                                                    /* inside the popup */
+
+    int plain = g_accent; g_accent = 0; g_changed = 1;
+    bu_chain_draw(&c, &ops, &p);
+    assert(g_accent == plain + 2);                              /* one tab dot, one row bar */
+
+    c.stage = 1; c.row[1] = 2;
+    bu_chain_key(&c, &ops, BU_CHAIN_RESET);
+    assert(g_reset == 1 && g_reset_row == -1);
+    ops.reset_row = reset_row; g_reset = -1;
+    bu_chain_key(&c, &ops, BU_CHAIN_RESET);
+    assert(g_reset == -1 && g_reset_row == 102);                             /* the row, not the stage */
+    c.stage = 0; g_reset_row = -1;
+    bu_chain_key(&c, &ops, BU_CHAIN_RESET);
+    assert(g_reset_row == -1);
 
     assert(bu_chain_key(&c, &ops, BU_CHAIN_BACK) == 1);
     puts("test_chain: OK");

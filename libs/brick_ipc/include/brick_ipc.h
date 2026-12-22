@@ -312,6 +312,11 @@ int bi_common_eq_get_summary(BiEqTarget tgt, int *out_enabled,
                              char *out_preset_name, size_t nm_sz, int is_zh);
 int bi_common_eq_set_enabled(BiEqTarget tgt, int enabled);
 int bi_common_eq_set_preset(BiEqTarget tgt, const char *preset_id);
+/* Builds an EQ block for one app without touching the shared one: starts from the target's
+ * current settings, then applies preset_id (NULL/"" = keep the bands) and force_on (-1 = keep).
+ * Write it with bi_eq_shm_write() to the file named by $BRICK_EQ_OVERRIDE; the usbeq ALSA plugin
+ * in that process uses it in place of the shared EQ. Returns -1 when the preset does not exist. */
+int bi_common_eq_compose(BiEqTarget tgt, int force_on, const char *preset_id, BiEqShm *out);
 int bi_common_eq_list_presets(BiEqPresetSummary *out, int max_n, int is_zh);
 
 int bi_common_bt_codec_presets(BiBtCodecPreset *out, int max_n);

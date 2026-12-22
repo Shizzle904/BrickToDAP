@@ -54,7 +54,12 @@ int bu_chain_key(BuChain *c, const BuChainOps *ops, BuChainKey key) {
             ops->bypass(ops->user, c->stage);
         break;
     case BU_CHAIN_RESET:
-        if (v.can_reset && ops->reset) ops->reset(ops->user, c->stage);
+        if (!v.can_reset) break;
+        if (ops->reset_row) {
+            if (r) ops->reset_row(ops->user, c->stage, r->id);
+        } else if (ops->reset) {
+            ops->reset(ops->user, c->stage);
+        }
         break;
     default:
         break;
@@ -100,6 +105,8 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
             p->box(p->ctx, x + tw / 2 - 14, CHAIN_TAB_Y + 43, 28, 8,
                    st != 0 ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_NONE,
                    st != 0 ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_MUTED, 1);
+            if (v.stages[i].changed)
+                p->box(p->ctx, x + tw - 18, CHAIN_TAB_Y + 8, 10, 10, BU_CHAIN_C_ACCENT, BU_CHAIN_C_NONE, 0);
             if (i + 1 < v.stage_count)
                 p->box(p->ctx, x + tw + 3, CHAIN_TAB_Y + CHAIN_TAB_H / 2 - 1, gap - 6, 2,
                        BU_CHAIN_C_MUTED, BU_CHAIN_C_NONE, 0);
@@ -110,7 +117,9 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
         const BuChainRow *r = &v.rows[i];
         int y = CHAIN_ROW_Y + i * CHAIN_ROW_STEP, sel = (i == c->row[c->stage]);
         p->box(p->ctx, CHAIN_X, y, CHAIN_W, CHAIN_ROW_H, sel ? BU_CHAIN_C_CARD_SEL : BU_CHAIN_C_CARD,
-               sel ? BU_CHAIN_C_FOCUS : BU_CHAIN_C_BORDER, sel ? 2 : 1);
+               sel ? BU_CHAIN_C_FOCUS : (r->changed ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_BORDER), sel ? 2 : 1);
+        if (r->changed)
+            p->box(p->ctx, CHAIN_X + 6, y + 8, 6, CHAIN_ROW_H - 16, BU_CHAIN_C_ACCENT, BU_CHAIN_C_NONE, 0);
         BuChainColor name_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_SUB);
         BuChainColor val_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_ACCENT);
         p->text(p->ctx, BU_CHAIN_F_BODY, r->label, CHAIN_X + 20, y, 420, CHAIN_ROW_H,

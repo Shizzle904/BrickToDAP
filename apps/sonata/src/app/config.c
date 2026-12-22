@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
 #include "brick_file.h"
+#include "bi_sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,28 @@ void load_buttons(void) {
 /* ============================ settings.cfg ============================ */
 static const char *const sort_cfg_names[SORT_LIST_COUNT] = { "albums", "artists", "songs", "folders" };
 
+/* Publishes the sound settings as the system-wide defaults that other apps read. */
+static void sound_publish(void) {
+    static const double scale[ENGINE_TUBE_NPARAM] = { 100.0, 100.0, 10.0, 1.0, 10.0 };
+    BiSoundCfg c;
+    double tv[ENGINE_TUBE_NPARAM];
+    bi_sound_defaults(&c);
+    c.tube_on = engine_get_tube();
+    c.tube_preset = engine_get_tube_preset();
+    c.tube_match = engine_get_tube_match();
+    engine_get_tube_custom(tv);
+    for (int i = 0; i < ENGINE_TUBE_NPARAM; i++) c.tube_v[i] = (int)lround(tv[i] * scale[i]);
+    c.xf_on = engine_get_crossfeed();
+    engine_get_crossfeed_params(&c.xf_fcut, &c.xf_feed);
+    c.os_out = (int)g_os_out_mode;
+    c.os_filter = (int)g_os_filter;
+    c.os_mult = (int)g_os_mult;
+    c.os_dsd = (int)g_os_dsd_mode;
+    c.os_headroom = g_os_headroom;
+    c.bt_loud = g_bt_gain_mode;
+    bi_sound_save(&c);
+}
+
 void settings_save(void) {
     FILE *f = fopen("settings.cfg.tmp", "w");
     if (!f) return;
@@ -129,6 +152,7 @@ void settings_save(void) {
         fprintf(f, "xfeed=%d\nxfeed_fcut=%d\nxfeed_feed=%d\n", engine_get_crossfeed(), fcut, feed);
     }
     bi_file_commit(f, "settings.cfg.tmp", "settings.cfg");
+    sound_publish();
 }
 
 void settings_load(void) {
@@ -281,6 +305,7 @@ void settings_load(void) {
         os_migrate_legacy_algo(legacy_os_algo, &g_os_out_mode, &g_os_filter);
     }
     g_os_filter = os_normalize_filter_for_out(g_os_filter, g_os_out_mode);
+    sound_publish();
 }
 
 /* ============================ resume.cfg ============================ */

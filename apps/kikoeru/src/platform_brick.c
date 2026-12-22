@@ -299,6 +299,8 @@ int platform_poll_buttons(Button *out, int max_ev, int is_repeat_mask[4]) {
             if (di >= 0) g_dir_held[di] = 0;
         } else if (evs[i].kind == BP_EV_FN_CHANGED) {
             out[cnt++] = BT_FN;
+        } else if (evs[i].kind == BP_EV_MENU_START) {
+            out[cnt++] = BT_SOUND;
         }
     }
 

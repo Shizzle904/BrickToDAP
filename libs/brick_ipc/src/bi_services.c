@@ -1438,6 +1438,37 @@ int bi_common_eq_set_enabled(BiEqTarget tgt, int enabled) {
     return shm_rc;
 }
 
+int bi_common_eq_compose(BiEqTarget tgt, int force_on, const char *preset_id, BiEqShm *out) {
+    if (tgt < BI_EQ_TGT_USB || tgt > BI_EQ_TGT_BT || !out) return -1;
+
+    char shm_path[BI_MAX_PATH];
+    eq_shm_path_for_target(tgt, shm_path, sizeof(shm_path));
+    if (bi_eq_shm_read(shm_path, out) != 0) {
+        char dir[BI_MAX_PATH], spath[BI_MAX_PATH + 32];
+        resolve_daemon_dir("usbaudio", "UsbAudio", dir, sizeof(dir));
+        snprintf(spath, sizeof(spath), "%s/settings.json", dir);
+        cJSON *root = read_json_file_alloc(spath);
+        cJSON *prof = root ? get_target_profile_ro(root, tgt) : NULL;
+        profile_json_to_shm(prof, out, (tgt == BI_EQ_TGT_USB) ? 1 : 0);
+        if (root) cJSON_Delete(root);
+    }
+    if (preset_id && preset_id[0]) {
+        BiResolvedPreset presets[BI_EQ_MAX_PRESETS];
+        int pc = load_all_presets_internal(presets, BI_EQ_MAX_PRESETS), k = 0;
+        while (k < pc && strcmp(presets[k].id, preset_id) != 0) k++;
+        if (k >= pc) return -1;
+        out->eq_mode = presets[k].eq_mode;
+        out->auto_preamp = presets[k].auto_preamp;
+        out->preamp_db = presets[k].preamp_db;
+        out->num_bands = BI_USBEQ_MAX_BANDS;
+        memcpy(out->bands, presets[k].bands, sizeof(out->bands));
+    }
+    if (force_on >= 0) out->enabled = force_on ? 1 : 0;
+    out->sw_vol_active = 0;          /* the volume always comes from the shared block */
+    out->sw_vol_gain = 1.0f;
+    return 0;
+}
+
 int bi_common_eq_set_preset(BiEqTarget tgt, const char *preset_id) {
     if (tgt < BI_EQ_TGT_USB || tgt > BI_EQ_TGT_BT || !preset_id || !preset_id[0]) return -1;
 

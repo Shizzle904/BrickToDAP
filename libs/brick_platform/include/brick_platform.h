@@ -100,7 +100,8 @@ typedef enum {
     BP_EV_DIR_PRESS,
     BP_EV_DIR_RELEASE,
     BP_EV_FN_CHANGED,   /* value: 1 = FN ON, 0 = FN OFF */
-    BP_EV_QUIT
+    BP_EV_QUIT,
+    BP_EV_MENU_START     /* START pressed while MENU is held (the sound panel chord) */
 } BpInputEventKind;
 
 typedef struct {

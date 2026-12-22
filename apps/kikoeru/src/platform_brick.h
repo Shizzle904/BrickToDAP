@@ -25,6 +25,7 @@ typedef enum {
     BT_F1,
     BT_F2,
     BT_FN,
+    BT_SOUND,   /* MENU+START */
     BT_QUIT
 } Button;
 

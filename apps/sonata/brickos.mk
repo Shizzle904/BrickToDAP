@@ -49,10 +49,6 @@ $(APP_BIN): $(OBJS) $(OUT_DIR)/lib/libbrick_audio.a $(OUT_DIR)/lib/libbrick_ui.a
 	$(STRIP) $@
 	@echo "[ELF] Built $@"
 
-# Tube H2 runs per sample in the decoder thread: -O3 + A53 scheduling measured ~18% faster
-# on the Brick (no fast-math, so the arithmetic is unchanged).
-$(OBJ_DIR)/engine/tube_h2.o: CFLAGS += -O3 -mcpu=cortex-a53
-
 $(OBJ_DIR)/%.o: $(MOD_DIR)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@

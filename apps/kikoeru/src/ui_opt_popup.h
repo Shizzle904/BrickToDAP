@@ -1,7 +1,7 @@
 #ifndef UI_OPT_POPUP_H
 #define UI_OPT_POPUP_H
 
-#define OPT_POPUP_MAX 24
+#define OPT_POPUP_MAX 32
 
 void opt_popup_open(int tag, const char *title, const char *const *labels, int count, int cur_idx);
 int  opt_popup_is_open(void);

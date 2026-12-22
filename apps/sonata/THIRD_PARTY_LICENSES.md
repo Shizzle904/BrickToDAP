@@ -32,7 +32,7 @@
    - Source: https://github.com/notofonts/noto-cjk
    - License: SIL Open Font License 1.1 (OFL-1.1)
 
-7. **Glow H2 1.3 DSP core** (`src/engine/tube_h2.c`, `src/engine/tube_h2.h`; host test `tests/test_tube.c`)
+7. **Glow H2 1.3 DSP core** (`libs/brick_audio/src/tube_h2.c`, `libs/brick_audio/include/tube_h2.h`; host test `tests/test_tube.c`)
    - Source: Glow H2 1.3 source package (Windows VST2 for Equalizer APO), written by a friend of the
      BrickToDAP maintainer and not yet publicly released; ported with the maintainer's agreement.
      Ported parts: `render()` signal chain from `Glow.c`, `match.h` loudness matcher, `taps.h`

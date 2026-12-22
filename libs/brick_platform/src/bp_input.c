@@ -623,6 +623,13 @@ int bp_js0_poll_fg(BpInputEvent *out, int max_ev) {
                     /* Never deliver START or SELECT while MENU is down or pending chord */
                     if (menu_active && (ev.number == (uint8_t)g_js_btn_map[BP_BTN_START] ||
                                         ev.number == (uint8_t)g_js_btn_map[BP_BTN_SELECT])) {
+                        /* ... except as the MENU+START chord, which is its own event */
+                        if (ev.number == (uint8_t)g_js_btn_map[BP_BTN_START]) {
+                            out[cnt].kind  = BP_EV_MENU_START;
+                            out[cnt].btn   = BP_BTN_START;
+                            out[cnt].value = 1;
+                            cnt++;
+                        }
                         continue;
                     }
                     for (int i = BP_BTN_A; i < BP_BTN_FN; i++) {

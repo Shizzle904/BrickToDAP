@@ -14,6 +14,9 @@
 #include "brick_ipc.h"
 #include "os_alsa_dsd.h"
 #include "os_dither.h"
+#include "bi_sound.h"
+#include "crossfeed.h"
+#include "tube_h2.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -142,6 +145,12 @@ static volatile float    vu_l;
 static volatile float    vu_r;
 static volatile int      vu_enabled = 1;
 static volatile float    master_gain = 1.0f;
+static volatile float    loud_gain = 1.0f;
+
+static EngineEffects     fx_cfg = { 0, 2, 1, { 40, 20, -40, 5, -10 }, 0, XF_FCUT_DEF, XF_FEED_DEF };   /* mu */
+static unsigned          fx_rev;                /* bumped with fx_cfg */
+static int               fx_tuning;             /* mu */
+static int               fx_tube_live;          /* mu: current decode has a tube instance */
 static RepeatMode        repeat_mode = REPEAT_NONE;
 
 /* Dynamic memory-aware LRU cache pool in /tmp (tmpfs) for HTTP(S) tracks */
@@ -1370,7 +1379,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     }
 
     /* Single-pass smooth master_gain + 0.995 soft-clip + Lipshitz 5-tap Psychoacoustic Dither + VU */
-    double g_target = (double)master_gain;
+    double g_target = (double)master_gain * (double)loud_gain;
     double g_step = (n > 0) ? ((g_target - g_smooth) / (double)n) : 0.0;
     int gain_active = (fabs(g_target - 1.0) > 1e-4 || fabs(g_smooth - 1.0) > 1e-4);
     int high_rate = (cur_rate_cb >= 88200) ? 1 : 0;
@@ -1497,18 +1506,23 @@ static int ring_write(int gen, const uint8_t *s, int frames) {
             return 0;
         }
         int cap = ring_cap_frames;
-        int space = cap - (int)(wr_pos - rd_pos);
+        int lim = cap, low = ring_wake_low;
+        if (fx_tuning && out_rate > 0 && out_rate * 2 < cap) {
+            lim = out_rate * 2;
+            if (low > lim * 3 / 4) low = lim * 3 / 4;
+        }
+        int space = lim - (int)(wr_pos - rd_pos);
         if (space < batch) {
             while (gen == generation && !quit && !audio_reopening &&
-                   (cap - (int)(wr_pos - rd_pos)) < batch &&
-                   (wr_pos - rd_pos) >= ring_wake_low) {
+                   (lim - (int)(wr_pos - rd_pos)) < batch &&
+                   (wr_pos - rd_pos) >= low) {
                 wait_space(50);
             }
             if (gen != generation || quit || audio_reopening || !ring_buf) {
                 pthread_mutex_unlock(&mu);
                 return 0;
             }
-            space = cap - (int)(wr_pos - rd_pos);
+            space = lim - (int)(wr_pos - rd_pos);
             if (space <= 0) {
                 wait_space(20);
                 pthread_mutex_unlock(&mu);
@@ -1609,6 +1623,88 @@ static void log_ffmpeg_failure(int idx, double seek, int got_audio, int status) 
  *   0 = aborted due to generation change or shutdown
  *  -1 = failed before any audio was decoded
  */
+/* ---------- Effects: Tube H2, then crossfeed, at the source-family rate before oversampling ---------- */
+
+typedef struct {
+    int      tube;      /* this track has a tube instance (it may be switched off live) */
+    int      skip;      /* tube latency still to drop at the head */
+    unsigned rev;
+} FxTrack;
+
+static TubeState s_tube, s_tube_prev;   /* decoder thread only */
+static int       s_tube_valid;
+static Crossfeed s_xf;
+static int       s_xf_gen = -1;
+
+static unsigned fx_read(EngineEffects *out) {
+    pthread_mutex_lock(&mu);
+    *out = fx_cfg;
+    unsigned rev = fx_rev;
+    pthread_mutex_unlock(&mu);
+    return rev;
+}
+
+static void fx_tube_params(const EngineEffects *fx, TubeParams *p) {
+    if (fx->tube_preset != BI_SOUND_TUBE_CUSTOM) { tube_preset(fx->tube_preset, p); return; }
+    p->voice_db  = fx->tube_v[0] / 100.0;
+    p->even_pct  = fx->tube_v[1] / 100.0;
+    p->knee_db   = fx->tube_v[2] / 10.0;
+    p->soft_pct  = fx->tube_v[3];
+    p->output_db = fx->tube_v[4] / 10.0;
+}
+
+static void fx_track_begin(FxTrack *t, int gen, int rate) {
+    EngineEffects fx;
+    memset(t, 0, sizeof(*t));
+    t->rev = fx_read(&fx);
+    if (fx.tube_on) {
+        TubeParams p;
+        fx_tube_params(&fx, &p);
+        int carry = s_tube_valid && fx.tube_match && s_tube.fs == (double)rate;
+        if (carry) s_tube_prev = s_tube;
+        tube_init(&s_tube, (double)rate, &p, 1, fx.tube_match);
+        if (carry) tube_carry_match(&s_tube, &s_tube_prev);
+        s_tube_valid = 1;
+        t->tube = 1;
+        t->skip = TUBE_DELAY_FRAMES;
+    }
+    if (gen != s_xf_gen || s_xf.fs != (double)rate) {
+        xf_init(&s_xf, (double)rate, fx.xf_fcut, fx.xf_feed, fx.xf_on);
+        s_xf_gen = gen;
+    } else {
+        xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);   /* gapless: keep the filter memory */
+    }
+    pthread_mutex_lock(&mu);
+    fx_tube_live = t->tube;
+    pthread_mutex_unlock(&mu);
+}
+
+/* n frames in place; returns how many are left after dropping the tube latency. */
+static int fx_render(FxTrack *t, float *f, int n) {
+    if (__atomic_load_n(&fx_rev, __ATOMIC_ACQUIRE) != t->rev) {
+        EngineEffects fx;
+        t->rev = fx_read(&fx);
+        if (t->tube) {
+            TubeParams p;
+            fx_tube_params(&fx, &p);
+            tube_set_target(&s_tube, &p, fx.tube_on, fx.tube_match);
+        }
+        xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);
+    }
+    if (t->tube) {
+        tube_run(&s_tube, f, n);
+        tube_flush_denormals(&s_tube);
+        if (t->skip > 0) {
+            int d = t->skip < n ? t->skip : n;
+            memmove(f, f + (size_t)d * 2u, (size_t)(n - d) * RING_BPF);
+            n -= d;
+            t->skip -= d;
+        }
+    }
+    if (n > 0) xf_run(&s_xf, f, n);
+    return n;
+}
+
 static int decode_track(int gen, int idx, double seek) {
     EngineTrack tr;
     pthread_mutex_lock(&mu);
@@ -1862,6 +1958,8 @@ static int decode_track(int gen, int idx, double seek) {
     size_t carry = 0;
     int got_audio = 0;
     int aborted = (pcm_buf == NULL);
+    FxTrack fxt;
+    fx_track_begin(&fxt, gen, ff_rate);
 
     while (!aborted) {
         if (is_aborted(gen)) {
@@ -1896,8 +1994,11 @@ static int decode_track(int gen, int idx, double seek) {
                 }
                 cache_prefetch_upcoming(idx);
             }
-            if (os) {
-                int out_n = os_process(os, (const float *)pcm_buf, (int)frames, os_out_buf, os_out_cap);
+            int fx_n = fx_render(&fxt, (float *)(void *)pcm_buf, (int)frames);
+            if (fx_n <= 0) {
+                /* all of it was tube latency */
+            } else if (os) {
+                int out_n = os_process(os, (const float *)pcm_buf, fx_n, os_out_buf, os_out_cap);
                 if (out_n > 0) {
                     if (!ring_write(gen, (const uint8_t *)os_out_buf, out_n)) {
                         aborted = 1;
@@ -1905,7 +2006,7 @@ static int decode_track(int gen, int idx, double seek) {
                     }
                 }
             } else {
-                if (!ring_write(gen, pcm_buf, (int)frames)) {
+                if (!ring_write(gen, pcm_buf, fx_n)) {
                     aborted = 1;
                     break;
                 }
@@ -1918,6 +2019,16 @@ static int decode_track(int gen, int idx, double seek) {
         carry = rem;
     }
 
+    if (!aborted && got_audio && fxt.tube) {
+        float tail[TUBE_DELAY_FRAMES * 2] = { 0 };       /* push the last 72 frames out of the tube */
+        int tn = fx_render(&fxt, tail, TUBE_DELAY_FRAMES);
+        const void *src = tail;
+        if (tn > 0 && os) {
+            tn = os_process(os, tail, tn, os_out_buf, os_out_cap);
+            src = os_out_buf;
+        }
+        if (tn > 0 && !ring_write(gen, (const uint8_t *)src, tn)) aborted = 1;
+    }
     if (!aborted && got_audio && os) {
         int fl_n = os_flush(os, os_out_buf, os_out_cap);
         if (fl_n > 0) {
@@ -2582,6 +2693,49 @@ void engine_set_gain(float gain) {
     if (gain < 0.0f) gain = 0.0f;
     if (gain > 1.0f) gain = 1.0f;
     master_gain = gain;
+}
+
+void engine_set_loudness(float gain) {
+    loud_gain = gain < 1.0f ? 1.0f : gain > 2.82f ? 2.82f : gain;
+}
+
+void engine_set_effects(const EngineEffects *fx) {
+    int need_kill = 0;
+    pthread_mutex_lock(&mu);
+    if (memcmp(&fx_cfg, fx, sizeof(*fx)) != 0) {
+        /* Values of a stage that is off before and after make no audible difference. */
+        int audible = fx->tube_on || fx_cfg.tube_on || fx->xf_on || fx_cfg.xf_on;
+        int need_tube = fx->tube_on && !fx_tube_live;
+        fx_cfg = *fx;
+        __atomic_add_fetch(&fx_rev, 1, __ATOMIC_ACQ_REL);
+        int64_t r = out_rate > 0 ? out_rate : DEFAULT_OUT_RATE;
+        if (audible && cur_valid && !ended && !audio_reopening && !req_pending && queue_tracks &&
+            cur.track_idx >= 0 && cur.track_idx < queue_count &&
+            (need_tube || wr_pos - rd_pos > r * 3)) {
+            double el = cur.offset + (double)(rd_pos - cur.frame) / (double)r;
+            if (el < 0.0) el = 0.0;
+            if (cur.dur <= 0.0 || el < cur.dur - 1.0) {
+                play_locked(cur.track_idx, el, 1);
+                need_kill = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&mu);
+    if (need_kill) kill_child();
+}
+
+void engine_set_tuning(int on) {
+    pthread_mutex_lock(&mu);
+    fx_tuning = on ? 1 : 0;
+    pthread_cond_broadcast(&cv_space);
+    pthread_mutex_unlock(&mu);
+}
+
+int engine_tube_active(void) {
+    pthread_mutex_lock(&mu);
+    int r = fx_tube_live && fx_cfg.tube_on && cur_valid;
+    pthread_mutex_unlock(&mu);
+    return r;
 }
 
 void engine_set_vu_enabled(int enabled) {
