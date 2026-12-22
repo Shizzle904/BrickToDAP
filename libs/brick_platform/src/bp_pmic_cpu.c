@@ -29,6 +29,7 @@
 #define AXP2202_REG_DRIVEVBUS  0x13
 #define AXP2202_REG_BOOST_EN   0x19
 #define AXP2202_REG_BOOST_CTRL 0x1E
+#define AXP2202_CHG_EN_BIT     0x02u
 #define AXP2202_REG_CHGLED     0x70
 #define AXP2202_REG_ADC_EN     0xC0
 #define AXP2202_REG_VBUS_H     0xC6
@@ -885,6 +886,24 @@ int bp_pmic_set_chgled_override(int active, BpChgLedMode temp_mode) {
     if (!g_chgled_ov_active) return 0;
     g_chgled_ov_active = 0;
     return bp_pmic_write_reg(AXP2202_REG_CHGLED, chgled_to_reg(g_chgled_mode));
+}
+
+/* AXP2202 charger enable is REG 0x19 bit1 (same layout as the mainline AXP717 driver).
+ * The other bits in this register drive the boost converter, so only ever touch bit1. */
+int bp_pmic_set_charge_enable(int enable) {
+    if (!g_pmic_writable) return -1;
+    uint8_t cur = 0;
+    if (bp_pmic_read_reg(AXP2202_REG_BOOST_EN, &cur) != 0) return -1;
+    uint8_t next = enable ? (uint8_t)(cur | AXP2202_CHG_EN_BIT) : (uint8_t)(cur & ~AXP2202_CHG_EN_BIT);
+    if (next != cur && bp_pmic_write_reg(AXP2202_REG_BOOST_EN, next) != 0) return -1;
+    if (bp_pmic_read_reg(AXP2202_REG_BOOST_EN, &cur) != 0) return -1;
+    return ((cur & AXP2202_CHG_EN_BIT) != 0) == (enable != 0) ? 0 : -1;
+}
+
+int bp_pmic_battery_is_charging(void) {
+    uint8_t st = 0;
+    if (bp_pmic_read_reg(AXP2202_REG_STATUS2, &st) != 0) return -1;
+    return ((st >> 5) & 0x03u) == 1u;
 }
 
 int bp_pmic_set_otg_limit(BpOtgLimit limit) {

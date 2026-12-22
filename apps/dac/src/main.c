@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t g_quit;
 static void on_quit(int s) { (void)s; g_quit = 1; }
@@ -374,6 +375,8 @@ int main(void) {
     bu_gfx_set_frosted_modals(1);
 
     bp_keep_awake_acquire("dac");
+    FILE *pf = fopen("/tmp/brick_dac.pid", "w");     /* powertuner_daemon: DAC-mode charge limit */
+    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
     panel_init(&s_cfg);
     if (s_cfg.mode < 0 || s_cfg.mode >= DAC_MODE_COUNT) s_cfg.mode = DAC_MODE_SOUND;
     if (s_cfg.keys < 0 || s_cfg.keys >= REMOTE_LAYOUTS) s_cfg.keys = REMOTE_MEDIA;
@@ -543,6 +546,7 @@ int main(void) {
     engine_stop();
     panel_shutdown();
     bp_keep_awake_release("dac");
+    unlink("/tmp/brick_dac.pid");
     bu_gfx_shutdown();
     bp_shutdown();
     if (poweroff) bp_system_poweroff();

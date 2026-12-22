@@ -233,6 +233,12 @@ host-tests:
 		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c libs/brick_platform/src/bp_idle_conf.c \
 		-o $(OUT_DIR)/tests/test_idle_policy
 	@$(OUT_DIR)/tests/test_idle_policy
+	@echo "[HOST_CC] tests/test_charge_limit.c -> $(OUT_DIR)/tests/test_charge_limit"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Idaemons/powertuner/src \
+		tests/test_charge_limit.c daemons/powertuner/src/charge_limit.c \
+		-o $(OUT_DIR)/tests/test_charge_limit
+	@$(OUT_DIR)/tests/test_charge_limit
 	@echo "[HOST_CC] tests/test_storage.c -> $(OUT_DIR)/tests/test_storage"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/sonata/src/library -Ilibs/brick_ipc/include \

@@ -13,6 +13,7 @@
 #include "brick_ui.h"
 #include "cJSON.h"
 #include "osd_render.h"
+#include "charge_limit.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +34,13 @@
 #define PT_CONF_SD_DIR     "/mnt/SDCARD/System/bricktodap"
 #define PT_CONF_SD_PATH    "/mnt/SDCARD/System/bricktodap/power.conf"
 #define PT_CONF_TMP_PATH   "/tmp/bricktodap_power.conf"
+/* Its own file: settings_ui rewrites power.conf from a fixed list of keys. */
+#define PT_CHG_CONF_PATH   "/mnt/SDCARD/System/bricktodap/charge.conf"
+/* On the card while the charger is switched off, so the next start (or daemon.sh) can undo it:
+ * the PMIC is battery powered and keeps the bit across a reboot. */
+#define PT_CHG_MARK_PATH   "/mnt/SDCARD/System/bricktodap/charge_hold.flag"
+#define PT_CHG_UI_PATH     "/tmp/brick_charge_hold"
+#define DAC_PID_PATH       "/tmp/brick_dac.pid"
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -83,6 +91,10 @@ typedef struct {
     int           au_khz;
     int           au_cores;
     int           au_pid;
+    ChargeCfg     chg;
+    int           chg_holding;      /* the charger is switched off by us */
+    int           chg_broken;       /* hardware did not obey: leave it alone until restart */
+    int           chg_ineffective;  /* ticks in a row still charging although switched off */
     BpPowerTelemetry tel;
     float         hist_pwr[BP_PMIC_HIST_CAP];
     float         hist_vbat[BP_PMIC_HIST_CAP];
@@ -138,20 +150,124 @@ static void load_power_conf(DaemonCtx *ctx) {
     bp_eco_set_mode(ctx->eco_mode);
 }
 
+static void load_charge_conf(DaemonCtx *ctx) {
+    charge_cfg_default(&ctx->chg);
+    FILE *fp = fopen(PT_CHG_CONF_PATH, "r");
+    if (!fp) return;
+    char line[64];
+    while (fgets(line, sizeof(line), fp)) charge_cfg_parse_line(&ctx->chg, line);
+    fclose(fp);
+}
+
+static void save_charge_conf(const DaemonCtx *ctx) {
+    char data[96];
+    int n = snprintf(data, sizeof(data), "stop=%d\nresume=%d\nfloor=%d\ndac_stop=%d\n",
+                     ctx->chg.stop_pct, ctx->chg.resume_pct, ctx->chg.floor_pct, ctx->chg.dac_stop_pct);
+    if (n > 0 && (size_t)n < sizeof(data)) (void)bi_write_file_atomic(PT_CHG_CONF_PATH, data, (size_t)n);
+}
+
 static void write_powertuner_state_json(const DaemonCtx *ctx) {
     if (!ctx) return;
-    char buf[280];
+    char buf[384];
     int n = snprintf(buf, sizeof(buf),
-                     "{\"preset\":%d,\"uv_tier\":%d,\"freq_step\":%d,\"cores\":%d,\"uv_steps\":%d,\"eco_mode\":%d,\"thermal_mode\":%d}\n",
+                     "{\"preset\":%d,\"uv_tier\":%d,\"freq_step\":%d,\"cores\":%d,\"uv_steps\":%d,\"eco_mode\":%d,\"thermal_mode\":%d,"
+                     "\"charge_stop\":%d,\"charge_hold\":%d,\"charge_ok\":%d}\n",
                      (int)ctx->screen_on_preset,
                      (int)ctx->uv_tier,
                      bp_cpu_freq_get_step(),
                      bp_cpu_cores_get(),
                      bp_cpu_uv_get_steps(),
                      (int)ctx->eco_mode,
-                     (int)ctx->thermal_mode);
+                     (int)ctx->thermal_mode,
+                     ctx->chg.stop_pct,
+                     ctx->chg_holding,
+                     !ctx->chg_broken);
     if (n > 0 && (size_t)n < sizeof(buf)) {
         (void)bi_write_file_atomic(PT_STATE_PATH, buf, (size_t)n);
+    }
+}
+
+/* ---------------- charge limit ---------------- */
+
+static int read_int(const char *path, int fallback) {
+    FILE *f = fopen(path, "r");
+    if (!f) return fallback;
+    int v = 0;
+    int got = fscanf(f, "%d", &v);
+    fclose(f);
+    return got == 1 ? v : fallback;
+}
+
+static int dac_app_running(void) {
+    int pid = read_int(DAC_PID_PATH, 0);
+    return pid > 1 && kill((pid_t)pid, 0) == 0;
+}
+
+static void charge_release(DaemonCtx *ctx) {
+    if (!ctx->chg_holding && access(PT_CHG_MARK_PATH, F_OK) != 0) return;
+    if (bp_pmic_set_charge_enable(1) != 0) return; /* keep the marker: try again later */
+    ctx->chg_holding = 0;
+    ctx->chg_ineffective = 0;
+    (void)unlink(PT_CHG_MARK_PATH);
+    (void)unlink(PT_CHG_UI_PATH);
+}
+
+static void charge_hold(DaemonCtx *ctx) {
+    /* No marker, no hold: without it a crash could leave the charger off for good. */
+    if (bi_write_file_atomic(PT_CHG_MARK_PATH, "1\n", 2) != 0) return;
+    if (bp_pmic_set_charge_enable(0) != 0) {
+        ctx->chg_broken = 1;
+        (void)bp_pmic_set_charge_enable(1);
+        (void)unlink(PT_CHG_MARK_PATH);
+        return;
+    }
+    ctx->chg_holding = 1;
+    (void)bi_write_file_atomic(PT_CHG_UI_PATH, "1\n", 2);
+}
+
+static void charge_tick(DaemonCtx *ctx) {
+    int was = ctx->chg_holding, was_broken = ctx->chg_broken;
+    int cap = read_int("/sys/class/power_supply/axp2202-battery/capacity", -1);
+    int usb = read_int("/sys/class/power_supply/axp2202-usb/online", 0);
+    int want = !ctx->chg_broken &&
+               charge_limit_step(&ctx->chg, ctx->chg_holding, cap, usb != 0, dac_app_running());
+    if (want) {
+        /* Ten ticks (50 s) still charging with the bit cleared: this register is not the switch. */
+        if (ctx->chg_holding && bp_pmic_battery_is_charging() == 1) {
+            if (++ctx->chg_ineffective >= 10) ctx->chg_broken = 1;
+        } else {
+            ctx->chg_ineffective = 0;
+        }
+        if (ctx->chg_broken) charge_release(ctx);
+        else charge_hold(ctx); /* also re-asserts if the kernel switched it back on */
+    } else {
+        charge_release(ctx);
+    }
+    if (was != ctx->chg_holding || was_broken != ctx->chg_broken) write_powertuner_state_json(ctx);
+}
+
+static void charge_set_stop(DaemonCtx *ctx, int stop) {
+    char line[24];
+    snprintf(line, sizeof(line), "stop=%d", stop);
+    charge_cfg_parse_line(&ctx->chg, line);
+    ctx->chg.resume_pct = 0;
+    save_charge_conf(ctx);
+    charge_tick(ctx);
+    write_powertuner_state_json(ctx);
+}
+
+static const int k_charge_stops[3] = { 0, 80, 60 };
+
+static int charge_stop_index(const DaemonCtx *ctx) {
+    for (int i = 0; i < 3; i++) if (k_charge_stops[i] == ctx->chg.stop_pct) return i;
+    return 0;
+}
+
+static const char *charge_stop_name(int idx) {
+    switch (idx) {
+    case 1:  return bu_tr("80% 护电池", "Stop at 80%");
+    case 2:  return bu_tr("60% 长期台机", "Stop at 60%");
+    default: return bu_tr("关 (充满)", "OFF (100%)");
     }
 }
 
@@ -456,6 +572,8 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         bu_lang_reload();
         if (bu_theme_reload_if_changed() > 0) osd_render_invalidate_fonts();
         load_power_conf(ctx);
+        load_charge_conf(ctx);
+        charge_tick(ctx);
         if (!ctx->screen_is_off) {
             apply_screen_on_tune(ctx);
         } else {
@@ -562,6 +680,8 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
             bp_thermal_set_mode(ctx->thermal_mode);
             save_power_conf(ctx);
         }
+    } else if (strncmp(line, "charge_limit ", 13) == 0) {
+        if (parse_strict_int(line + 13, &iv) == 0 && iv >= 0 && iv < 100) charge_set_stop(ctx, iv);
     } else if (strncmp(line, "otg ", 4) == 0) {
         if (parse_strict_int(line + 4, &iv) == 0) {
             (void)bp_pmic_set_usbc0_host_5v(iv ? 1 : 0);
@@ -670,7 +790,7 @@ static const BtCodecOpt k_bt_codecs[6] = {
     { "sbcxq",    "SBC-XQ" }
 };
 
-#define PT_OV_ROWS 14
+#define PT_OV_ROWS 15
 
 static const char *eq_shm_path_for_route(BiAudioRoute r) {
     if (r == BI_ROUTE_BT)      return "/tmp/usbeq_bt_params.bin";
@@ -894,11 +1014,21 @@ static void build_overlay_rows(const DaemonCtx *ctx,
     snprintf(rows[12].value, sizeof(rows[12].value), "%s", chgled_label(lm));
     rows[12].tone = (lm == BP_CHGLED_RED) ? 4 : ((lm == BP_CHGLED_GREEN) ? 1 : 0);
 
-    /* 13. Exit Daemon */
-    rows[13].label = bu_tr("退出守护", "Exit Daemon");
-    rows[13].is_choice = 0;
-    snprintf(rows[13].value, sizeof(rows[13].value), "%s", bu_tr("按 A 复原并退出", "Press A to exit"));
-    rows[13].tone = 4;
+    /* 13. Charge limit */
+    rows[13].label = bu_tr("充电上限", "Charge Limit");
+    rows[13].is_choice = 1;
+    {
+        const char *st = ctx->chg_broken  ? bu_tr(" · 不支持", " · unsupported")
+                       : ctx->chg_holding ? bu_tr(" · 已停充", " · holding") : "";
+        snprintf(rows[13].value, sizeof(rows[13].value), "%s%s", charge_stop_name(charge_stop_index(ctx)), st);
+        rows[13].tone = ctx->chg_broken ? 4 : ctx->chg_holding ? 2 : ctx->chg.stop_pct ? 1 : 5;
+    }
+
+    /* 14. Exit Daemon */
+    rows[14].label = bu_tr("退出守护", "Exit Daemon");
+    rows[14].is_choice = 0;
+    snprintf(rows[14].value, sizeof(rows[14].value), "%s", bu_tr("按 A 复原并退出", "Press A to exit"));
+    rows[14].tone = 4;
 }
 
 static void adjust_overlay_row(DaemonCtx *ctx, int idx, int delta, int is_press_a) {
@@ -1043,7 +1173,12 @@ static void adjust_overlay_row(DaemonCtx *ctx, int idx, int delta, int is_press_
         (void)bp_pmic_set_chgled((BpChgLedMode)nxt);
         break;
     }
-    case 13: /* Exit Daemon */
+    case 13: { /* Charge limit */
+        int nxt = (charge_stop_index(ctx) + delta + 3) % 3;
+        charge_set_stop(ctx, k_charge_stops[nxt]);
+        break;
+    }
+    case 14: /* Exit Daemon */
         if (is_press_a) g_running = 0;
         break;
     default:
@@ -1339,7 +1474,16 @@ static void open_row_subpopup(DaemonCtx *ctx, int row_idx, int *out_close_all) {
         if (ch >= 0) (void)bp_pmic_set_chgled((BpChgLedMode)ch);
         break;
     }
-    case 13:
+    case 13: { /* Charge limit */
+        const char *opts[3];
+        for (int i = 0; i < 3; i++) opts[i] = charge_stop_name(i);
+        int cur = charge_stop_index(ctx);
+        int ch = run_subpopup_menu(bu_tr("插电时的充电上限", "Charge Limit While Plugged In"),
+                                   opts, 3, cur, cur, out_close_all);
+        if (ch >= 0) charge_set_stop(ctx, k_charge_stops[ch]);
+        break;
+    }
+    case 14:
         g_running = 0;
         break;
     default:
@@ -1436,6 +1580,7 @@ static void run_overlay_menu(DaemonCtx *ctx) {
     bu_lang_reload();
     if (bu_theme_reload_if_changed() > 0) osd_render_invalidate_fonts();
     load_power_conf(ctx);
+    load_charge_conf(ctx);
     (void)sync_bt_codec_idx_from_conf(ctx);
 
     BiFileCache route_cache, bt_cache;
@@ -1665,6 +1810,9 @@ int main(int argc, char **argv) {
     ctx.thermal_mode     = BP_THERMAL_STOCK;
 
     load_power_conf(&ctx);
+    load_charge_conf(&ctx);
+    charge_release(&ctx);       /* undo whatever a killed predecessor left behind */
+    charge_tick(&ctx);
     int init_bl = bp_disp_get_brightness();
     ctx.screen_is_off = (init_bl == 0) ? 1 : 0;
     if (ctx.thermal_mode != BP_THERMAL_STOCK) bp_thermal_set_mode(ctx.thermal_mode);
@@ -1680,6 +1828,7 @@ int main(int argc, char **argv) {
     uint32_t last_osd_ms = 0;
     uint32_t last_shell_chk_ms = 0;
     uint32_t last_eco_chk_ms = 0;
+    uint32_t last_chg_ms = 0;
     int shell_active = 0;
     int js_was_masked = 0;
 
@@ -1690,6 +1839,10 @@ int main(int argc, char **argv) {
             check_screen_eco(&ctx, bl);
             bp_pmic_sampler_set_context(bl >= 0 ? bl : 128, (bl == 0), ctx.osd_enabled);
             last_eco_chk_ms = now;
+        }
+        if ((now - last_chg_ms) >= 5000u) {
+            charge_tick(&ctx);
+            last_chg_ms = now;
         }
         if ((now - last_shell_chk_ms) >= 1000u) {
             reap_app_tune(&ctx);
@@ -1756,6 +1909,7 @@ int main(int argc, char **argv) {
     osd_render_shutdown();
     ctl_fifo_shutdown();
     bp_pmic_sampler_stop();
+    charge_release(&ctx);
     bp_tune_apply_preset(BP_TUNE_STOCK);
     bp_thermal_set_mode(BP_THERMAL_STOCK);
     (void)bp_pmic_set_chgled(BP_CHGLED_AUTO);

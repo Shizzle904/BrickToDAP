@@ -31,6 +31,17 @@ find_pid() {
     return 1
 }
 
+# The daemon switches the battery charger off for the charge limit; if it was killed, switch it
+# back on here. A running daemon manages the bit itself and clears the marker.
+CHG_MARK="/mnt/SDCARD/System/bricktodap/charge_hold.flag"
+AXP_REGS="/sys/kernel/debug/regmap/6-0034/registers"
+restore_charger() {
+    [ -f "$CHG_MARK" ] || return 0
+    v=$(sed -n 's/^19: *\([0-9a-fA-F][0-9a-fA-F]\).*/\1/p' "$AXP_REGS" 2>/dev/null | head -n 1)
+    [ -n "$v" ] || return 0
+    printf '19 %02x\n' "$((0x$v | 2))" > "$AXP_REGS" 2>/dev/null && rm -f "$CHG_MARK" /tmp/brick_charge_hold
+}
+
 do_start() {
     p=$(find_pid)
     if [ -n "$p" ]; then
@@ -74,6 +85,7 @@ do_stop() {
         kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || true
     fi
     rm -f "$PIDF"
+    restore_charger
     [ -p /tmp/powertuner.ctl ] && rm -f /tmp/powertuner.ctl
     return 0
 }

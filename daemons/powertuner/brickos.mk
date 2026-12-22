@@ -16,11 +16,13 @@ CFLAGS := $(BASE_CFLAGS) \
 
 SRCS := \
 	$(MOD_DIR)/src/daemon_main.c \
-	$(MOD_DIR)/src/osd_render.c
+	$(MOD_DIR)/src/osd_render.c \
+	$(MOD_DIR)/src/charge_limit.c
 
 OBJS := \
 	$(OBJ_DIR)/daemon_main.o \
-	$(OBJ_DIR)/osd_render.o
+	$(OBJ_DIR)/osd_render.o \
+	$(OBJ_DIR)/charge_limit.o
 
 OSD_OBJS := \
 	$(OBJ_DIR)/brick_osd.o \

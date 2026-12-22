@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static char        g_toast_msg[256] = "";
 static BuToastTone g_toast_tone = BU_TOAST_INFO;
@@ -28,6 +29,11 @@ static void topbar_date_str(char *out, size_t n) {
 }
 
 static BuColor col_alpha(BuColor c, uint8_t a) { c.a = a; return c; }
+
+/* powertuner_daemon switched the charger off on purpose: say so, or it reads as a fault. */
+static const char *charge_hold_tag(void) {
+    return access("/tmp/brick_charge_hold", F_OK) == 0 ? bu_tr("护电 ", "Hold ") : "";
+}
 
 /* Battery glyph: outline + fill + nub; returns drawn width */
 static int topbar_battery_icon(int x, int y, int w, int h, const BuTopbarModel *m, const BuTheme *th) {
@@ -60,8 +66,8 @@ static void topbar_fill_bg(const BuTheme *th, int h) {
 
 /* Right-to-left status cluster shared by icons/text styles; returns new right edge */
 static int topbar_status_glyphs(int xr, int h, const BuTopbarModel *m, const BuTheme *th, int with_pct) {
-    char bat_s[16];
-    snprintf(bat_s, sizeof(bat_s), "%d%%", m->bat_pct);
+    char bat_s[24];
+    snprintf(bat_s, sizeof(bat_s), "%s%d%%", charge_hold_tag(), m->bat_pct);
     if (with_pct) {
         int tw = bu_text_width(BU_FONT_XS, bat_s);
         xr -= tw;
@@ -282,7 +288,7 @@ void bu_draw_topbar(const BuTopbarModel *m) {
     }
 
     char bat_s[24];
-    snprintf(bat_s, sizeof(bat_s), "%s%d%%", m->charging ? "+" : "", m->bat_pct);
+    snprintf(bat_s, sizeof(bat_s), "%s%s%d%%", charge_hold_tag(), m->charging ? "+" : "", m->bat_pct);
     int bw = bu_text_width(BU_FONT_XS, bat_s) + 22;
     xr -= bw;
     BuColor bcol = (m->bat_pct <= 15 && !m->charging) ? th->colors[BU_COL_DANGER]

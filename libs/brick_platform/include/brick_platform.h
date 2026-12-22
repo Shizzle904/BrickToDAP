@@ -417,6 +417,10 @@ int          bp_pmic_write_reg(uint8_t reg, uint8_t val);
 int          bp_pmic_set_chgled(BpChgLedMode mode);
 BpChgLedMode bp_pmic_get_chgled(void);
 int          bp_pmic_set_otg_limit(BpOtgLimit limit);
+/* Battery charger on/off; the system keeps running from USB power while off. 0 = verified. */
+int          bp_pmic_set_charge_enable(int enable);
+/* 1 charging, 0 not, -1 unreadable (PMIC status, not the sysfs string). */
+int          bp_pmic_battery_is_charging(void);
 int          bp_pmic_set_usbc0_host_5v(int enable); /* Returns -2 if charger online */
 void         bp_pmic_set_persist_on_exit(int persist);
 
