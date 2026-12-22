@@ -215,6 +215,12 @@ host-tests:
 		tests/test_osd_toast.c daemons/powertuner/src/osd_toast.c libs/brick_ipc/src/cJSON.c \
 		-o $(OUT_DIR)/tests/test_osd_toast -lm
 	@$(OUT_DIR)/tests/test_osd_toast
+	@echo "[HOST_CC] tests/test_osd_splash.c -> $(OUT_DIR)/tests/test_osd_splash"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_GNU_SOURCE -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Idaemons/powertuner/src -Ilibs/brick_ipc/include \
+		tests/test_osd_splash.c daemons/powertuner/src/osd_splash.c libs/brick_ipc/src/*.c \
+		-o $(OUT_DIR)/tests/test_osd_splash -lm -lpthread
+	@SPLASH_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_osd_splash
 	@echo "[HOST_CC] tests/test_idle_policy.c -> $(OUT_DIR)/tests/test_idle_policy"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src -Ilibs/brick_platform/include \

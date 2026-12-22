@@ -124,21 +124,26 @@ const char *home_view_card_title(const HvCard *c) {
 static const char *item_title(int i) { return home_view_card_title(card_at(i)); }
 
 /* Built-ins keep their themed letter; other apps show the first character of their label */
-static const char *item_glyph(int i) {
+void home_view_card_glyph(const HvCard *c, char o[8]) {
     static const char *G_ZH[] = { "S", "K", "J", "设", "U", "全" };
     static const char *G_EN[] = { "S", "K", "J", "S", "U", "A" };
-    static char app_g[HV_ITEM_COUNT][8];
-    const HvCard *c = card_at(i);
-    if (c->kind != HV_K_APP) return (bu_lang_get() == BU_LANG_EN) ? G_EN[c->kind] : G_ZH[c->kind];
-    const unsigned char *s = (const unsigned char *)item_title(i);
+    if (c->kind != HV_K_APP) {
+        snprintf(o, 8, "%s", (bu_lang_get() == BU_LANG_EN) ? G_EN[c->kind] : G_ZH[c->kind]);
+        return;
+    }
+    const unsigned char *s = (const unsigned char *)home_view_card_title(c);
     int n = 1;
     if (s[0] >= 0xF0) n = 4; else if (s[0] >= 0xE0) n = 3; else if (s[0] >= 0xC0) n = 2;
-    char *o = app_g[i];
     int k = 0;
     for (; k < n && s[k]; k++) o[k] = (char)s[k];
     o[k] = '\0';
     if (k == 1 && o[0] >= 'a' && o[0] <= 'z') o[0] = (char)(o[0] - 32);
-    return o;
+}
+
+static const char *item_glyph(int i) {
+    static char g[HV_ITEM_COUNT][8];
+    home_view_card_glyph(card_at(i), g[i]);
+    return g[i];
 }
 
 static const char *item_sub(int i, const HvModel *m) {
@@ -1510,6 +1515,26 @@ static void render_petal(uint32_t now, const HvModel *m, int sel) {
 /* =========================================================================
  * Public entry points
  * ========================================================================= */
+
+void home_view_card_frame(uint32_t now, int i, BiSplashFrom *out) {
+    g_th = bu_theme_get_active();
+    int lay = active_layout(g_th), size, dx, dy;
+    SDL_Rect r = item_rect(lay, i);
+    out->radius = item_radius();
+    switch (lay) {
+    case L_JEWEL_CD: size = 64; dx = (r.w - 64) / 2; dy = 16; break;
+    case L_CASSETTE: size = 56; dx = (r.w - 56) / 2; dy = 18; break;
+    case L_MAGAZINE: size = 0; dx = dy = 0; break;
+    case L_PETAL:
+        r = scaled(r, sel_scale(now));
+        if (i < 4) { size = 100; dx = (r.w - 100) / 2; dy = 40; out->radius = g_th->layout.card_radius; }
+        else       { size = 60; dx = dy = 16; }
+        break;
+    default:         size = 64; dx = 16; dy = 14; break;
+    }
+    out->x = r.x; out->y = r.y; out->w = r.w; out->h = r.h;
+    out->icon_x = r.x + dx; out->icon_y = r.y + dy; out->icon_size = size;
+}
 
 int home_view_nav(int sel, BpButton dir) {
     const BuTheme *th = bu_theme_get_active();

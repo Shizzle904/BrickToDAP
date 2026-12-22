@@ -230,6 +230,7 @@ void cleanup(void) {
     unlink(PID_PATH);
     unlink(CTL_PATH);
     unlink(UI_PATH);
+    (void)bi_send_ctl_cmd(WAKE_PATH, "quit");
 }
 
 /* VU lighting keeps animating behind a dark panel only if the user left it enabled
@@ -314,7 +315,7 @@ int main(int argc, char **argv) {
     if (engine_init() < 0) {
         SDL_SetRenderDrawColor(ren, 18, 18, 22, 255); SDL_RenderClear(ren);
         draw_text(F_L, TR("音频设备初始化失败", "Audio failed to open"), W / 2, H / 2, 0, 1, WHITE);
-        SDL_RenderPresent(ren); SDL_Delay(3000); cleanup(); return 1;
+        SDL_RenderPresent(ren); bi_splash_frame_done(); SDL_Delay(3000); cleanup(); return 1;
     }
     if (!other_bg_player_playing() || engine_has_open_device()) {
         apply_usb_audio_route(0);
@@ -710,10 +711,12 @@ int main(int argc, char **argv) {
             if (g_poweroff_modal) draw_poweroff_modal();
             draw_toast();
             SDL_RenderPresent(ren);
+            bi_splash_frame_done();
             dirty = 0;
             last_draw = now;
         }
     }
+    if (!g_cleaned_up && !bg) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     cleanup();
     return 0;
 }

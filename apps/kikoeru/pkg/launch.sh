@@ -27,6 +27,7 @@ PID_FILE="/tmp/kikoeru.pid"
 UI_FILE="/tmp/kikoeru.ui"
 CTL_FILE="/tmp/kikoeru.ctl"
 STATE_FILE="/tmp/kikoeru_state.json"
+WAKE="/tmp/kikoeru.wake"
 LOG_FILE="/tmp/kikoeru.log"
 
 is_kikoeru_pid() {
@@ -58,11 +59,29 @@ send_ctl_show() {
     return $?
 }
 
+# Waits up to a second for the player to hand the screen over. With the pipe it answers at once and
+# no process is started for it; "read -t" is tried out first, since a shell without it would spin.
+rm -f "$WAKE"
+FAST=0
+if mkfifo "$WAKE" 2>/dev/null && ( : 9<>"$WAKE" ) 2>/dev/null; then
+    exec 9<>"$WAKE"
+    echo ok >&9
+    _w=""
+    read -r -t 1 _w <&9 2>/dev/null
+    [ "$_w" = "ok" ] && FAST=1
+fi
+wait_step() {
+    if [ "$FAST" = 1 ]; then read -r -t 1 _w <&9; else sleep 1; fi
+}
+
 wait_foreground_loop() {
     p="$1"
-    while is_kikoeru_pid "$p" && [ -f "$UI_FILE" ]; do
-        sleep 1
+    is_kikoeru_pid "$p" || p=0
+    while [ "$p" != 0 ] && kill -0 "$p" 2>/dev/null && [ -f "$UI_FILE" ]; do
+        wait_step
     done
+    rm -f "$WAKE"
+    p="$1"
     if ! is_kikoeru_pid "$p"; then
         rm -f "$PID_FILE" "$UI_FILE" "$CTL_FILE" "$STATE_FILE"
     fi
@@ -100,9 +119,9 @@ mkfifo "$CTL_FILE" 2>/dev/null || true
 touch "$UI_FILE"
 
 if command -v setsid >/dev/null 2>&1; then
-    setsid "$APP_DIR/kikoeru" "$@" </dev/null >>"$LOG_FILE" 2>&1 &
+    setsid "$APP_DIR/kikoeru" "$@" </dev/null >>"$LOG_FILE" 2>&1 9>&- &
 else
-    ( trap '' HUP; exec "$APP_DIR/kikoeru" "$@" </dev/null >>"$LOG_FILE" 2>&1 ) &
+    ( trap '' HUP; exec "$APP_DIR/kikoeru" "$@" </dev/null >>"$LOG_FILE" 2>&1 9>&- ) &
 fi
 APP_PID=$!
 echo "$APP_PID" > "$PID_FILE"

@@ -150,6 +150,8 @@ int app_registry_scan(BtAppEntry *out, int max_n) {
             e.order = j_ord->valueint;
         }
 
+        e.splash = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "brick_splash"));
+
         cJSON_Delete(root);
         if (e.cat == BT_CAT_HIDDEN) continue;
         out[count++] = e;
@@ -170,8 +172,12 @@ int app_registry_find_by_id(const BtAppEntry *list, int count, const char *id) {
     return -1;
 }
 
-int app_launch_handoff_arg(const BtAppEntry *app, const char *arg1) {
+int app_launch_handoff(const BtAppEntry *app, const char *arg1, const BiSplashFrom *from, const char *glyph) {
     if (!app || !app->launch_path[0]) return -1;
+
+    /* First, so the card is already growing while the rest of this runs */
+    bi_splash_set_face(glyph, app->label);
+    bi_splash_open(from, glyph, app->label, app->splash ? BI_SPLASH_HOLD_APP : BI_SPLASH_HOLD_OTHER);
 
     char theme_dir[BI_MAX_PATH] = "";
     char font_dir[BI_MAX_PATH]  = "";
@@ -212,6 +218,8 @@ int app_launch_handoff_arg(const BtAppEntry *app, const char *arg1) {
         else child_rc = 1;
     }
 
+    /* Apps that know about the transition have covered the screen themselves */
+    if (!bi_splash_is_active()) bi_splash_cover(glyph, app->label, BI_SPLASH_HOLD_RETURN);
     if (bu_gfx_init("BrickToDAP") != 0) {
         fprintf(stderr, "[bricktodap] bu_gfx_init failed on resume\n");
         return -2;
@@ -230,8 +238,4 @@ int app_launch_handoff_arg(const BtAppEntry *app, const char *arg1) {
     bp_js0_drain();
     (void)bp_led_claim_owner("bricktodap", 20);
     return child_rc;
-}
-
-int app_launch_handoff(const BtAppEntry *app) {
-    return app_launch_handoff_arg(app, NULL);
 }

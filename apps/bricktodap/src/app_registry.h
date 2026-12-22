@@ -1,6 +1,8 @@
 #ifndef BT_APP_REGISTRY_H
 #define BT_APP_REGISTRY_H
 
+#include "brick_ipc.h"
+
 typedef enum {
     BT_CAT_MEDIA = 0,
     BT_CAT_TOOL,
@@ -15,11 +17,12 @@ typedef struct {
     char     launch_path[600];
     BtAppCat cat;
     int      order;
+    int      splash;             /* config.json "brick_splash": reports its first frame */
 } BtAppEntry;
 
 int app_registry_scan(BtAppEntry *out, int max_n);
 int app_registry_find_by_id(const BtAppEntry *list, int count, const char *id);
-int app_launch_handoff(const BtAppEntry *app);
-int app_launch_handoff_arg(const BtAppEntry *app, const char *arg1);
+/* Runs the app and returns when it hands the screen back. from: where its card is, NULL = none */
+int app_launch_handoff(const BtAppEntry *app, const char *arg1, const BiSplashFrom *from, const char *glyph);
 
 #endif /* BT_APP_REGISTRY_H */

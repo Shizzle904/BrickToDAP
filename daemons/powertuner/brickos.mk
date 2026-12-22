@@ -24,6 +24,8 @@ OBJS := \
 
 OSD_OBJS := \
 	$(OBJ_DIR)/brick_osd.o \
+	$(OBJ_DIR)/osd_splash.o \
+	$(OBJ_DIR)/osd_splash_ctl.o \
 	$(OBJ_DIR)/osd_toast.o
 
 IDLE_OBJS := \

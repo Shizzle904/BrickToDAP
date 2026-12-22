@@ -4,6 +4,7 @@
   "icon": "icon.png",
   "iconsel": "icon.png",
   "launch": "launch.sh",
+  "brick_splash": true,
   "brick_category": "media",
   "brick_order": 3,
   "description": "Lightweight Jellyfin video & offline client for Trimui Brick"

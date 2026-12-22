@@ -18,6 +18,7 @@ fi
 CTL=/tmp/vibe.ctl
 PIDF=/tmp/vibe.pid
 UIF=/tmp/vibe.ui
+WAKE=/tmp/vibe.wake
 
 # The overlay ships these as *.dist so that upgrading never overwrites your edited copies.
 for CF in buttons.ini themes.ini; do
@@ -59,18 +60,35 @@ else
     fi
 fi
 
+# Waits up to a second for the player to hand the screen over. With the pipe it answers at once and
+# no process is started for it; "read -t" is tried out first, since a shell without it would spin.
+rm -f "$WAKE"
+FAST=0
+if mkfifo "$WAKE" 2>/dev/null && ( : 9<>"$WAKE" ) 2>/dev/null; then
+    exec 9<>"$WAKE"
+    echo ok >&9
+    _w=""
+    read -r -t 1 _w <&9 2>/dev/null
+    [ "$_w" = "ok" ] && FAST=1
+fi
+wait_step() {
+    if [ "$FAST" = 1 ]; then read -r -t 1 _w <&9; else sleep 1; fi
+}
+
 # Stay alive while the player owns the screen so MainUI keeps the launcher hidden.
 i=0
 while [ -f "$UIF" ]; do
     if [ -f "$PIDF" ]; then
-        kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null || break
+        _pid=""
+        read -r _pid 2>/dev/null < "$PIDF"
+        kill -0 "$_pid" 2>/dev/null || break
     else
         i=$((i + 1))
         [ "$i" -gt 100 ] && break
     fi
-    sleep 1
+    wait_step
 done
-rm -f "$UIF"
+rm -f "$UIF" "$WAKE"
 
 # Crash / exit hardware recovery fallback (only when ./vibe is no longer running)
 ALIVE=0

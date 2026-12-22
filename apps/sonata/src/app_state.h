@@ -21,6 +21,7 @@
 #define CTL_PATH      "/tmp/vibe.ctl"
 #define PID_PATH      "/tmp/vibe.pid"
 #define UI_PATH       "/tmp/vibe.ui"
+#define WAKE_PATH     "/tmp/vibe.wake"   /* launch.sh waits on it while we own the screen */
 #define DEFAULT_MUSIC "/mnt/SDCARD/Music"
 #define FAV_PL_NAME   "Favorites"
 #define TINT_ALPHA    204

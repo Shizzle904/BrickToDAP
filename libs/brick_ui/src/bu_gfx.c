@@ -154,10 +154,12 @@ int bu_gfx_init(const char *title) {
 
     const BuTheme *th = bu_theme_get_active();
     (void)bu_font_reload(th);
+    bi_splash_arm_ready();
     return 0;
 }
 
 void bu_gfx_shutdown(void) {
+    if (g_win) bi_splash_wait();
     bu_theme_invalidate_asset_textures();
     bu_tex_flush_deferred();
     clear_round_caches();
@@ -213,6 +215,7 @@ void bu_gfx_present(void) {
     }
     bu_gfx_draw_dim_overlay_once();
     SDL_RenderPresent(g_ren);
+    bi_splash_frame_done();
     g_dim_drawn_this_frame = 0;
     g_frame_no++;
 }

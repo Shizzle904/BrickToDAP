@@ -338,8 +338,87 @@ static void write_stock_mode_flag(void) {
     (void)bi_write_file_atomic("/tmp/bricktodap_stock_mode", "1\n", 2);
 }
 
+/* "All apps" panel */
+#define AA_X 140
+#define AA_Y 72
+#define AA_W 744
+#define AA_H 624
+#define AA_ROWS 8
+#define AA_CELL_H 52
+
+static int all_apps_first_row(int sel) {
+    int row = sel / all_apps_cols();
+    return (row >= AA_ROWS) ? (row - AA_ROWS + 1) : 0;
+}
+
+static SDL_Rect all_apps_cell(int i, int first_row) {
+    int cols = all_apps_cols();
+    int w = (AA_W - 40 - (cols - 1) * 12) / cols;
+    SDL_Rect r = { AA_X + 20 + (i % cols) * (w + 12), AA_Y + 72 + (i / cols - first_row) * 60, w, AA_CELL_H };
+    return r;
+}
+
+/* What the desktop shows right now, for the launch transition: the card grows out of whatever the
+ * user pressed, and shrinks back to wherever that is once the desktop returns. */
+static struct {
+    const HvCard     *cards;
+    const BtAppEntry *apps;
+    const int        *app_count, *list_open, *list_sel;
+    int               back;       /* an app just handed the screen back */
+    char              back_id[64];
+} g_desk;
+
+/* Returns 0 when nothing on screen stands for this app */
+static int desk_origin(const char *id, BiSplashFrom *out) {
+    if (*g_desk.list_open) {
+        int i = *g_desk.list_sel;
+        if (i >= *g_desk.app_count || strcmp(g_desk.apps[i].id, id) != 0) return 0;
+        SDL_Rect r = all_apps_cell(i, all_apps_first_row(i));
+        *out = (BiSplashFrom){ r.x, r.y, r.w, r.h, 10, r.x + 8, r.y + 8, 36 };
+        return 1;
+    }
+    for (int i = 0; i < HV_ITEM_COUNT; i++) {
+        const HvCard *c = &g_desk.cards[i];
+        int hit = (c->kind == HV_K_SETTINGS) ? strcmp(id, "SettingsUI") == 0
+                : (c->kind != HV_K_MTP && c->kind != HV_K_ALL_APPS && strcmp(c->app_id, id) == 0);
+        if (!hit) continue;
+        home_view_card_frame(bp_now_ms(), i, out);
+        return 1;
+    }
+    return 0;
+}
+
+static int desk_launch(const BtAppEntry *app, const char *arg1, const HvCard *look, int from_card) {
+    char glyph[8];
+    BiSplashFrom from;
+    home_view_card_glyph(look, glyph);
+    int has = from_card && desk_origin(app->id, &from);
+    snprintf(g_desk.back_id, sizeof(g_desk.back_id), "%s", app->id);
+    int rc = app_launch_handoff(app, arg1, has ? &from : NULL, glyph);
+    g_desk.back = 1;
+    return rc;
+}
+
+/* The list keeps its place across a launch, even if the scan afterwards moved the app */
+static void desk_reselect(int *sel, int n) {
+    int i = app_registry_find_by_id(g_desk.apps, n, g_desk.back_id);
+    if (i >= 0) *sel = i;
+    else if (*sel >= n) *sel = n > 0 ? n - 1 : 0;
+}
+
+static void desk_present(void) {
+    if (g_desk.back) {
+        BiSplashFrom to;
+        g_desk.back = 0;
+        bi_splash_arm_close(desk_origin(g_desk.back_id, &to) ? &to : NULL);
+    }
+    bu_gfx_present();
+}
+
 static int perform_launch_app(const BtAppEntry *app, int *dirty, BpLedConfig *led_cfg, uint32_t *last_led_ms) {
-    int rc = app_launch_handoff(app);
+    HvCard look = { .kind = HV_K_APP };
+    snprintf(look.title, sizeof(look.title), "%s", app->label);
+    int rc = desk_launch(app, NULL, &look, 1);
     if (dirty) *dirty = 1;
     if (led_cfg) (void)bp_led_config_load(NULL, led_cfg);
     if (last_led_ms) *last_led_ms = 0;
@@ -351,7 +430,7 @@ static int perform_launch_app(const BtAppEntry *app, int *dirty, BpLedConfig *le
     return rc;
 }
 
-static int perform_launch_settings_ui(const char *page, int *dirty,
+static int perform_launch_settings_ui(const char *page, int from_card, int *dirty,
                                       BpLedConfig *led_cfg, uint32_t *last_led_ms,
                                       int *mtp_active) {
     char sh_path[BI_MAX_PATH] = "";
@@ -363,6 +442,7 @@ static int perform_launch_settings_ui(const char *page, int *dirty,
     BtAppEntry sui;
     memset(&sui, 0, sizeof(sui));
     snprintf(sui.id, sizeof(sui.id), "SettingsUI");
+    sui.splash = 1;
     snprintf(sui.label, sizeof(sui.label), "%s", bu_tr("系统设置", "System Settings"));
     snprintf(sui.launch_path, sizeof(sui.launch_path), "%s", sh_path);
     snprintf(sui.dir, sizeof(sui.dir), "%s", sh_path);
@@ -372,7 +452,8 @@ static int perform_launch_settings_ui(const char *page, int *dirty,
 
     char arg[48];
     snprintf(arg, sizeof(arg), "--page=%s", (page && page[0]) ? page : "system");
-    int rc = app_launch_handoff_arg(&sui, arg);
+    HvCard look = { .kind = HV_K_SETTINGS };
+    int rc = desk_launch(&sui, arg, &look, from_card);
     if (dirty) *dirty = 1;
     if (led_cfg) (void)bp_led_config_load(NULL, led_cfg);
     if (last_led_ms) *last_led_ms = 0;
@@ -457,6 +538,11 @@ int main(int argc, char **argv) {
 
     int all_apps_open = 0;
     int all_apps_sel = 0;
+    g_desk.cards = home_cards;
+    g_desk.apps = apps;
+    g_desk.app_count = &app_count;
+    g_desk.list_open = &all_apps_open;
+    g_desk.list_sel = &all_apps_sel;
 
     int home_sel = 0; /* Card slot 0..5 (5 = All Apps); what each slot opens comes from home_cards */
 
@@ -686,7 +772,7 @@ int main(int argc, char **argv) {
                         bu_menu_set_item_value(&quick_menu, QACT_MTP, mtp_active ? "ON" : "OFF");
                     } else if (act == QACT_SETTINGS) {
                         quick_menu.open = 0;
-                        int lrc = perform_launch_settings_ui("system", &dirty, &led_cfg, &last_led_ms, &mtp_active);
+                        int lrc = perform_launch_settings_ui("system", 0, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
@@ -769,14 +855,13 @@ int main(int argc, char **argv) {
                     if (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU) {
                         all_apps_open = 0;
                     } else if (ev->btn == BP_BTN_A && app_count > 0) {
-                        BtAppEntry target = apps[all_apps_sel];
-                        all_apps_open = 0;
-                        int lrc = perform_launch_app(&target, &dirty, &led_cfg, &last_led_ms);
+                        int lrc = perform_launch_app(&apps[all_apps_sel], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
                         }
                         app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                        desk_reselect(&all_apps_sel, app_count);
                     }
                     dirty = 1;
                 }
@@ -831,7 +916,7 @@ int main(int argc, char **argv) {
                 } else if (btn == BP_BTN_MENU) {
                     open_quick_menu(&quick_menu, mtp_active);
                 } else if (btn == BP_BTN_X) {
-                    int lrc = perform_launch_settings_ui("system", &dirty, &led_cfg, &last_led_ms, &mtp_active);
+                    int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                     if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                         running = 0;
                         break;
@@ -857,7 +942,7 @@ int main(int argc, char **argv) {
                 } else if (btn == BP_BTN_A && home_sel >= 0 && home_sel < HV_ITEM_COUNT) {
                     const HvCard *card = &home_cards[home_sel];
                     if (card->kind == HV_K_SETTINGS) {
-                        int lrc = perform_launch_settings_ui("system", &dirty, &led_cfg, &last_led_ms, &mtp_active);
+                        int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
@@ -984,7 +1069,7 @@ int main(int argc, char **argv) {
             bu_gfx_clear(bu_theme_get_active()->colors[BU_COL_BG]);
             bu_dim_draw_gfx(&dm);
             bu_toast_render(now);
-            bu_gfx_present();
+            desk_present();
             continue;
         }
 
@@ -1045,7 +1130,7 @@ int main(int argc, char **argv) {
 
         if (all_apps_open) {
             bu_fill_rect(0, 0, BU_SCREEN_W, BU_SCREEN_H, th->colors[BU_COL_MODAL_SCRIM]);
-            int px = 140, py = 72, pw = 744, ph = 624;
+            const int px = AA_X, py = AA_Y, pw = AA_W, ph = AA_H;
             bu_fill_round_rect(px, py, pw, ph, th->popup.panel_radius, th->colors[BU_COL_MODAL_BG]);
             bu_draw_round_outline(px, py, pw, ph, th->popup.panel_radius, 2, th->colors[BU_COL_FOCUS_RING]);
             bu_draw_text(BU_FONT_L, bu_tr("全部已安装应用与工具", "All Installed Apps & Tools"),
@@ -1053,13 +1138,10 @@ int main(int argc, char **argv) {
                          BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
 
             int cols = all_apps_cols();
-            int vis_rows = 8;
-            int row_of_sel = all_apps_sel / cols;
-            int first_row = (row_of_sel >= vis_rows) ? (row_of_sel - vis_rows + 1) : 0;
-            int cell_w = (pw - 40 - (cols - 1) * 12) / cols;
-            for (int i = first_row * cols; i < app_count && (i / cols - first_row) < vis_rows; i++) {
-                int ax = px + 20 + (i % cols) * (cell_w + 12);
-                int ay = py + 72 + (i / cols - first_row) * 60;
+            int first_row = all_apps_first_row(all_apps_sel);
+            for (int i = first_row * cols; i < app_count && (i / cols - first_row) < AA_ROWS; i++) {
+                SDL_Rect cell = all_apps_cell(i, first_row);
+                int ax = cell.x, ay = cell.y, cell_w = cell.w;
                 int sel = (i == all_apps_sel);
                 bu_fill_round_rect(ax, ay, cell_w, 52, 10,
                                    sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
@@ -1082,12 +1164,14 @@ int main(int argc, char **argv) {
         if (confirm_modal.open) bu_modal_render(&confirm_modal, now);
         bu_toast_render(now);
 
-        bu_gfx_present();
+        desk_present();
         dirty = 0;
     }
 
     bp_led_release_owner("bricktodap");
     bi_shell_clear_pid();
+    bi_splash_arm_ready();      /* leaving without another frame: do not stay covered */
+    bi_splash_frame_done();
     home_view_shutdown();
     bu_gfx_shutdown();
     bp_shutdown();
