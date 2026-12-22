@@ -5825,12 +5825,12 @@ static void hw_cb_set_os_cfg(OsOutMode om, OsFilter fl, OsMult m, int hr) {
     sound_sync();
 }
 
-/* DSD and 8x PCM cannot keep up at the low system presets: ask for the clock they need while they play */
+/* DSD cannot keep up at the low system presets: ask for the clock they need while they play */
 static void hold_audio_cpu(const EngineSnap *s) {
     EngineAudioInfo ai;
     engine_get_audio_info(&ai);
     platform_cpu_audio_floor(s->valid && !s->paused && !s->ended
-                                 ? os_cpu_floor_khz(ai.os_out_mode, ai.os_filter, ai.os_factor) : 0);
+                                 ? os_cpu_floor_khz(ai.os_out_mode, ai.os_filter) : 0);
 }
 
 int main(int argc, char **argv) {

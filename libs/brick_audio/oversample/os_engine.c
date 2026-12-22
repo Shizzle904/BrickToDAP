@@ -252,8 +252,9 @@ const char *os_mult_label(OsMult mult, int zh) {
 }
 
 const char *os_mult_notice(OsOutMode out_mode, OsMult mult, int zh) {
+    /* GPU rendering disturbs the 8x stream; more CPU does not help */
     if (out_mode != OS_OUT_PCM || mult != OS_MULT_MAX) return NULL;
-    return zh ? "⚠ 8x 超采样可能出现破音，听到杂音请改用 4x" : "⚠ 8x oversampling may crackle; use 4x if you hear noise";
+    return zh ? "⚠ 8x 在画面刷新时可能破音，听到杂音请改用 4x" : "⚠ 8x may crackle while the screen is drawing; use 4x if it does";
 }
 
 const char *os_headroom_label(OsHeadroomMode mode, int zh) {
@@ -330,11 +331,9 @@ void os_combo_power_req(OsOutMode out_mode, OsFilter filter,
     if (out_max_eco_mode) *out_max_eco_mode = max_eco;
 }
 
-int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter, int factor) {
+int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter) {
     int mhz = 0;
     os_combo_power_req(out_mode, filter, &mhz, NULL, NULL);
-    /* The PCM table was measured at 2x / 4x; 8x doubles both the filter work and the USB traffic */
-    if (out_mode == OS_OUT_PCM && factor >= 8 && mhz < 1200) mhz = 1200;
     return mhz > 1800 ? 2000000 : mhz * 1000;
 }
 
