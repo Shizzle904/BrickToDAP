@@ -41,7 +41,7 @@ int snd_pcm_open(snd_pcm_t **p, const char *name, snd_pcm_stream_t st, int mode)
 }
 int snd_pcm_close(snd_pcm_t *p) { if (!p->cap) out_closes++; free(p); return 0; }
 int snd_pcm_hw_params(snd_pcm_t *p, snd_pcm_hw_params_t *h) { p->rate = h->rate; p->fmt = h->fmt; if (!p->cap) last_rate = h->rate; return 0; }
-int snd_pcm_hw_params_test_rate(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned r, int d) { (void)p; (void)h; (void)d; return r <= 192000 ? 0 : -EINVAL; }
+int snd_pcm_hw_params_test_rate(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned r, int d) { (void)p; (void)h; (void)d; return r <= 384000 ? 0 : -EINVAL; }
 int snd_pcm_sw_params(snd_pcm_t *p, snd_pcm_sw_params_t *s) { p->start = s->start; return 0; }
 int snd_pcm_get_params(snd_pcm_t *p, snd_pcm_uframes_t *b, snd_pcm_uframes_t *per) { *b = p->rate * 4 / 10; *per = p->rate / 100; return 0; }
 int snd_pcm_start(snd_pcm_t *p) { p->running = 1; p->t0 = now(); p->pos = 0; return 0; }
@@ -122,6 +122,22 @@ static void pc_play(int on) {
     pthread_mutex_unlock(&mu);
 }
 
+/* Plugs in a USB DAC: the engine learns about it from the system's state files. */
+static void usb_dac(void) {
+    static const char *const f[2][2] = {
+        { "usbaudio_state.json", "{\"connected\":true,\"card_index\":2,\"card_name\":\"Test DAC\"}" }, { "audio_route", "usb" },
+    };
+    static char dir[] = "/tmp/dac_test_XXXXXX";
+    char p[64];
+    assert(mkdtemp(dir));
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof(p), "%s/%s", dir, f[i][0]);
+        FILE *o = fopen(p, "w");
+        assert(o && fputs(f[i][1], o) >= 0 && fclose(o) == 0);
+    }
+    bi_set_runtime_dir(dir);
+}
+
 static DacStatus st;
 static void run(double s) { usleep((unsigned)(s * 1e6)); engine_status(&st); }
 static void fresh(void) { peak = 0; jump = 0; }
@@ -129,6 +145,7 @@ static void fresh(void) { peak = 0; jump = 0; }
 /* One oversampling filter at the highest rate: steady clock correction, no dropouts, clean tone. */
 static int filter_test(BiSoundCfg *c, int filter) {
     c->os_out = 1; c->os_mult = 2; c->os_filter = filter;
+    usb_dac();
     engine_set_sound(c);
     assert(engine_start(DAC_MODE_SOUND, 44100, 24) == 0);
     run(0.5);
@@ -141,7 +158,7 @@ static int filter_test(BiSoundCfg *c, int filter) {
     for (int i = 0; i < 100; i++) { run(0.03); if (st.ppm < lo) lo = st.ppm; if (st.ppm > hi) hi = st.ppm; }
     printf("  filter %2d: out %d Hz, queued %.1f ms, %.0f..%.0f ppm, dropouts %u, peak %.3f jump %.4f\n", filter, st.out_rate,
            st.queued_ms, lo, hi, st.dropouts, peak, jump);
-    assert(d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
+    assert(st.out_rate == 352800 && d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
     /* paused, with a stall in the middle, and playing again */
     pc_play(0);
     run(1.5);
@@ -227,6 +244,18 @@ int main(int argc, char **argv) {
     run(1);
     printf("  after an 85 ms stall: queued %.1f ms, dropouts %u\n", st.queued_ms, st.dropouts);
     assert(st.dropouts == drops + 1 && st.queued_ms > 45 && st.queued_ms < 85);
+
+    pc_play(0);                                 /* as fast as it gets, both ways */
+    engine_set_format(DAC_MODE_SOUND, 384000, 32);
+    run(0.6);
+    drops = st.dropouts;
+    pc_play(1);
+    run(1);
+    assert(st.out_ok && st.route == BI_ROUTE_BUILTIN && st.out_rate == 192000);     /* the most the speaker has */
+    usb_dac();
+    run(3);
+    printf("  384 kHz: out %d Hz, queued %.1f ms, %.0f ppm, dropouts %u\n", st.out_rate, st.queued_ms, st.ppm, st.dropouts);
+    assert(st.receiving && st.out_ok && st.in_rate == 384000 && st.out_rate == 384000 && st.dropouts == drops);
 
     engine_stop();
     assert(out_opens == out_closes);

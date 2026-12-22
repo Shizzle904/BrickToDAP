@@ -21,7 +21,7 @@
 #define PERIOD_MS     5
 #define IDLE_MS       300      /* no data for this long = the computer stopped */
 #define OUT_LINGER_MS 5000     /* the output stays open on silence, so a short pause does not click */
-#define MAX_BLOCK     1024     /* input frames per turn: 5 ms at 192 kHz = 960 */
+#define MAX_BLOCK     2048     /* input frames per turn: 5 ms at 384 kHz = 1920 */
 
 static struct {
     pthread_mutex_t mu;
@@ -142,8 +142,7 @@ static snd_pcm_t *try_open(const char *dev, snd_pcm_format_t fmt, int rate) {
 }
 
 static int usb_rates(const char *dev, int *out) {
-    /* Not above 192 kHz: there the USB host loses packets while the GPU draws, and the meters always move. */
-    static const int all[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+    static const int all[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
     snd_pcm_t *p;
     int n = 0;
     if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return 0;
@@ -200,6 +199,11 @@ static int output_open(void) {
     OsOutMode mode = s_snd.os_out == OS_OUT_OFF ? OS_OUT_OFF : OS_OUT_PCM;
     os_plan_target_v2(s_in_rate, mode, (OsFilter)s_snd.os_filter, (OsMult)s_snd.os_mult, OS_DSD_MODE_NATIVE,
                       rates, n, 0, 0, 0, 1, 48000, &s_plan);
+    if (s_plan.factor <= 1 && s_plan.target_rate < s_in_rate) {     /* no such rate here: the next one up, or the highest */
+        int r = rates[n - 1];
+        for (int i = n - 1; i >= 0 && rates[i] >= s_in_rate; i--) r = rates[i];
+        s_plan.target_rate = s_plan.swr_rate = r;
+    }
     s_out_rate = s_plan.target_rate;
     s_out_bits = 32;
     if (s_route == BI_ROUTE_USB) s_out = try_open(hw, SND_PCM_FORMAT_S32_LE, s_out_rate);

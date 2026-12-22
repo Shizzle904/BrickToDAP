@@ -19,7 +19,7 @@
 static volatile sig_atomic_t g_quit;
 static void on_quit(int s) { (void)s; g_quit = 1; }
 
-static const int k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+static const int k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
 static const int k_bits[] = { 16, 24, 32 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
@@ -30,6 +30,9 @@ static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 static BuColor mix(BuColor a, BuColor b, float t) {
     return (BuColor){ (uint8_t)(a.r + (b.r - a.r) * t), (uint8_t)(a.g + (b.g - a.g) * t), (uint8_t)(a.b + (b.b - a.b) * t), 255 };
 }
+
+/* The USB DAC runs so fast that drawing would disturb it: nothing may move by itself. */
+static int still(void) { return s_st.out_ok && s_st.route == BI_ROUTE_USB && s_st.out_rate > DAC_CALM_RATE; }
 
 /* ---------------- meters ---------------- */
 
@@ -141,6 +144,7 @@ static void draw_playing(void) {
     meter(53, 400, 506, 276, s_needle[1], "R");
 
     const char *head = s_st.muted ? bu_tr("已静音", "Muted")
+                     : s_st.receiving && still() ? bu_tr("正在接收 · 高采样，画面静止", "Receiving, still screen (high rate)")
                      : s_st.receiving ? bu_tr("正在接收电脑音频", "Receiving from computer")
                                       : bu_tr("已连接，电脑没有播放", "Connected, nothing playing");
     bu_draw_text(BU_FONT_S, head, 612, 84, 384, BU_ALIGN_LEFT, s_st.muted ? bu_theme_color(BU_COL_WARN) : s_st.receiving ? accent : sub);
@@ -159,7 +163,7 @@ static void draw_playing(void) {
     effect_row(398, "Crossfeed", snd->xf_on ? b : "");
     char r[16];
     rate_text(s_st.out_rate, r, sizeof(r));
-    if (s_st.out_ok) snprintf(b, sizeof(b), "%s kHz", r);
+    if (s_st.out_ok && s_st.out_rate > s_st.in_rate) snprintf(b, sizeof(b), "%s kHz", r);
     else snprintf(b, sizeof(b), "%s", bu_tr("开", "On"));
     effect_row(438, bu_tr("超采样", "Oversampling"), snd->os_out ? b : "");
 
@@ -255,6 +259,7 @@ static void draw_waiting(void) {
 
 enum { M_MODE = 1, M_RATE, M_BITS, M_KEYS, M_MUTE, M_ROUTE, M_SOUND, M_EXIT };
 static BuMenu s_menu;
+static int    s_menu_rate;               /* the rate slot as last agreed to */
 
 static int index_of(const int *a, int n, int v) {
     for (int i = 0; i < n; i++) if (a[i] == v) return i;
@@ -262,7 +267,7 @@ static int index_of(const int *a, int n, int v) {
 }
 
 static void menu_open(void) {
-    static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz" };
+    static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
     const char *bits[] = { bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
     const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only") };
     bu_menu_init(&s_menu, bu_tr("DAC 模式", "DAC Mode"));
@@ -275,15 +280,24 @@ static void menu_open(void) {
     bu_menu_add_item(&s_menu, M_ROUTE, 1, bu_tr("切换输出", "Switch Output"), "");
     bu_menu_add_item(&s_menu, M_SOUND, 1, bu_tr("音效", "Sound"), "MENU+START");
     bu_menu_add_item(&s_menu, M_EXIT, 1, bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
+    s_menu_rate = bu_menu_get_item_choice(&s_menu, M_RATE);
     s_menu.open = 1;
     s_menu.open_ms = bp_now_ms();
+}
+
+static void rate_answer(int yes) {
+    if (yes) s_menu_rate = bu_menu_get_item_choice(&s_menu, M_RATE);
+    else bu_menu_set_item_choice(&s_menu, M_RATE, s_menu_rate);
 }
 
 /* Returns 1 when the user wants to leave. */
 static int menu_input(const BpInputEvent *ev) {
     int id = -1;
     bu_menu_handle_input(&s_menu, ev, &id);
-    if (id == M_MUTE) {
+    if (id == M_RATE) {
+        if (k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)] > DAC_CALM_RATE && k_rates[s_menu_rate] <= DAC_CALM_RATE) high_ask(0, rate_answer);
+        else rate_answer(1);
+    } else if (id == M_MUTE) {
         engine_set_muted(!s_st.muted);
         s_menu.open = 0;
     } else if (id == M_ROUTE) {
@@ -319,7 +333,7 @@ static void cpu_floor(void) {
     if (s_st.receiving) {
         const BiSoundCfg *c = panel_sound();
         khz = os_cpu_floor_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter);
-        int own = s_st.in_rate > 96000 ? 1008000 : 816000;
+        int own = s_st.in_rate > 192000 ? 1200000 : s_st.in_rate > 96000 ? 1008000 : 816000;
         if (khz < own) khz = own;
     }
     bi_powertuner_audio_floor(khz, khz ? 2 : 0);
@@ -361,7 +375,7 @@ int main(void) {
         BpInputEvent evs[16];
         int visible = !bp_is_screen_off() && !bp_dim_is_active();
         int popup = panel_is_open() || s_menu.open || power.open || leave.open;
-        int meters = visible && !popup && s_st.connected && s_cfg.mode != DAC_MODE_KEYS;
+        int meters = visible && !popup && s_st.connected && s_cfg.mode != DAC_MODE_KEYS && !still();
         int remote = s_cfg.mode != DAC_MODE_SOUND && s_st.connected && !popup && !bp_is_screen_off();
         if (remote) remote_tick();
         else remote_release();
@@ -396,7 +410,7 @@ int main(void) {
         s_st = st;
         cpu_floor();
         if (now - last_poll >= 1000u) { last_poll = now; panel_poll(); }
-        if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); dirty = 1; }
+        if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); if (!still()) dirty = 1; }
 
         for (int i = 0; i < n && running; i++) {
             BpInputEvent *ev = &evs[i];
@@ -433,6 +447,8 @@ int main(void) {
                 }
             } else if (leave.open) {
                 if (bu_modal_handle_input(&leave, ev) == BU_MODAL_RES_PRIMARY) running = 0;
+            } else if (high_asking()) {
+                high_input(ev);
             } else if (panel_is_open()) {
                 panel_input(ev);
             } else if (s_menu.open) {
@@ -456,6 +472,7 @@ int main(void) {
             }
         }
         if (!running) break;
+        if (high_asking()) held = -1;       /* the key that brought the question up must not answer it */
         if (held >= 0 && now >= repeat_at && (panel_is_open() || s_menu.open)) {
             BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held, .value = 1 };
             if (panel_is_open()) panel_input(&rep);
@@ -464,6 +481,7 @@ int main(void) {
             dirty = 1;
         }
 
+        if (still()) s_needle[0] = s_needle[1] = 0.f;
         if (meters && needles_update()) dirty = 1;
         if (bp_is_screen_off() || !dirty) continue;
         dirty = 0;
@@ -498,6 +516,7 @@ int main(void) {
         else draw_waiting();
         panel_draw();
         if (s_menu.open) bu_menu_render(&s_menu, now);
+        high_draw(now);
         if (leave.open) bu_modal_render(&leave, now);
         if (power.open) bu_modal_render(&power, now);
         bu_toast_render(now);

@@ -18,4 +18,11 @@ void panel_draw(void);
 const BiSoundCfg *panel_sound(void);     /* what is playing */
 void panel_eq_text(char *out, int size); /* "" when the EQ is off */
 const char *panel_tube_name(int preset);
+
+/* "Use a high sample rate?" for the rate of the input or the output; one question for menu and panel. */
+void high_ask(int output, void (*answer)(int yes));
+int  high_asking(void);
+void high_input(const BpInputEvent *ev);
+void high_draw(uint32_t now_ms);
+
 void panel_next_route(void);             /* USB DAC <-> built-in */

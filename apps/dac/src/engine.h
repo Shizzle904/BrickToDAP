@@ -6,6 +6,9 @@
 /* What the computer sees: a sound card, both, or only a keyboard. */
 typedef enum { DAC_MODE_SOUND, DAC_MODE_BOTH, DAC_MODE_KEYS, DAC_MODE_COUNT } DacMode;
 
+/* A USB DAC running faster than this loses packets whenever the GPU draws: keep the picture still. */
+#define DAC_CALM_RATE 192000
+
 typedef enum { DAC_USB_STARTING, DAC_USB_READY, DAC_USB_FAILED } DacUsb;
 
 typedef struct {

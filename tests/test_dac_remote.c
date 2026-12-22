@@ -39,6 +39,9 @@ int main(void) {
     ev(BP_EV_PRESS, BP_BTN_Y, REMOTE_KEYBOARD);
     expect("\x01\x00\x50\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00"
            "\x01\x00\x2c\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 32);
+    ev(BP_EV_PRESS, BP_BTN_B, REMOTE_MEDIA);                            /* browser back: a usage above 255 */
+    ev(BP_EV_PRESS, BP_BTN_R2, REMOTE_MEDIA);
+    expect("\x02\x24\x02\x02\x00\x00" "\x02\xb3\x00\x02\x00\x00", 12);
     assert(ev(BP_EV_PRESS, BP_BTN_MENU, REMOTE_MEDIA) == 0 && ev(BP_EV_MENU_START, BP_BTN_START, REMOTE_MEDIA) == 0);
     expect("", 0);
     unlink(REMOTE_DEV);
