@@ -92,7 +92,7 @@ enum { SCR_GRID, SCR_NOW, SCR_SEARCH, SCR_SOUND, SCR_TAGS, SCR_PLNAME, SCR_USB_A
 enum {
     M_RESUME, M_RESUME_LAST, M_BG, M_QUIT, M_USB_MTP, M_THEME, M_RESCAN, M_SEARCH,
     M_TAGS, M_ADDPL, M_LANG,
-    M_QUEUE, M_SLEEP, M_FAV, M_LYRICS, M_LRC_OFFSET, M_SORT,
+    M_QUEUE, M_SLEEP, M_FAV, M_LYRICS, M_LRC_OFFSET,
     M_KEEP_AWAKE, M_ECO, M_CPU, M_CPU_UV, M_LED, M_DIM,
     M_SOUND, M_SUB_HW, M_SUB_BT, M_CONTROLS,
     M_BT_CONN, M_BT_DEV, M_BT_CODEC, M_BT_SETTINGS, M_HW_CENTER, M_POWER_SETTINGS
@@ -211,7 +211,7 @@ extern char          g_dir_stack[8][512];
 extern FolderEntry  *g_fent;
 extern int           g_nfent;
 extern char          g_fent_dir[512];
-extern char          g_jump_char[8];
+extern char          g_jump_char[48];
 extern Uint32        g_jump_t;
 extern Snap          sn;
 extern Uint32        ev_base;

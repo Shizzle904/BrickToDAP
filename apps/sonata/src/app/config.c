@@ -92,6 +92,8 @@ void load_buttons(void) {
 }
 
 /* ============================ settings.cfg ============================ */
+static const char *const sort_cfg_names[SORT_LIST_COUNT] = { "albums", "artists", "songs", "folders" };
+
 void settings_save(void) {
     FILE *f = fopen("settings.cfg.tmp", "w");
     if (!f) return;
@@ -99,12 +101,12 @@ void settings_save(void) {
             themes[theme_cur].name, vis_mode, platform_led_get_mode() != LED_MODE_OFF ? 1 : 0,
             (int)platform_led_get_mode(), g_ui_lang == LANG_ZH ? "zh" : "en",
             g_keep_awake_cfg, (int)platform_eco_get_mode(), (int)platform_cpu_uv_get_mode(), (int)platform_cpu_get_mode());
-    fprintf(f, "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\nusb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nusb_bypass_builtin_eq=%d\nos_out_mode=%d\nos_filter=%d\nos_mult=%d\nos_dsd_mode=%d\nos_headroom=%d\nbt_gain=%d\nreplaygain=%d\nsort_mode=%d\nlrc_view=%d\neq=",
+    fprintf(f, "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\nusb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nusb_bypass_builtin_eq=%d\nos_out_mode=%d\nos_filter=%d\nos_mult=%d\nos_dsd_mode=%d\nos_headroom=%d\nbt_gain=%d\nreplaygain=%d\nlrc_view=%d\neq=",
             g_usb_cfg.enabled, g_usb_cfg.hi_res_32bit, g_usb_cfg.native_rate,
             g_usb_cfg.hotplug_mode, g_usb_cfg.dim_eq_preset, g_usb_cfg.auto_bypass_builtin_eq,
             (int)g_os_out_mode, (int)g_os_filter, (int)g_os_mult, (int)g_os_dsd_mode, g_os_headroom,
             g_bt_gain_mode,
-            (int)engine_get_replaygain_mode(), (int)browse_get_sort(), g_lrc_view);
+            (int)engine_get_replaygain_mode(), g_lrc_view);
     for (int k = 0; k < 10; k++) fprintf(f, "%d%s", (int)lroundf(engine_eq_get(k)), k < 9 ? "," : "\n");
     fprintf(f, "skin=%s\npalette=%s\n", g_skin_ovr[0] ? g_skin_ovr : "follow", g_pal_ovr[0] ? g_pal_ovr : "follow");
     fprintf(f, "tube=%d\ntube_preset=%d\ntube_match=%d\n",
@@ -116,6 +118,10 @@ void settings_save(void) {
         engine_get_tube_custom(tv);
         fprintf(f, "tube_custom=%ld,%ld,%ld,%ld,%ld\n", lround(tv[0] * 100.0), lround(tv[1] * 100.0),
                 lround(tv[2] * 10.0), lround(tv[3]), lround(tv[4] * 10.0));
+    }
+    for (int i = 0; i < SORT_LIST_COUNT; i++) {
+        int rev, key = (int)browse_get_sort((SortList)i, &rev);
+        fprintf(f, "sort_%s=%d,%d\n", sort_cfg_names[i], key, rev);
     }
     {
         int fcut, feed;
@@ -204,8 +210,20 @@ void settings_load(void) {
             if (m >= 0 && m < RG_COUNT) engine_set_replaygain_mode((ReplayGainMode)m);
         }
         else if (!strncmp(line, "sort_mode=", 10)) {
+            /* Up to 0.1.4 one key was shared by albums and songs: 1 = artist, 2 = track count / path */
             int m = atoi(line + 10);
-            if (m >= 0 && m < SORT_MODE_COUNT) browse_set_sort((BrowseSortMode)m);
+            if (m == 1 || m == 2) {
+                browse_set_sort(SORT_LIST_ALBUMS, m == 1 ? SORT_ARTIST : SORT_AMOUNT, 0);
+                browse_set_sort(SORT_LIST_SONGS, m == 1 ? SORT_ARTIST : SORT_PATH, 0);
+            }
+        }
+        else if (!strncmp(line, "sort_", 5)) {
+            for (int i = 0; i < SORT_LIST_COUNT; i++) {
+                size_t n = strlen(sort_cfg_names[i]);
+                int key, rev;
+                if (!strncmp(line + 5, sort_cfg_names[i], n) && sscanf(line + 5 + n, "=%d,%d", &key, &rev) == 2)
+                    browse_set_sort((SortList)i, (SortKey)key, rev);
+            }
         }
         else if (!strncmp(line, "lrc_view=", 9)) g_lrc_view = atoi(line + 9) != 0;
         else if (!strncmp(line, "tube_preset=", 12)) engine_set_tube_preset(atoi(line + 12));

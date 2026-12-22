@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 /* ---------- browse model: tabs + drill-down views ---------- */
 View vs[8], saved_root[NTABS];
@@ -198,11 +199,14 @@ static void draw_jump_bubble(void) {
     if (SDL_GetTicks() - g_jump_t > 1100u) { g_jump_char[0] = '\0'; return; }
     SonataStyle st;
     theme_get_style(&st);
-    int sz = S(96), bx = (W - sz) / 2, by = (H - sz) / 2;
-    fill_round(bx, by, sz, sz, S(st.panel_radius), st.modal_bg.r, st.modal_bg.g, st.modal_bg.b, 242);
-    draw_round_outline(bx, by, sz, sz, S(st.panel_radius), S(2), st.focus_ring.r, st.focus_ring.g, st.focus_ring.b, 220);
+    int sz = S(96), bw = chain_width(F_XL, g_jump_char) + S(40), by = (H - sz) / 2;
+    if (bw < sz) bw = sz;
+    if (bw > W - S(120)) bw = W - S(120);
+    int bx = (W - bw) / 2;
+    fill_round(bx, by, bw, sz, S(st.panel_radius), st.modal_bg.r, st.modal_bg.g, st.modal_bg.b, 242);
+    draw_round_outline(bx, by, bw, sz, S(st.panel_radius), S(2), st.focus_ring.r, st.focus_ring.g, st.focus_ring.b, 220);
     int fh = fonts[F_XL] ? TTF_FontHeight(fonts[F_XL]) : S(48);
-    draw_text(F_XL, g_jump_char, W / 2, by + (sz - fh) / 2, sz - S(12), 1, ACCENT);
+    draw_text(F_XL, g_jump_char, W / 2, by + (sz - fh) / 2, bw - S(12), 1, ACCENT);
 }
 
 static void draw_playlists(View *v, int n) {
@@ -253,7 +257,7 @@ static void draw_playlists(View *v, int n) {
 
 static void browse_footer(const View *v);
 
-void draw_browse(void) {
+static void draw_browse_page(void) {
     View *v = &vs[vd];
     int n = view_n(v);
     if (v->kind == VK_DOWNLOAD) { draw_dl(); return; }
@@ -420,16 +424,21 @@ void draw_browse(void) {
     browse_footer(v);
 }
 
+void draw_browse(void) {
+    draw_browse_page();
+    if (!menu_open && opt_popup_is_open()) opt_popup_draw();   /* an open menu draws the popup itself */
+}
+
 static void browse_footer(const View *v) {
     draw_footer(v->kind == VK_PL_SONGS
         ? TR("A 播放   B 返回   X 随机   Y 移除歌曲   START 播放页   SELECT 暗屏   MENU 菜单",
              "A Play   B Back   X Shuffle   Y Remove   START Player   SELECT Dim   MENU Options")
         : vd == 0
         ? ((sn.valid && !sn.ended)
-           ? TR("A 打开/播放   B 后台   L1/R1 切页   X 随机   START 播放页   SELECT 暗屏   MENU 菜单",
-                "A Open/Play   B Bg   L1/R1 Tabs   X Shuffle   START Player   SELECT Dim   MENU Options")
-           : TR("A 打开/播放   B 桌面   L1/R1 切页   X 随机   START 续播   SELECT 暗屏   MENU 菜单",
-                "A Open/Play   B Home   L1/R1 Tabs   X Shuffle   START Resume   SELECT Dim   MENU Options"))
+           ? TR("A 打开   B 后台   L1/R1 切页   X 随机   Y 排序   START 播放   SELECT 暗屏   MENU 菜单",
+                "A Open   B Bg   L1/R1 Tabs   X Shuffle   Y Sort   START Now   SELECT Dim   MENU Menu")
+           : TR("A 打开   B 桌面   L1/R1 切页   X 随机   Y 排序   START 续播   SELECT 暗屏   MENU 菜单",
+                "A Open   B Home   L1/R1 Tabs   X Shuffle   Y Sort   START Play   SELECT Dim   MENU Menu"))
         : TR("A 打开/播放   B 返回   X 随机播放   Y 随机开关   START 播放页   SELECT 暗屏   MENU 菜单",
              "A Open/Play   B Back   X Shuffle All   Y Shuffle Mode   START Player   SELECT Dim   MENU Options"));
 }
@@ -475,64 +484,135 @@ static void pl_press(int bt) {                               /* the Playlists ta
     }
 }
 
-/* U6: Quick letter / bucket jump on L2/R2 in Albums / Artists / Songs / Folders */
-static void browse_jump_letter(View *v, int n, int dir) {
-    if (n <= 1) return;
-    const char *cur_name = "";
-    if (v->kind == VK_ALBUMS) cur_name = g_albums[v->sel].name;
-    else if (v->kind == VK_ARTISTS) cur_name = g_artists[v->sel].name;
-    else if (v->kind == VK_SONGS) cur_name = g_songs[g_sorted[v->sel]].title;
-    else if (v->kind == VK_FOLDERS && v->sel < g_nfent) cur_name = g_fent[v->sel].name;
-    else return;
+/* ---------- sorting (Y on the root pages) ---------- */
+#define BRPOP_SORT 301
 
-    char cur_b = browse_letter_bucket(cur_name);
-    int target = -1;
-    if (dir > 0) {
-        for (int i = v->sel + 1; i < n; i++) {
-            const char *nm = (v->kind == VK_ALBUMS) ? g_albums[i].name
-                           : (v->kind == VK_ARTISTS) ? g_artists[i].name
-                           : (v->kind == VK_SONGS) ? g_songs[g_sorted[i]].title : g_fent[i].name;
-            if (browse_letter_bucket(nm) != cur_b) { target = i; break; }
-        }
-        if (target < 0) target = 0;
-    } else {
-        int i = v->sel - 1;
-        char prev_b = cur_b;
-        while (i >= 0) {
-            const char *nm = (v->kind == VK_ALBUMS) ? g_albums[i].name
-                           : (v->kind == VK_ARTISTS) ? g_artists[i].name
-                           : (v->kind == VK_SONGS) ? g_songs[g_sorted[i]].title : g_fent[i].name;
-            char b = browse_letter_bucket(nm);
-            if (b != cur_b) { prev_b = b; break; }
-            i--;
-        }
-        if (i < 0) {
-            target = n - 1;
+/* The list a view shows in library order, or -1. */
+static int sort_list_of(const View *v) {
+    switch (v->kind) {
+    case VK_ALBUMS:  return SORT_LIST_ALBUMS;
+    case VK_ARTISTS: return SORT_LIST_ARTISTS;
+    case VK_SONGS:   return SORT_LIST_SONGS;
+    case VK_FOLDERS: return SORT_LIST_FOLDERS;
+    default:         return -1;
+    }
+}
+
+static void sort_open(void) {
+    int list = sort_list_of(&vs[0]), rev, cur = 0;
+    if (list < 0) return;
+    const SortKey *keys;
+    int n = browse_sort_keys((SortList)list, &keys);
+    SortKey now = browse_get_sort((SortList)list, &rev);
+    char lb[SORT_KEY_COUNT][96];
+    const char *opts[SORT_KEY_COUNT];
+    for (int i = 0; i < n; i++) {
+        const char *nm = browse_sort_label((SortList)list, keys[i]);
+        if (keys[i] == now) {
+            cur = i;
+            snprintf(lb[i], sizeof lb[i], rev ? TR("%s（倒序） \xC2\xB7 再选一次恢复正序", "%s (reversed) \xC2\xB7 pick again for normal order")
+                                              : TR("%s \xC2\xB7 再选一次倒序", "%s \xC2\xB7 pick again to reverse"), nm);
         } else {
-            while (i > 0) {
-                const char *nm = (v->kind == VK_ALBUMS) ? g_albums[i - 1].name
-                               : (v->kind == VK_ARTISTS) ? g_artists[i - 1].name
-                               : (v->kind == VK_SONGS) ? g_songs[g_sorted[i - 1]].title : g_fent[i - 1].name;
-                if (browse_letter_bucket(nm) != prev_b) break;
-                i--;
-            }
-            target = i;
+            snprintf(lb[i], sizeof lb[i], "%s", nm);
+        }
+        opts[i] = lb[i];
+    }
+    static const char *const zh[SORT_LIST_COUNT] = { "专辑排序", "艺人排序", "歌曲排序", "文件夹排序" };
+    static const char *const en[SORT_LIST_COUNT] = { "Sort Albums", "Sort Artists", "Sort Songs", "Sort Folders" };
+    opt_popup_open(BRPOP_SORT, TR(zh[list], en[list]), opts, n, cur);
+}
+
+static void sort_choose(int idx) {
+    int list = sort_list_of(&vs[0]), rev;
+    if (list < 0) return;
+    const SortKey *keys;
+    int n = browse_sort_keys((SortList)list, &keys);
+    if (idx < 0 || idx >= n) return;
+    rev = (browse_get_sort((SortList)list, &rev) == keys[idx]) ? !rev : 0;
+    browse_set_sort((SortList)list, keys[idx], rev);
+    browse_apply_sort((SortList)list);
+    if (list == SORT_LIST_FOLDERS) folder_invalidate();
+    art_loader_clear_thumbs();
+    vs[0] = (View){ vs[0].kind, 0, 0, 0 };           /* show the new order from its start */
+    saved_root[tab] = vs[0];
+    settings_save();
+    char msg[96];
+    snprintf(msg, sizeof msg, rev ? TR("排序: %s（倒序）", "Sort: %s (reversed)") : TR("排序: %s", "Sort: %s"),
+             browse_sort_label((SortList)list, keys[idx]));
+    ui_toast(msg);
+}
+
+/* ---------- L2/R2: jump to the next / previous group of the current sort ---------- */
+static void letter_label(const char *name, char *out, size_t n) {
+    char b = browse_letter_bucket(name);
+    if (b == '*') snprintf(out, n, "%s", TR("中", "CJK"));
+    else snprintf(out, n, "%c", b);
+}
+
+/* Text shared by all neighbours of item i that belong to the same group. */
+static void group_label(const View *v, int i, char *out, size_t n) {
+    const char *name = "", *artist = "", *album = "", *path = "";
+    long long added = 0;
+    int amount = 0;
+    switch (v->kind) {
+    case VK_ALBUMS:  name = g_albums[i].name; artist = g_albums[i].artist; added = g_albums[i].added; amount = g_albums[i].n; break;
+    case VK_ARTISTS: name = g_artists[i].name; added = g_artists[i].added; amount = g_artists[i].nalb; break;
+    case VK_FOLDERS: name = g_fent[i].name; added = g_fent[i].added; amount = g_fent[i].song_count; break;
+    default: {
+        const Song *s = &g_songs[g_sorted[i]];
+        name = s->title; artist = s->artist; album = s->album; path = s->path; added = s->added;
+        break;
+    }
+    }
+    switch (browse_get_sort((SortList)sort_list_of(v), NULL)) {
+    case SORT_ARTIST: letter_label(artist, out, n); break;
+    case SORT_ALBUM:  letter_label(album, out, n); break;
+    case SORT_AMOUNT: snprintf(out, n, "%d", amount); break;
+    case SORT_ADDED: {
+        time_t t = (time_t)added;
+        struct tm tm;
+        if (!localtime_r(&t, &tm) || !strftime(out, n, "%Y-%m", &tm)) snprintf(out, n, "?");
+        break;
+    }
+    case SORT_PATH: {                                /* the song's folder */
+        const char *e = strrchr(path, '/'), *q = e;
+        while (q && q > path && q[-1] != '/') q--;
+        snprintf(out, n, "%.*s", q ? (int)(e - q) : 0, q ? q : "");
+        out[utf8_trim_incomplete(out, strlen(out))] = '\0';
+        break;
+    }
+    default: letter_label(name, out, n); break;
+    }
+}
+
+static void browse_jump_group(View *v, int n, int dir) {
+    if (n <= 1 || sort_list_of(v) < 0 || v->sel < 0 || v->sel >= n) return;
+    char cur[48], lb[48];
+    int i = v->sel;
+    group_label(v, i, cur, sizeof cur);
+    if (dir > 0) {
+        do i++; while (i < n && (group_label(v, i, lb, sizeof lb), !strcmp(lb, cur)));
+        if (i >= n) i = 0;
+    } else {
+        do i--; while (i >= 0 && (group_label(v, i, lb, sizeof lb), !strcmp(lb, cur)));
+        if (i < 0) i = n - 1;
+        else {                                       /* start of that group */
+            snprintf(cur, sizeof cur, "%s", lb);
+            while (i > 0 && (group_label(v, i - 1, lb, sizeof lb), !strcmp(lb, cur))) i--;
         }
     }
-    if (target >= 0 && target < n) {
-        v->sel = target;
-        const char *nm = (v->kind == VK_ALBUMS) ? g_albums[target].name
-                       : (v->kind == VK_ARTISTS) ? g_artists[target].name
-                       : (v->kind == VK_SONGS) ? g_songs[g_sorted[target]].title : g_fent[target].name;
-        char b = browse_letter_bucket(nm);
-        if (b == '*') snprintf(g_jump_char, sizeof(g_jump_char), "%s", TR("中", "CJK"));
-        else { g_jump_char[0] = b; g_jump_char[1] = '\0'; }
-        g_jump_t = SDL_GetTicks() | 1u;
-    }
+    v->sel = i;
+    group_label(v, i, g_jump_char, sizeof(g_jump_char));
+    g_jump_t = SDL_GetTicks() | 1u;
 }
 
 void browse_press(int bt) {
     View *v = &vs[vd];
+    if (opt_popup_is_open()) {
+        int tag = opt_popup_tag(), chosen = -1;
+        if (opt_popup_press(bt, &chosen) == 1 && tag == BRPOP_SORT) sort_choose(chosen);
+        return;
+    }
     int n = view_n(v), grid = is_grid(v->kind);
     if (v->kind == VK_DOWNLOAD) { dl_press(bt); return; }
     if (v->kind == VK_PLAYLISTS) { pl_press(bt); return; }
@@ -551,8 +631,8 @@ void browse_press(int bt) {
         if (vd == 0) switch_tab(d);
         else { art_loader_clear_thumbs(); v->sel += d * (grid ? g_cols * g_vis : lvis_cur); if (v->sel < 0) v->sel = 0; if (v->sel >= n) v->sel = n - 1; }
         break; }
-    case BT_L2: art_loader_clear_thumbs(); browse_jump_letter(v, n, -1); break;
-    case BT_R2: art_loader_clear_thumbs(); browse_jump_letter(v, n, 1); break;
+    case BT_L2: art_loader_clear_thumbs(); browse_jump_group(v, n, -1); break;
+    case BT_R2: art_loader_clear_thumbs(); browse_jump_group(v, n, 1); break;
     case BT_B:
         if (vd > 0) { art_loader_clear_thumbs(); vd--; }
         else return_to_desktop_or_bg();
@@ -622,7 +702,8 @@ void browse_press(int bt) {
             pl_remove_at(v->param, plv_pi[v->sel]); pl_save(); plv_rebuild(v->param);
             if (v->sel >= plv_n && v->sel > 0) v->sel = plv_n - 1;
             ui_toast(TR("已从歌单移除", "Removed from the playlist"));
-        } else engine_toggle_shuffle();
+        } else if (vd == 0) sort_open();
+        else engine_toggle_shuffle();
         break;
     case BT_START: sonata_open_now_playing_or_resume(); break;
     }

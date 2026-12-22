@@ -111,9 +111,9 @@ static void cache_load(const char *file) {
     char line[2048];
     int cap = 0;
     while (fgets(line, sizeof line, fp)) {
-        char *fld[7], *p = line; int n = 0;
+        char *fld[8], *p = line; int n = 0;
         line[strcspn(line, "\r\n")] = 0;
-        while (n < 7) {
+        while (n < 8) {
             fld[n++] = p;
             char *t = strchr(p, '\t');
             if (!t) break;
@@ -135,6 +135,7 @@ static void cache_load(const char *file) {
         snprintf(c->s.artist,      sizeof c->s.artist,      "%s", fld[4]);
         snprintf(c->s.album,       sizeof c->s.album,       "%s", fld[5]);
         snprintf(c->s.albumartist, sizeof c->s.albumartist, "%s", fld[6]);
+        c->s.added = n == 8 ? atoll(fld[7]) : 0;     /* older caches have no such column */
     }
     fclose(fp);
     if (ncache > 1) qsort(cache, (size_t)ncache, sizeof(Rec), cmp_path);
@@ -146,8 +147,8 @@ static void cache_save(const char *file) {
     if (!fp) return;
     for (int i = 0; i < nrecs; i++) {
         Rec *r = &recs[i];
-        fprintf(fp, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\n", r->s.path, r->mt, r->sz,
-                r->s.title, r->s.artist, r->s.album, r->s.albumartist);
+        fprintf(fp, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%lld\n", r->s.path, r->mt, r->sz,
+                r->s.title, r->s.artist, r->s.album, r->s.albumartist, r->s.added);
     }
     bi_file_commit(fp, tmp, file);
 }
@@ -172,6 +173,10 @@ static void add_rec(const char *path, const struct stat *st) {
     }
     if (hit && hit->mt == r->mt && hit->sz == r->sz) r->s = hit->s;
     else { read_tags(path, &r->s); s_dirty = 1; }
+    /* ctime, not mtime: copying a file keeps its old mtime. Remembered from then on, so that
+       editing tags does not make a song look new. */
+    if (hit && hit->s.added > 0) r->s.added = hit->s.added;
+    else { r->s.added = st->st_ctime; s_dirty = 1; }
     nrecs++;
     if (s_cb) s_cb(nrecs);
 }
@@ -260,9 +265,9 @@ int lib_cache_update_song(const char *cache_file, int song_idx) {
             char *tab = strchr(line, '\t');
             if (tab && (size_t)(tab - line) == path_len &&
                 strncmp(line, sg->path, path_len) == 0) {
-                fprintf(out, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\n",
+                fprintf(out, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%lld\n",
                         sg->path, (long long)st.st_mtime, (long long)st.st_size,
-                        s_title, s_artist, s_album, s_aa);
+                        s_title, s_artist, s_album, s_aa, sg->added);
                 replaced = 1;
             } else {
                 fputs(line, out);
@@ -271,9 +276,9 @@ int lib_cache_update_song(const char *cache_file, int song_idx) {
         fclose(in);
     }
     if (!replaced) {
-        fprintf(out, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\n",
+        fprintf(out, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%lld\n",
                 sg->path, (long long)st.st_mtime, (long long)st.st_size,
-                s_title, s_artist, s_album, s_aa);
+                s_title, s_artist, s_album, s_aa, sg->added);
     }
     return bi_file_commit(out, tmp, cache_file);
 }

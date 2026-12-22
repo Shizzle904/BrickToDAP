@@ -312,10 +312,6 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         snprintf(label, n, TR("歌词时间偏移: %+.1fs", "Lyrics Offset: %+.1fs"), g_lrc_offset);
         accent = (fabsf(g_lrc_offset) >= 0.05f);
         break;
-    case M_SORT:
-        snprintf(label, n, TR("曲库排序: %s  \xE2\x80\xBA", "Sort By: %s  \xE2\x80\xBA"), browse_sort_label(browse_get_sort()));
-        accent = (browse_get_sort() != SORT_NAME);
-        break;
     case M_ADDPL:  snprintf(label, n, "%s", TR("添加到歌单  \xE2\x80\xBA", "Add to Playlist  \xE2\x80\xBA")); break;
     case M_TAGS:   snprintf(label, n, "%s", TR("编辑歌曲标签  \xE2\x80\xBA", "Edit Song Tags  \xE2\x80\xBA")); break;
     case M_SEARCH: snprintf(label, n, "%s", TR("搜索本地歌曲  \xE2\x80\xBA", "Search Songs  \xE2\x80\xBA")); break;
@@ -517,7 +513,8 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
     rows[n++] = (CtrlGuideRow){ 1, "曲库浏览与全局按键", "Library & Global Controls", "", "" };
     rows[n++] = (CtrlGuideRow){ 0, "B (主界面)", "B (Root)", "自动后台播放并回到 BrickToDAP 桌面", "Background play & return to desktop" };
     rows[n++] = (CtrlGuideRow){ 0, "L1 / R1", "L1 / R1", "顶层切换分类标签 / 列表内整页翻动", "Switch Top Tab / Page Up & Down" };
-    rows[n++] = (CtrlGuideRow){ 0, "L2 / R2", "L2 / R2", "按首字母 / 汉字分组快速跳转", "Quick Letter / Bucket Jump" };
+    rows[n++] = (CtrlGuideRow){ 0, "L2 / R2", "L2 / R2", "按当前排序的分组快速跳转", "Quick Jump by the Current Sort" };
+    rows[n++] = (CtrlGuideRow){ 0, "Y (主界面)", "Y (Root)", "当前页排序，再选一次同一项即倒序", "Sort this page; pick the same key again to reverse" };
     rows[n++] = (CtrlGuideRow){ 0, "X (浏览)", "X (Browse)", "随机播放当前歌单 / 目录 / 曲库", "Shuffle Current Playlist / Folder / Library" };
     rows[n++] = (CtrlGuideRow){ 0, "电源键", "POWER", "短按息屏唤醒 / 长按弹出保存关机菜单", "Short: Screen Off/On / Long: Poweroff Modal" };
     if (out_n) *out_n = n;
@@ -526,7 +523,7 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
 
 static int menu_item_is_adjustable(int id) {
     return id == M_THEME || id == M_LANG || id == M_KEEP_AWAKE || id == M_ECO || id == M_CPU || id == M_CPU_UV || id == M_LED || id == M_DIM ||
-           id == M_SLEEP || id == M_LYRICS || id == M_SORT ||
+           id == M_SLEEP || id == M_LYRICS ||
            id == M_BT_CONN || id == M_BT_DEV || id == M_BT_CODEC;
 }
 
@@ -804,7 +801,6 @@ void open_menu(void) {
             menu_l_ids[menu_l_n++] = M_RESUME;
         }
         menu_l_ids[menu_l_n++] = M_SLEEP;
-        menu_l_ids[menu_l_n++] = M_SORT;
         menu_l_ids[menu_l_n++] = M_SEARCH;
         menu_l_ids[menu_l_n++] = M_RESCAN;
         if (menu_target_song >= 0) {
@@ -957,16 +953,6 @@ static void menu_apply_choice(int id, int val) {
         snprintf(msg, sizeof(msg), TR("歌词偏移: %+.1f 秒", "Lyrics Offset: %+.1fs"), g_lrc_offset);
         ui_toast(msg);
         break;
-    case M_SORT:
-        browse_set_sort((BrowseSortMode)val);
-        browse_apply_sort();
-        vd = 0;
-        reset_roots();
-        vs[0] = saved_root[tab];
-        settings_save();
-        snprintf(msg, sizeof(msg), TR("曲库排序: %s", "Sort By: %s"), browse_sort_label((BrowseSortMode)val));
-        ui_toast(msg);
-        break;
     case M_ECO: {
         platform_eco_set_mode((EcoMode)val);
         settings_save();
@@ -1098,15 +1084,6 @@ static void menu_step_item(int id, int d, int is_a) {
             }
             opt_popup_open(M_LRC_OFFSET, TR("歌词时间偏移", "Lyrics Offset"), opts, 21,
                            cur < 0 ? 0 : (cur > 20 ? 20 : cur));
-        }
-        break;
-    case M_SORT:
-        if (is_a) {
-            const char *opts[SORT_MODE_COUNT];
-            for (int i = 0; i < SORT_MODE_COUNT; i++) opts[i] = browse_sort_label((BrowseSortMode)i);
-            opt_popup_open(M_SORT, TR("曲库排序方式", "Library Sort By"), opts, SORT_MODE_COUNT, (int)browse_get_sort());
-        } else {
-            menu_apply_choice(M_SORT, ((int)browse_get_sort() + (d >= 0 ? 1 : SORT_MODE_COUNT - 1)) % SORT_MODE_COUNT);
         }
         break;
     case M_TAGS:

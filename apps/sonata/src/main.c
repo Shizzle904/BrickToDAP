@@ -79,7 +79,7 @@ char          g_dir_stack[8][512];
 FolderEntry  *g_fent = NULL;
 int           g_nfent = 0;
 char          g_fent_dir[512] = "\x01";
-char          g_jump_char[8] = "";
+char          g_jump_char[48] = "";
 Uint32        g_jump_t = 0;
 Snap          sn;
 Uint32        ev_base = 0;

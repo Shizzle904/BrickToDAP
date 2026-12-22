@@ -203,6 +203,13 @@ host-tests:
 		tests/test_storage.c apps/sonata/src/library/orphan.c \
 		-o $(OUT_DIR)/tests/test_storage
 	@$(OUT_DIR)/tests/test_storage
+	@echo "[HOST_CC] tests/test_sort.c -> $(OUT_DIR)/tests/test_sort"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Itests/stubs -Iapps/sonata/src -Iapps/sonata/src/library -Ilibs/brick_ipc/include \
+		tests/test_sort.c apps/sonata/src/browse/browse_index.c apps/sonata/src/browse/artist_credits.c \
+		apps/sonata/src/library/library_scan.c apps/sonata/src/library/orphan.c \
+		-o $(OUT_DIR)/tests/test_sort
+	@$(OUT_DIR)/tests/test_sort
 	@echo "[HOST_CC] apps/jellyfin/src/test_api.c -> $(OUT_DIR)/tests/test_jellyfin_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/jellyfin/src -Ilibs/brick_ipc/include \
