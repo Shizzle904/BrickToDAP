@@ -121,6 +121,11 @@ host-tests:
 		tests/test_ipc.c libs/brick_ipc/src/*.c \
 		-o $(OUT_DIR)/tests/test_ipc -lm -lpthread
 	@$(OUT_DIR)/tests/test_ipc
+	@echo "[HOST_CC] tests/test_chain.c -> $(OUT_DIR)/tests/test_chain"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_ui/include \
+		tests/test_chain.c libs/brick_ui/src/bu_chain.c \
+		-o $(OUT_DIR)/tests/test_chain
+	@$(OUT_DIR)/tests/test_chain
 	@echo "[HOST_CC] tests/test_dim.c -> $(OUT_DIR)/tests/test_dim"
 	@$(HOST_CC) -std=c11 -O1 -Wall -Wextra -D_GNU_SOURCE -DBRICK_UI_NO_SDL \
 		-Ilibs/brick_ui/include -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \

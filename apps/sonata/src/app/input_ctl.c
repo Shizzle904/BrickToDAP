@@ -133,6 +133,11 @@ static void handle_cmd_code(int code) {
         engine_snapshot(&s);
         osd_toast(s.paused ? TR("已暂停", "Paused") : TR("继续播放", "Playing"));
         break;
+    case 11: /* MENU+Y: sound panel */
+        if (__atomic_load_n(&bg, __ATOMIC_ACQUIRE) || platform_is_screen_off() || platform_is_dim_mode() ||
+            g_fn_hold_lock || g_poweroff_modal) break;
+        sound_toggle();
+        break;
     }
     dirty = 1;
 }
@@ -534,7 +539,14 @@ static void *hotkey_main(void *a) {
                         } else {
                             if (e.value && menu_pending) menu_chorded = 1;
                             int menu_active = ((down & (1u << BT_MENU)) != 0) || menu_pending;
-                            if (!(menu_active && is_start_or_sel)) {
+                            if (menu_active && jsmap[BT_Y] == e.number) {
+                                if (e.value && access(SONATA_OV_ACTIVE_PATH, F_OK) != 0) {
+                                    SDL_Event sev; SDL_zero(sev);
+                                    sev.type = ev_base;
+                                    sev.user.code = 11;
+                                    app_push_event(&sev);
+                                }
+                            } else if (!(menu_active && is_start_or_sel)) {
                                 push_sdl_joy_btn(sdl_btn, e.value ? 1 : 0);
                             }
                         }
