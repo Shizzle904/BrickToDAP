@@ -117,6 +117,11 @@ void settings_save(void) {
         fprintf(f, "tube_custom=%ld,%ld,%ld,%ld,%ld\n", lround(tv[0] * 100.0), lround(tv[1] * 100.0),
                 lround(tv[2] * 10.0), lround(tv[3]), lround(tv[4] * 10.0));
     }
+    {
+        int fcut, feed;
+        engine_get_crossfeed_params(&fcut, &feed);
+        fprintf(f, "xfeed=%d\nxfeed_fcut=%d\nxfeed_feed=%d\n", engine_get_crossfeed(), fcut, feed);
+    }
     bi_file_commit(f, "settings.cfg.tmp", "settings.cfg");
 }
 
@@ -219,6 +224,17 @@ void settings_load(void) {
         }
         else if (!strncmp(line, "tube_match=", 11)) engine_set_tube_match(atoi(line + 11) != 0);
         else if (!strncmp(line, "tube=", 5)) engine_set_tube(atoi(line + 5) != 0);
+        else if (!strncmp(line, "xfeed=", 6)) engine_set_crossfeed(atoi(line + 6) != 0);
+        else if (!strncmp(line, "xfeed_fcut=", 11)) {
+            int feed;
+            engine_get_crossfeed_params(NULL, &feed);
+            engine_set_crossfeed_params(atoi(line + 11), feed);
+        }
+        else if (!strncmp(line, "xfeed_feed=", 11)) {
+            int fcut;
+            engine_get_crossfeed_params(&fcut, NULL);
+            engine_set_crossfeed_params(fcut, atoi(line + 11));
+        }
         else if (!strncmp(line, "eq=", 3)) {
             char *p = line + 3;
             for (int k = 0; k < 10 && *p; k++) {

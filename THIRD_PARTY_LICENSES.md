@@ -33,6 +33,8 @@ SDL2, SDL2_ttf, ALSA and GLES are the device's own system libraries and are not 
   <https://github.com/Ponjen/Vibe-A-Vibecoded-Music-Player-for-the-TrimUI-Brick>
 - **Glow H2 1.3 DSP core** (tube coloration stage in Sonata), written by a friend of the maintainer,
   GPL-3.0. Details in [`apps/sonata/THIRD_PARTY_LICENSES.md`](apps/sonata/THIRD_PARTY_LICENSES.md).
+- **libbs2b 3.1.0** crossfeed filter design (`libs/brick_audio/src/crossfeed.c`),
+  Copyright (c) 2005 Boris Mikhaylov, MIT: <https://bs2b.sourceforge.net/>. License text below.
 - **zfast_crt / zfast_lcd** shaders, Copyright (C) 2017 Greg Hogan (SoltanGris42), GPL-2.0-or-later,
   and other presets from [libretro/glsl-shaders](https://github.com/libretro/glsl-shaders). Details in
   [`apps/jellyfin/THIRD_PARTY_LICENSES.md`](apps/jellyfin/THIRD_PARTY_LICENSES.md).
@@ -86,3 +88,22 @@ LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE A
 EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
 THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## MIT (libbs2b)
+
+Copyright (c) 2005 Boris Mikhaylov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

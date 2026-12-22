@@ -3,6 +3,7 @@
 #include "brick_platform.h"
 #include "brick_ui.h"
 #include "../ui/skin.h"
+#include "crossfeed.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -125,6 +126,7 @@ static void sub_build_items(int which) {
         if (bi_settings_ui_available()) sub_ids[sub_n++] = M_EQ_SETTINGS;
         sub_ids[sub_n++] = M_RG;
         sub_ids[sub_n++] = M_OS_ENGINE;
+        sub_ids[sub_n++] = M_XFEED;             /* opens the crossfeed panel */
         sub_ids[sub_n++] = M_TUBE;
         if (engine_get_tube()) {
             sub_ids[sub_n++] = M_TUBE_PRESET;   /* opens the preset & parameter panel */
@@ -235,12 +237,97 @@ static void tube_param_set(int i, double val) {
     engine_set_tube_preset(ENGINE_TUBE_CUSTOM);
 }
 
+/* ============================ Crossfeed panel ============================ */
+enum { XF_ROW_ON, XF_ROW_FCUT, XF_ROW_FEED, XF_ROWS };
+static int xf_open = 0, xf_sel = 0, xf_dirty = 0;
+
+/* Closes whichever audio tuning panel is open (tube or crossfeed), saving pending changes. */
 void tube_panel_close(void) {
-    if (tube_dirty) {
+    if (tube_dirty || xf_dirty) {
         tube_dirty = 0;
+        xf_dirty = 0;
         settings_save();
     }
     tube_open = 0;
+    xf_open = 0;
+}
+
+/* dir = -1 / +1; coarse = L2 / R2 (10x step) */
+static void xf_panel_step(int dir, int coarse) {
+    int fcut, feed;
+    engine_get_crossfeed_params(&fcut, &feed);
+    if (xf_sel == XF_ROW_ON) engine_set_crossfeed(!engine_get_crossfeed());
+    else if (xf_sel == XF_ROW_FCUT) engine_set_crossfeed_params(fcut + dir * (coarse ? 100 : 10), feed);
+    else engine_set_crossfeed_params(fcut, feed + dir * (coarse ? 10 : 1));
+    xf_dirty = 1;
+}
+
+static void xf_panel_press(int bt) {
+    switch (bt) {
+    case BT_UP:    xf_sel = (xf_sel + XF_ROWS - 1) % XF_ROWS; break;
+    case BT_DOWN:  xf_sel = (xf_sel + 1) % XF_ROWS; break;
+    case BT_LEFT:  xf_panel_step(-1, 0); break;
+    case BT_RIGHT: xf_panel_step(1, 0); break;
+    case BT_L2:    xf_panel_step(-1, 1); break;
+    case BT_R2:    xf_panel_step(1, 1); break;
+    case BT_A:     engine_set_crossfeed(!engine_get_crossfeed()); xf_dirty = 1; break;
+    case BT_X:     engine_set_crossfeed_params(XF_FCUT_DEF, XF_FEED_DEF); xf_dirty = 1; break;
+    case BT_B:     tube_panel_close(); break;
+    case BT_MENU:
+        tube_panel_close();
+        sub_open = 0;
+        menu_open = 0;
+        break;
+    }
+}
+
+static void draw_xf_panel(const SonataStyle *st) {
+    int rowp = S(56), card_h = S(48);
+    int bw = S(720), bh = S(190) + XF_ROWS * rowp, bx = (W - bw) / 2, by = (H - bh) / 2;
+    fill_round(bx, by, bw, bh, S(st->panel_radius), st->modal_bg.r, st->modal_bg.g, st->modal_bg.b, 250);
+    draw_round_outline(bx, by, bw, bh, S(st->panel_radius), S(2), st->focus_ring.r, st->focus_ring.g, st->focus_ring.b, 240);
+    draw_text_vcenter(F_L, TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed"), bx + S(28), by + S(8), S(54),
+                      bw - S(56), 0, WHITE);
+    draw_text_vcenter(F_S, TR("仅耳机使用；双耳录音 / ASMR 和外放时请关闭",
+                              "Headphones only; turn off for binaural audio and speakers"),
+                      bx + S(28), by + S(58), S(30), bw - S(56), 0, DIM);
+    int list_y = by + S(96);
+    int card_w = bw - S(56), cx = bx + S(28);
+    int fh_s = fonts[F_S] ? TTF_FontHeight(fonts[F_S]) : S(24);
+    int on = engine_get_crossfeed(), fcut, feed;
+    engine_get_crossfeed_params(&fcut, &feed);
+    for (int r = 0; r < XF_ROWS; r++) {
+        int iy = list_y + r * rowp;
+        int sel = (r == xf_sel);
+        const char *name;
+        char val[64];
+        if (r == XF_ROW_ON) {
+            name = TR("开关", "Crossfeed");
+            snprintf(val, sizeof val, "%s", on ? TR("开", "On") : TR("关", "Off"));
+        } else if (r == XF_ROW_FCUT) {
+            name = TR("截止频率", "Cut Frequency");
+            snprintf(val, sizeof val, "%d Hz", fcut);
+        } else {
+            name = TR("声道衰减 (越小越强)", "Feed Level (lower = stronger)");
+            snprintf(val, sizeof val, "%d.%d dB", feed / 10, feed % 10);
+        }
+        SDL_Color bgc = sel ? st->card_sel : st->card;
+        draw_card_box(cx, iy, card_w, card_h, S(st->card_radius), sel,
+                      bgc.r, bgc.g, bgc.b, st->focus_ring.r, st->focus_ring.g, st->focus_ring.b);
+        int ty = iy + (card_h - fh_s) / 2;
+        draw_text(F_S, name, cx + S(40), ty, card_w / 2 + S(40), 0, sel ? WHITE : GRAY);
+        draw_text(F_S, val, cx + card_w - S(40), ty, card_w / 2 - S(80), 2, sel ? WHITE : ACCENT);
+        if (sel) {
+            draw_text(F_S, "\xE2\x97\x82", cx + S(18), ty, 0, 0, ACCENT);
+            draw_text(F_S, "\xE2\x96\xB8", cx + card_w - S(18), ty, 0, 2, ACCENT);
+        }
+    }
+    draw_text_vcenter(F_S, TR("左右 微调   L2/R2 大步   改动约 1.5 秒后听到",
+                              "Left/Right Fine   L2/R2 Coarse   Heard in ~1.5 s"),
+                      W / 2, by + bh - S(74), S(34), bw - S(40), 1, DIM);
+    draw_text_vcenter(F_S, TR("A 开/关   X 恢复 700 Hz · 4.5 dB   B 返回",
+                              "A On/Off   X Reset 700 Hz / 4.5 dB   B Back"),
+                      W / 2, by + bh - S(40), S(34), bw - S(40), 1, DIM);
 }
 
 static void tube_panel_step(int d) {
@@ -691,6 +778,17 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         }
         break;
     }
+    case M_XFEED:
+        if (engine_get_crossfeed()) {
+            int fcut, feed;
+            engine_get_crossfeed_params(&fcut, &feed);
+            snprintf(label, n, TR("串扰馈送: %d Hz \xC2\xB7 %d.%d dB  \xE2\x80\xBA",
+                                  "Crossfeed: %d Hz \xC2\xB7 %d.%d dB  \xE2\x80\xBA"), fcut, feed / 10, feed % 10);
+            accent = 1;
+        } else {
+            snprintf(label, n, "%s", TR("串扰馈送 (Crossfeed): 关  \xE2\x80\xBA", "Crossfeed: Off  \xE2\x80\xBA"));
+        }
+        break;
     case M_TUBE:
         snprintf(label, n, "%s", engine_get_tube() ? TR("胆味模拟 (电子管 H2): 开", "Tube Glow (H2): On")
                                                    : TR("胆味模拟 (电子管 H2): 关", "Tube Glow (H2): Off"));
@@ -709,7 +807,7 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
     case M_SUB_AUDIO: {
         int eq_on = 0;
         (void)bi_common_eq_get_summary(bi_common_eq_active_target(), &eq_on, NULL, 0, NULL, 0, g_ui_lang == LANG_ZH);
-        int a_on = eq_on || (engine_get_replaygain_mode() != RG_OFF) || (g_os_out_mode != OS_OUT_OFF) || engine_get_tube();
+        int a_on = eq_on || (engine_get_replaygain_mode() != RG_OFF) || (g_os_out_mode != OS_OUT_OFF) || engine_get_tube() || engine_get_crossfeed();
         snprintf(label, n, "%s", TR("全局均衡器与音效  \xE2\x80\xBA", "Global EQ & Audio  \xE2\x80\xBA"));
         accent = a_on;
         break;
@@ -883,7 +981,8 @@ static int menu_item_is_adjustable(int id) {
     return id == M_THEME || id == M_LANG || id == M_KEEP_AWAKE || id == M_ECO || id == M_CPU || id == M_CPU_UV || id == M_LED || id == M_DIM ||
            id == M_SLEEP || id == M_LYRICS || id == M_LRC_OFFSET || id == M_RG || id == M_SORT ||
            id == M_EQ || id == M_BT_CONN || id == M_BT_DEV || id == M_BT_CODEC || id == M_BT_GAIN || id == M_ROUTE_MODE ||
-           id == M_TUBE || id == M_TUBE_PRESET || id == M_TUBE_MATCH;
+           id == M_TUBE || id == M_TUBE_PRESET || id == M_TUBE_MATCH ||
+           id == M_XFEED;
 }
 
 /* ============================ Menu Rendering ============================ */
@@ -1012,6 +1111,10 @@ void draw_menu(void) {
     UsbLinkState ust;
     usbaudio_link_get_state(&ust);
 
+    if (sub_open && xf_open) {
+        draw_xf_panel(&st);
+        return;
+    }
     if (sub_open && tube_open) {
         draw_tube_panel(&st);
         if (opt_popup_is_open()) opt_popup_draw();
@@ -1520,6 +1623,17 @@ static void menu_step_item(int id, int d, int is_a) {
     case M_EQ_SETTINGS:
         if (is_a) sonata_launch_settings_ui("equalizer");
         break;
+    case M_XFEED:
+        if (is_a) {
+            xf_open = 1;
+            xf_sel = XF_ROW_ON;
+        } else {
+            engine_set_crossfeed(!engine_get_crossfeed());
+            settings_save();
+            ui_toast(engine_get_crossfeed() ? TR("串扰馈送已开启", "Crossfeed On")
+                                            : TR("串扰馈送已关闭", "Crossfeed Off"));
+        }
+        break;
     case M_TUBE:
         engine_set_tube(!engine_get_tube());
         settings_save();
@@ -1841,6 +1955,7 @@ void menu_press(int bt) {
         }
         return;
     }
+    if (sub_open && xf_open) { xf_panel_press(bt); return; }
     if (sub_open && tube_open) { tube_panel_press(bt); return; }
     if (theme_open)    { theme_press(bt);    return; }
     if (pick_open)     { pick_press(bt);     return; }

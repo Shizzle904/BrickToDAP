@@ -162,6 +162,12 @@ host-tests:
 		libs/brick_ipc/src/cJSON.c \
 		-o $(OUT_DIR)/tests/test_bt -lm -lpthread
 	@$(OUT_DIR)/tests/test_bt
+	@echo "[HOST_CC] tests/test_crossfeed.c -> $(OUT_DIR)/tests/test_crossfeed"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Ilibs/brick_audio/include \
+		tests/test_crossfeed.c libs/brick_audio/src/crossfeed.c \
+		-o $(OUT_DIR)/tests/test_crossfeed -lm
+	@$(OUT_DIR)/tests/test_crossfeed
 	@echo "[HOST_CC] tests/test_tube.c -> $(OUT_DIR)/tests/test_tube"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/sonata/src/engine \
