@@ -1,0 +1,561 @@
+#define _GNU_SOURCE
+#include "engine.h"
+#include "asrc.h"
+#include "crossfeed.h"
+#include "os_engine.h"
+#include "tube_h2.h"
+
+#include <alsa/asoundlib.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define TARGET_MS     60       /* audio kept queued: rides out scheduling hiccups */
+#define PERIOD_MS     5
+#define IDLE_MS       300      /* no data for this long = the computer stopped */
+#define OUT_LINGER_MS 5000     /* the output stays open on silence, so a short pause does not click */
+#define MAX_BLOCK     1024     /* input frames per turn: 5 ms at 192 kHz = 960 */
+
+static struct {
+    pthread_mutex_t mu;
+    pthread_t       thr;
+    int             running, quit;
+    /* requests */
+    int             rate, bits, fmt_rev;
+    BiSoundCfg      snd;
+    int             snd_rev, reload;
+    int             muted, metering;
+    /* published */
+    DacStatus       st;
+    float           vu[2];
+} g = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+/* Everything below is used by the audio thread only. */
+static snd_pcm_t *s_cap, *s_out;
+static int        s_in_rate, s_in_bits;
+static BiAudioRoute s_route;
+static int        s_card;
+static int        s_out_rate, s_out_bits;   /* 16 or 32 bit samples on the ALSA side */
+static OsPlan     s_plan;
+static OsContext *s_os;
+static Asrc       s_asrc;
+static Drift      s_drift;
+static TubeState  s_tube;
+static Crossfeed  s_xf;
+static BiSoundCfg s_snd;
+static long long  s_os_in, s_os_out;        /* frames that went into and came out of the oversampler */
+static double     s_target;                 /* queue to hold, ms: what it was when playback (re)started; 0 = not yet */
+static float      s_gain;
+static int        s_stale;                  /* a dropout just happened: what piled up meanwhile is late */
+static float     *s_f_asrc, *s_f_os;
+static int32_t   *s_i_out;
+static int        s_cap_asrc, s_cap_os;
+
+static long long now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+static int gadget(const char *args) {
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "sh ./dac.sh %s", args);
+    int rc = system(cmd);
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : 99;
+}
+
+static int host_connected(void) {
+    static char path[128];
+    if (!path[0]) {
+        FILE *p = popen("ls -d /sys/class/udc/*/state 2>/dev/null", "r");
+        if (p) {
+            if (fgets(path, sizeof(path), p)) path[strcspn(path, "\n")] = 0;
+            pclose(p);
+        }
+    }
+    char s[32] = "";
+    FILE *f = path[0] ? fopen(path, "r") : NULL;
+    if (f) {
+        if (!fgets(s, sizeof(s), f)) s[0] = 0;
+        fclose(f);
+    }
+    return strncmp(s, "configured", 10) == 0;
+}
+
+/* ---------------- ALSA ---------------- */
+
+static int pcm_setup(snd_pcm_t *p, snd_pcm_format_t fmt, int rate, unsigned period_us, unsigned buffer_us) {
+    snd_pcm_hw_params_t *hw;
+    snd_pcm_hw_params_alloca(&hw);
+    int e;
+    if ((e = snd_pcm_hw_params_any(p, hw)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_access(p, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_format(p, hw, fmt)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_channels(p, hw, 2)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_rate(p, hw, (unsigned)rate, 0)) < 0) return e;
+    snd_pcm_hw_params_set_buffer_time_near(p, hw, &buffer_us, NULL);
+    snd_pcm_hw_params_set_period_time_near(p, hw, &period_us, NULL);
+    return snd_pcm_hw_params(p, hw);
+}
+
+static void capture_close(void) {
+    if (s_cap) snd_pcm_close(s_cap);
+    s_cap = NULL;
+}
+
+static int capture_open(void) {
+    snd_pcm_format_t f = s_in_bits == 16 ? SND_PCM_FORMAT_S16_LE : s_in_bits == 24 ? SND_PCM_FORMAT_S24_3LE
+                                                                                  : SND_PCM_FORMAT_S32_LE;
+    if (snd_pcm_open(&s_cap, "hw:UAC2Gadget,0", SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0) { s_cap = NULL; return -1; }
+    if (pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, 100000) < 0 || snd_pcm_start(s_cap) < 0) {
+        capture_close();
+        return -1;
+    }
+    return 0;
+}
+
+static void output_close(void) {
+    if (s_out) {
+        snd_pcm_drop(s_out);
+        snd_pcm_close(s_out);
+    }
+    s_out = NULL;
+    if (s_os) os_destroy(s_os);
+    s_os = NULL;
+    asrc_free(&s_asrc);
+}
+
+static snd_pcm_t *try_open(const char *dev, snd_pcm_format_t fmt, int rate) {
+    snd_pcm_t *p = NULL;
+    if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return NULL;
+    if (pcm_setup(p, fmt, rate, 10000, 400000) == 0) return p;
+    snd_pcm_close(p);
+    return NULL;
+}
+
+static int usb_rates(const char *dev, int *out) {
+    static const int all[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
+    snd_pcm_t *p;
+    int n = 0;
+    if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return 0;
+    snd_pcm_hw_params_t *hw;
+    snd_pcm_hw_params_alloca(&hw);
+    if (snd_pcm_hw_params_any(p, hw) >= 0)
+        for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+            if (snd_pcm_hw_params_test_rate(p, hw, (unsigned)all[i], 0) == 0) out[n++] = all[i];
+    snd_pcm_close(p);
+    return n;
+}
+
+/* Long filters take sound in steadily but hand it over in blocks of up to 0.1 s. What they are
+ * holding counts as queued; otherwise the clock matching would chase that sawtooth. */
+static double held_ms(void) { return s_os ? s_os_in * 1000.0 / s_plan.swr_rate - s_os_out * 1000.0 / s_out_rate : 0; }
+
+/* Playback starts by itself with the first sound behind the silence from prefill(). */
+static void set_start_level(void) {
+    snd_pcm_sw_params_t *sw;
+    snd_pcm_sw_params_alloca(&sw);
+    if (snd_pcm_sw_params_current(s_out, sw) < 0) return;
+    snd_pcm_sw_params_set_start_threshold(s_out, sw, (snd_pcm_uframes_t)(s_out_rate / 1000 * TARGET_MS + 1));
+    snd_pcm_sw_params(s_out, sw);
+}
+
+static void prefill(void) {
+    static const char zero[4096];
+    int size = s_out_bits == 32 ? 8 : 4;
+    for (int left = s_out_rate / 1000 * TARGET_MS; left > 0;) {
+        int n = left < (int)sizeof(zero) / size ? left : (int)sizeof(zero) / size;
+        if (snd_pcm_writei(s_out, zero, (snd_pcm_uframes_t)n) < 0) return;
+        left -= n;
+    }
+}
+
+static int output_open(void) {
+    static const int builtin_rates[] = { 44100, 48000, 96000, 192000 };
+    char hw[32], plug[32];
+    int rates[8], n = 0;
+    output_close();
+    if (s_card < 0) return -1;
+    snprintf(hw, sizeof(hw), "hw:%d,0", s_card);
+    snprintf(plug, sizeof(plug), "plughw:%d,0", s_card);
+    if (s_route == BI_ROUTE_USB) n = usb_rates(hw, rates);
+    else { memcpy(rates, builtin_rates, sizeof(builtin_rates)); n = 4; }
+    if (n == 0) return -1;
+
+    /* DSD output needs its own transport; here those settings mean PCM oversampling. */
+    OsOutMode mode = s_snd.os_out == OS_OUT_OFF ? OS_OUT_OFF : OS_OUT_PCM;
+    os_plan_target_v2(s_in_rate, mode, (OsFilter)s_snd.os_filter, (OsMult)s_snd.os_mult, OS_DSD_MODE_NATIVE,
+                      rates, n, 0, 0, 0, 1, 48000, &s_plan);
+    s_out_rate = s_plan.target_rate;
+    s_out_bits = 32;
+    if (s_route == BI_ROUTE_USB) s_out = try_open(hw, SND_PCM_FORMAT_S32_LE, s_out_rate);
+    if (!s_out) s_out = try_open(plug, SND_PCM_FORMAT_S32_LE, s_out_rate);
+    if (!s_out) {
+        s_out_bits = 16;
+        s_out = try_open(hw, SND_PCM_FORMAT_S16_LE, s_out_rate);
+    }
+    if (!s_out) return -1;
+
+    if (s_plan.factor > 1) {
+        s_os = os_create_v2(s_plan.eff_out, s_plan.eff_filter, s_plan.swr_rate, s_plan.factor, s_snd.os_headroom, 0);
+        if (!s_os) goto fail;
+    }
+    if (asrc_init(&s_asrc, s_in_rate, s_plan.swr_rate) != 0) goto fail;
+    s_cap_asrc = asrc_max_out(&s_asrc, MAX_BLOCK);
+    s_cap_os = s_os ? os_max_output_frames(s_os, s_cap_asrc) : s_cap_asrc;
+    free(s_f_asrc); free(s_f_os); free(s_i_out);
+    s_f_asrc = malloc(sizeof(float) * 2 * (size_t)s_cap_asrc);
+    s_f_os = malloc(sizeof(float) * 2 * (size_t)s_cap_os);
+    s_i_out = malloc(sizeof(int32_t) * 2 * (size_t)s_cap_os);
+    if (!s_f_asrc || !s_f_os || !s_i_out) goto fail;
+    s_os_in = s_os_out = 0;
+    s_target = 0;
+    s_gain = 0.f;
+    drift_restart(&s_drift);
+    set_start_level();
+    prefill();
+    s_stale = 1;                /* building a filter takes a while */
+    return 0;
+fail:
+    output_close();
+    return -1;
+}
+
+/* ---------------- processing ---------------- */
+
+static void sound_apply(int init) {
+    TubeParams p;
+    if (s_snd.tube_preset == BI_SOUND_TUBE_CUSTOM) {
+        p.voice_db = s_snd.tube_v[0] / 100.0;
+        p.even_pct = s_snd.tube_v[1] / 100.0;
+        p.knee_db = s_snd.tube_v[2] / 10.0;
+        p.soft_pct = s_snd.tube_v[3];
+        p.output_db = s_snd.tube_v[4] / 10.0;
+    } else {
+        tube_preset(s_snd.tube_preset, &p);
+    }
+    if (init) {
+        tube_init(&s_tube, s_in_rate, &p, s_snd.tube_on, s_snd.tube_match);
+        xf_init(&s_xf, s_in_rate, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
+    } else {
+        tube_set_target(&s_tube, &p, s_snd.tube_on, s_snd.tube_match);
+        xf_set(&s_xf, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
+    }
+}
+
+static void to_float(const uint8_t *p, float *f, int samples) {
+    if (s_in_bits == 16) {
+        for (int i = 0; i < samples; i++) { int16_t v; memcpy(&v, p + 2 * i, 2); f[i] = v / 32768.f; }
+    } else if (s_in_bits == 24) {
+        for (int i = 0; i < samples; i++, p += 3)
+            f[i] = (float)(int32_t)((uint32_t)p[0] << 8 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 24) / 2147483648.f;
+    } else {
+        for (int i = 0; i < samples; i++) { int32_t v; memcpy(&v, p + 4 * i, 4); f[i] = (float)v / 2147483648.f; }
+    }
+}
+
+static void meter(const float *f, int frames) {
+    static double sum[2];
+    static int n;
+    for (int i = 0; i < frames; i++) { sum[0] += f[2 * i] * f[2 * i]; sum[1] += f[2 * i + 1] * f[2 * i + 1]; }
+    n += frames;
+    if (n < s_in_rate / 40) return;
+    float l = (float)sqrt(sum[0] / n), r = (float)sqrt(sum[1] / n);
+    sum[0] = sum[1] = 0;
+    n = 0;
+    pthread_mutex_lock(&g.mu);
+    g.vu[0] = l;
+    g.vu[1] = r;
+    pthread_mutex_unlock(&g.mu);
+}
+
+/* 0 = ok, -1 = the output is gone. */
+static int out_write(const float *f, int frames, int muted) {
+    float goal = muted ? 0.f : 1.f, step = 1.f / (0.015f * (float)s_out_rate);
+    int16_t *s16 = (int16_t *)s_i_out;
+    for (int i = 0; i < frames; i++) {
+        if (s_gain < goal) s_gain = s_gain + step > goal ? goal : s_gain + step;
+        else if (s_gain > goal) s_gain = s_gain - step < goal ? goal : s_gain - step;
+        for (int c = 0; c < 2; c++) {
+            float x = f[2 * i + c] * s_gain;
+            if (s_out_bits == 32) {
+                s_i_out[2 * i + c] = x >= 1.f ? 2147483647 : x <= -1.f ? (int32_t)-2147483647 - 1 : (int32_t)(x * 2147483648.f);
+            } else {
+                long v = lrintf(x * 32767.f);
+                s16[2 * i + c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+            }
+        }
+    }
+    const char *p = (const char *)s_i_out;
+    int size = s_out_bits == 32 ? 8 : 4, tries = 0;
+    while (frames > 0) {
+        snd_pcm_sframes_t w = snd_pcm_writei(s_out, p, (snd_pcm_uframes_t)frames);
+        if (w > 0) { p += w * size; frames -= (int)w; tries = 0; continue; }
+        if (++tries > 3) return -1;
+        if (w == -EPIPE) {
+            pthread_mutex_lock(&g.mu);
+            g.st.dropouts++;
+            pthread_mutex_unlock(&g.mu);
+            drift_restart(&s_drift);
+            s_target = 0;
+            s_stale = 1;
+        }
+        if (w < 0 && snd_pcm_recover(s_out, (int)w, 1) < 0) return -1;
+        if (w == -EPIPE) prefill();
+    }
+    return 0;
+}
+
+static int process(float *f, int frames, int muted, int metering, int live) {
+    tube_run(&s_tube, f, frames);
+    tube_flush_denormals(&s_tube);
+    xf_run(&s_xf, f, frames);
+    if (metering) meter(f, frames);
+
+    double ppm = s_drift.integ;
+    snd_pcm_sframes_t delay = 0, waiting = 0;
+    if (live && !s_stale && snd_pcm_state(s_out) == SND_PCM_STATE_RUNNING && snd_pcm_delay(s_out, &delay) == 0) {
+        if (snd_pcm_delay(s_cap, &waiting) < 0) waiting = 0;
+        double q = delay * 1000.0 / s_out_rate + waiting * 1000.0 / s_in_rate + held_ms();
+        /* It started on TARGET_MS of silence plus one full block, so this level never runs dry. */
+        if (s_target == 0) s_target = q;
+        ppm = drift_step(&s_drift, q - s_target, (double)frames / s_in_rate);
+        pthread_mutex_lock(&g.mu);
+        g.st.queued_ms = q;
+        g.st.ppm = ppm;
+        pthread_mutex_unlock(&g.mu);
+    }
+    int n = asrc_run(&s_asrc, ppm, f, frames, s_f_asrc, s_cap_asrc);
+    const float *out = s_f_asrc;
+    if (s_os) {
+        s_os_in += n;
+        n = os_process(s_os, s_f_asrc, n, s_f_os, s_cap_os);
+        s_os_out += n;
+        out = s_f_os;
+    }
+    return n > 0 ? out_write(out, n, muted) : 0;
+}
+
+/* Where the sound should go; returns 1 when it moved. */
+static int route_poll(void) {
+    BiAudioRouteState r;
+    BiUsbAudioState u;
+    memset(&r, 0, sizeof(r));
+    memset(&u, 0, sizeof(u));
+    (void)bi_audio_route_read(&r, NULL);
+    int have = bi_usbaudio_state_read(&u, NULL) == 0;
+    BiAudioRoute route = r.effective == BI_ROUTE_USB && have && u.connected ? BI_ROUTE_USB : BI_ROUTE_BUILTIN;
+    int card = route == BI_ROUTE_USB ? u.card_index : snd_card_get_index("audiocodec");
+    int moved = route != s_route || card != s_card;
+    s_route = route;
+    s_card = card;
+    pthread_mutex_lock(&g.mu);
+    g.st.route = route;
+    g.st.headphones = u.hp_plugged;
+    snprintf(g.st.out_name, sizeof(g.st.out_name), "%.60s", route == BI_ROUTE_USB ? u.card_name : "");
+    pthread_mutex_unlock(&g.mu);
+    return moved;
+}
+
+static void publish(int receiving) {
+    pthread_mutex_lock(&g.mu);
+    g.st.receiving = receiving;
+    g.st.out_ok = s_out != NULL;
+    g.st.out_rate = s_out ? s_out_rate : 0;
+    g.st.out_bits = s_out_bits;
+    if (!receiving) g.vu[0] = g.vu[1] = 0.f;
+    pthread_mutex_unlock(&g.mu);
+}
+
+static void usb_state(DacUsb u, int err) {
+    pthread_mutex_lock(&g.mu);
+    g.st.usb = u;
+    g.st.usb_error = err;
+    g.st.in_rate = s_in_rate;
+    g.st.in_bits = s_in_bits;
+    pthread_mutex_unlock(&g.mu);
+}
+
+static void *audio_thread(void *arg) {
+    (void)arg;
+    static uint8_t raw[MAX_BLOCK * 8];
+    static float f[MAX_BLOCK * 2];
+    int fmt_rev = -1, snd_rev = -1, receiving = 0;
+    long long last_data = 0, next_poll = 0, next_open = 0;
+    struct sched_param sp = { .sched_priority = 12 };
+    s_route = BI_ROUTE_BUILTIN;
+    s_card = -1;
+
+    for (;;) {
+        pthread_mutex_lock(&g.mu);
+        int quit = g.quit, new_fmt = g.fmt_rev != fmt_rev, new_snd = g.snd_rev != snd_rev, reload = g.reload;
+        int muted = g.muted, metering = g.metering;
+        BiSoundCfg old = s_snd;
+        fmt_rev = g.fmt_rev;
+        snd_rev = g.snd_rev;
+        g.reload = 0;
+        s_snd = g.snd;
+        if (new_fmt) { s_in_rate = g.rate; s_in_bits = g.bits; }
+        pthread_mutex_unlock(&g.mu);
+        if (quit) break;
+
+        if (new_fmt) {
+            capture_close();
+            output_close();
+            receiving = 0;
+            publish(0);
+            usb_state(DAC_USB_STARTING, 0);
+            pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });   /* the script inherits it */
+            char a[48];
+            snprintf(a, sizeof(a), "on %d %d", s_in_rate, s_in_bits / 8);
+            int rc = gadget(a);
+            if (rc == 0 && capture_open() != 0) rc = 98;
+            usb_state(rc ? DAC_USB_FAILED : DAC_USB_READY, rc);
+            pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+            sound_apply(1);
+            new_snd = 0;
+        }
+        if (new_snd) {
+            sound_apply(0);
+            if (old.os_out != s_snd.os_out || old.os_filter != s_snd.os_filter || old.os_mult != s_snd.os_mult ||
+                old.os_headroom != s_snd.os_headroom) reload = 1;
+        }
+
+        long long t = now_ms();
+        if (t >= next_poll) {
+            next_poll = t + 500;
+            if (route_poll()) reload = 1;
+            int con = host_connected();
+            pthread_mutex_lock(&g.mu);
+            g.st.connected = con;
+            pthread_mutex_unlock(&g.mu);
+            publish(receiving);
+        }
+        if (reload) { output_close(); next_open = 0; }
+        if (!s_cap) { usleep(50000); continue; }
+
+        (void)snd_pcm_wait(s_cap, 20);
+        int want = s_in_rate * PERIOD_MS / 1000;
+        snd_pcm_sframes_t n = snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want);
+        t = now_ms();
+        if (n < 0 && n != -EAGAIN) {
+            if (snd_pcm_recover(s_cap, (int)n, 1) < 0 || snd_pcm_start(s_cap) < 0) usleep(20000);
+            continue;
+        }
+        if (n > 0) {
+            last_data = t;
+            if (!receiving) { receiving = 1; publish(1); }
+            if (!s_out && t >= next_open) {
+                if (output_open() != 0) next_open = now_ms() + 1000;
+                publish(1);
+            }
+            to_float(raw, f, (int)n * 2);
+        } else if (receiving && t - last_data > IDLE_MS) {
+            receiving = 0;
+            publish(0);
+        }
+        if (!s_out) continue;
+        if (n <= 0) {
+            if (t - last_data > OUT_LINGER_MS) { output_close(); publish(0); continue; }
+            if (t - last_data < 20) continue;
+            /* The stream stopped: keep the output alive on silence. */
+            snd_pcm_sframes_t d;
+            int rc = 0;
+            while (rc == 0 && (snd_pcm_delay(s_out, &d) < 0 || d * 1000.0 / s_out_rate + held_ms() < (s_target > 0 ? s_target : TARGET_MS))) {
+                memset(f, 0, sizeof(float) * 2 * (size_t)want);
+                rc = process(f, want, muted, 0, 0);
+            }
+            n = rc;
+        } else {
+            n = process(f, (int)n, muted, metering, 1);
+        }
+        if (s_stale) {          /* playing it would leave the sound behind the picture for minutes */
+            s_stale = 0;
+            while (snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want) > 0) {}
+        }
+        if (n != 0) {
+            output_close();
+            next_open = now_ms() + 500;
+            publish(receiving);
+        }
+    }
+    capture_close();
+    output_close();
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });
+    (void)gadget("off");
+    return NULL;
+}
+
+/* ---------------- interface ---------------- */
+
+int engine_start(int rate, int bits) {
+    if (g.running) return 0;
+    g.quit = 0;
+    g.rate = rate;
+    g.bits = bits;
+    memset(&g.st, 0, sizeof(g.st));
+    g.running = pthread_create(&g.thr, NULL, audio_thread, NULL) == 0;
+    return g.running ? 0 : -1;
+}
+
+void engine_stop(void) {
+    if (!g.running) return;
+    pthread_mutex_lock(&g.mu);
+    g.quit = 1;
+    pthread_mutex_unlock(&g.mu);
+    pthread_join(g.thr, NULL);
+    g.running = 0;
+}
+
+void engine_set_format(int rate, int bits) {
+    pthread_mutex_lock(&g.mu);
+    if (rate != g.rate || bits != g.bits) { g.rate = rate; g.bits = bits; g.fmt_rev++; }
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_set_sound(const BiSoundCfg *c) {
+    pthread_mutex_lock(&g.mu);
+    g.snd = *c;
+    g.snd_rev++;
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_reload_output(void) {
+    pthread_mutex_lock(&g.mu);
+    g.reload = 1;
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_set_muted(int on) {
+    pthread_mutex_lock(&g.mu);
+    g.muted = g.st.muted = on;
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_set_metering(int on) {
+    pthread_mutex_lock(&g.mu);
+    g.metering = on;
+    if (!on) g.vu[0] = g.vu[1] = 0.f;
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_vu(float *l, float *r) {
+    pthread_mutex_lock(&g.mu);
+    *l = g.vu[0];
+    *r = g.vu[1];
+    pthread_mutex_unlock(&g.mu);
+}
+
+void engine_status(DacStatus *s) {
+    pthread_mutex_lock(&g.mu);
+    *s = g.st;
+    s->muted = g.muted;
+    pthread_mutex_unlock(&g.mu);
+}

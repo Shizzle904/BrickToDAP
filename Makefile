@@ -36,7 +36,7 @@ CROSS_INC := -I$(SYSROOT)/usr/include/SDL2
 endif
 
 LIB_NAMES := brick_platform brick_ui brick_audio brick_ipc
-APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru
+APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac
 DAEMON_NAMES := usbaudio btaudio powertuner tailscale
 
 .PHONY: all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
@@ -139,6 +139,9 @@ host-tests:
 		tests/test_snd_ovr.c apps/kikoeru/src/snd_ovr.c libs/brick_ipc/src/*.c \
 		-o $(OUT_DIR)/tests/test_snd_ovr -lm -lpthread
 	@$(OUT_DIR)/tests/test_snd_ovr
+	@echo "[HOST_CC] tests/test_dac.c -> $(OUT_DIR)/tests/test_dac"
+	@$(HOST_CC) $(HOST_CFLAGS) -O3 -ffast-math -Iapps/dac/src tests/test_dac.c apps/dac/src/asrc.c -o $(OUT_DIR)/tests/test_dac -lm
+	@$(OUT_DIR)/tests/test_dac
 	@echo "[HOST_CC] tests/test_eq_override.c -> $(OUT_DIR)/tests/test_eq_override"
 	@$(HOST_CC) $(HOST_CFLAGS) -Idaemons/usbaudio/src -Ilibs/brick_audio/include -Ilibs/brick_ipc/include \
 		tests/test_eq_override.c libs/brick_ipc/src/*.c \
@@ -290,7 +293,14 @@ host-tests:
 				-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl \
 				-o $(OUT_DIR)/tests/test_oversample; \
 		fi; \
-		$(OUT_DIR)/tests/test_oversample 2; \
+		$(OUT_DIR)/tests/test_oversample 2 || exit 1; \
+		echo "[HOST_CC] tests/test_dac_engine.c -> $(OUT_DIR)/tests/test_dac_engine"; \
+		$(HOST_CC) $(HOST_CFLAGS) -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
+			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include tests/test_dac_engine.c tests/os_r8b_host_stub.c \
+			apps/dac/src/engine.c apps/dac/src/asrc.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
+			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
+			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
+		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \
 	else \
 		echo "ERROR: Missing x86_64 libsoxr.a in $(HOST_DEPS)/lib"; exit 1; \
 	fi

@@ -7,6 +7,7 @@ What BrickToDAP links, bundles in the release overlay, or ports. Project licensi
 | Component | Where | License | Source |
 | :--- | :--- | :--- | :--- |
 | FFmpeg 7.0.2 static build by John Van Sickle (built with `--enable-gpl --enable-version3`) | `Apps/Kikoeru/bin/ffmpeg` | GPL-3.0-or-later (`LICENSES/GPL-3.0.txt`) | <https://johnvansickle.com/ffmpeg/> (build and source links), <https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz> |
+| `usb_f_uac2.ko`, a Linux 4.9 USB gadget module derived from `f_uac2.c` | `Apps/BrickDAC/` | GPL-2.0-or-later (`LICENSES/GPL-3.0.txt` covers the "or later" option) | `kernel/uac2_sink/` in this repository; built against <https://cdn.kernel.org/pub/linux/kernel/v4.x/linux-4.9.191.tar.xz> |
 | Tailscale `tailscale` / `tailscaled` | `System/bricktodap/daemons/tailscale/bin/` | BSD-3-Clause (below) | <https://github.com/tailscale/tailscale> |
 | BlueALSA (`bluealsa-hd`, `bluealsa-cli`, ALSA modules) | `System/bricktodap/daemons/btaudio/` | MIT (below) | <https://github.com/arkq/bluez-alsa> |
 | libldac | `.../btaudio/lib/libldacBT_*` | Apache-2.0 (`LICENSES/Apache-2.0.txt`) | <https://android.googlesource.com/platform/external/libldac>, <https://github.com/EHfive/ldacBT> |

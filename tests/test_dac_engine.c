@@ -1,0 +1,214 @@
+/* DAC engine against two fake sound cards on real time: a computer whose clock is 400 ppm fast,
+ * and an output that underruns like a real one. Takes about 14 s. */
+#define _GNU_SOURCE
+#include "engine.h"
+#include <alsa/asoundlib.h>
+#include <assert.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+#define PC_PPM 400
+struct FakePcm {
+    int      cap, running, xrun;
+    unsigned rate;
+    snd_pcm_format_t fmt;
+    double   t0;
+    long long pos, base;             /* frames moved by the app; card position when it started */
+    snd_pcm_uframes_t start;
+};
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static int    pc_playing, usb_opens, out_opens, out_closes, frozen_ms;
+static double pc_since, phase;
+static long long out_frames;
+static float  peak, jump, last_x;
+static unsigned last_rate;
+
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+
+int snd_card_get_index(const char *n) { return strcmp(n, "audiocodec") == 0 ? 1 : -1; }
+int snd_pcm_open(snd_pcm_t **p, const char *name, snd_pcm_stream_t st, int mode) {
+    (void)mode;
+    *p = calloc(1, sizeof(**p));
+    (*p)->cap = st == SND_PCM_STREAM_CAPTURE;
+    assert(!(*p)->cap || strcmp(name, "hw:UAC2Gadget,0") == 0);
+    if ((*p)->cap) usb_opens++; else out_opens++;
+    return 0;
+}
+int snd_pcm_close(snd_pcm_t *p) { if (!p->cap) out_closes++; free(p); return 0; }
+int snd_pcm_hw_params(snd_pcm_t *p, snd_pcm_hw_params_t *h) { p->rate = h->rate; p->fmt = h->fmt; if (!p->cap) last_rate = h->rate; return 0; }
+int snd_pcm_hw_params_test_rate(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned r, int d) { (void)p; (void)h; (void)d; return r <= 192000 ? 0 : -EINVAL; }
+int snd_pcm_sw_params(snd_pcm_t *p, snd_pcm_sw_params_t *s) { p->start = s->start; return 0; }
+int snd_pcm_get_params(snd_pcm_t *p, snd_pcm_uframes_t *b, snd_pcm_uframes_t *per) { *b = p->rate * 4 / 10; *per = p->rate / 100; return 0; }
+int snd_pcm_start(snd_pcm_t *p) { p->running = 1; p->t0 = now(); p->pos = 0; return 0; }
+int snd_pcm_drop(snd_pcm_t *p) { p->running = 0; return 0; }
+static double pc_pos(snd_pcm_t *p) {
+    if (!pc_playing) return 0;
+    double s = pc_since > p->t0 ? pc_since : p->t0;
+    return (now() - s) * p->rate * (1 + PC_PPM * 1e-6);
+}
+static snd_pcm_sframes_t avail(snd_pcm_t *p) { double a = pc_pos(p) - (double)p->pos; return a > 0 ? (long)a / 24 * 24 : 0; }
+int snd_pcm_wait(snd_pcm_t *p, int ms) {
+    double end = now() + ms / 1000.0;
+    while (now() < end) {
+        pthread_mutex_lock(&mu);
+        int ok = avail(p) >= (long)p->rate / 200;
+        pthread_mutex_unlock(&mu);
+        if (ok) return 1;
+        usleep(500);
+    }
+    return 0;
+}
+int snd_pcm_recover(snd_pcm_t *p, int e, int s) { (void)e; (void)s; p->running = 0; p->xrun = 0; p->pos = 0; return 0; }
+static double queued(snd_pcm_t *p) { return (double)p->pos - (p->running ? (now() - p->t0) * p->rate : 0); }
+int snd_pcm_delay(snd_pcm_t *p, snd_pcm_sframes_t *d) {
+    pthread_mutex_lock(&mu);
+    *d = p->cap ? avail(p) : (long)queued(p);
+    pthread_mutex_unlock(&mu);
+    if (!p->cap && p->running && *d < 0) { p->xrun = 1; return -EPIPE; }
+    return 0;
+}
+snd_pcm_state_t snd_pcm_state(snd_pcm_t *p) {
+    if (p->running && queued(p) < 0) p->xrun = 1;
+    return p->xrun ? SND_PCM_STATE_XRUN : p->running ? SND_PCM_STATE_RUNNING : SND_PCM_STATE_PREPARED;
+}
+snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *p, void *b, snd_pcm_uframes_t n) {
+    pthread_mutex_lock(&mu);
+    long a = avail(p);
+    if (a > (long)p->rate / 10) { pthread_mutex_unlock(&mu); return -EPIPE; }   /* 100 ms capture buffer */
+    if (a > (long)n) a = (long)n;
+    p->pos += a;
+    pthread_mutex_unlock(&mu);
+    if (a == 0) return -EAGAIN;
+    uint8_t *o = b;
+    for (long i = 0; i < a; i++) {
+        phase += 2 * M_PI * 1000 / p->rate;
+        int32_t v = (int32_t)(0.5 * sin(phase) * 2147483647.0);
+        for (int c = 0; c < 2; c++) {
+            if (p->fmt == SND_PCM_FORMAT_S24_3LE) { *o++ = (uint8_t)(v >> 8); *o++ = (uint8_t)(v >> 16); *o++ = (uint8_t)(v >> 24); }
+            else if (p->fmt == SND_PCM_FORMAT_S16_LE) { *o++ = (uint8_t)(v >> 16); *o++ = (uint8_t)(v >> 24); }
+            else { memcpy(o, &v, 4); o += 4; }
+        }
+    }
+    return a;
+}
+snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *p, const void *b, snd_pcm_uframes_t n) {
+    if (frozen_ms) { usleep((unsigned)frozen_ms * 1000); frozen_ms = 0; }
+    if (p->running && queued(p) < 0) { p->xrun = 1; return -EPIPE; }
+    assert(p->fmt == SND_PCM_FORMAT_S32_LE);
+    const int32_t *s = b;
+    for (snd_pcm_uframes_t i = 0; i < n; i++) {
+        float x = (float)s[2 * i] / 2147483648.f;
+        if (fabsf(x) > peak) peak = fabsf(x);
+        if (fabsf(x - last_x) > jump) jump = fabsf(x - last_x);
+        last_x = x;
+    }
+    p->pos += (long long)n;
+    out_frames += (long long)n;
+    if (!p->running && p->pos >= (long long)p->start) { p->running = 1; p->t0 = now(); }
+    assert(queued(p) < p->rate * 0.4);
+    return (long)n;
+}
+
+static DacStatus st;
+static void run(double s) { usleep((unsigned)(s * 1e6)); engine_status(&st); }
+static void fresh(void) { peak = 0; jump = 0; }
+
+/* One oversampling filter at the highest rate: steady clock correction, no dropouts, clean tone. */
+static int filter_test(BiSoundCfg *c, int filter) {
+    c->os_out = 1; c->os_mult = 2; c->os_filter = filter;
+    engine_set_sound(c);
+    assert(engine_start(44100, 24) == 0);
+    run(0.5);
+    pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);
+    run(5);
+    if (!st.out_ok) { printf("  filter %2d: SKIPPED, not in this build\n", filter); engine_stop(); return 0; }
+    unsigned d = st.dropouts;
+    fresh();
+    double lo = 1e9, hi = -1e9;
+    for (int i = 0; i < 100; i++) { run(0.03); if (st.ppm < lo) lo = st.ppm; if (st.ppm > hi) hi = st.ppm; }
+    printf("  filter %2d: out %d Hz, queued %.1f ms, %.0f..%.0f ppm, dropouts %u, peak %.3f jump %.4f\n", filter, st.out_rate,
+           st.queued_ms, lo, hi, st.dropouts, peak, jump);
+    assert(d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
+    engine_stop();
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    BiSoundCfg c;
+    bi_sound_defaults(&c);
+    c.tube_on = c.xf_on = c.os_out = 0;
+    engine_set_sound(&c);
+    engine_set_metering(1);
+    if (argc > 1 && argv[1][0] == 'f') return filter_test(&c, atoi(argv[1] + 1));   /* f0 .. f10 */
+    assert(engine_start(96000, 24) == 0);
+    run(0.5);
+    assert(st.usb == DAC_USB_READY && !st.receiving && usb_opens == 1);
+
+    pc_since = now(); pc_playing = 1;
+    run(4);
+    printf("  playing: out %d Hz, queued %.1f ms, %.0f ppm, dropouts %u, peak %.3f\n", st.out_rate, st.queued_ms, st.ppm, st.dropouts, peak);
+    assert(st.receiving && st.out_ok && st.out_rate == 96000 && st.dropouts == 0 && st.queued_ms > 45 && st.queued_ms < 80);
+    assert(fabsf(peak - 0.5f) < 0.01f);
+    if (argc > 1) {                             /* any argument: 45 s more, until the loop has found the clock */
+        run(45);
+        printf("  long run: %.0f ppm (computer %d), queued %.1f ms, dropouts %u\n", st.ppm, PC_PPM, st.queued_ms, st.dropouts);
+        assert(st.dropouts == 0 && fabs(st.ppm - PC_PPM) < 200 && fabs(st.queued_ms - 65) < 8);
+        engine_stop();
+        puts("test_dac_engine long: OK");
+        return 0;
+    }
+    float l, r;
+    engine_vu(&l, &r);
+    assert(fabsf(l - 0.3535f) < 0.01f && fabsf(r - 0.3535f) < 0.01f);
+    fresh(); run(1);
+    assert(jump < 0.04f);                       /* a 1 kHz tone at 96 kHz moves 0.033 per sample */
+
+    engine_set_muted(1); run(0.3); fresh(); run(0.3);
+    assert(peak == 0.f && st.muted);
+    engine_set_muted(0); run(0.3);
+
+    c.os_out = 1; c.os_mult = 0; c.tube_on = 1; c.xf_on = 1;
+    engine_set_sound(&c);
+    run(1.5);
+    printf("  effects and 2x: out %d Hz, queued %.1f ms, dropouts %u\n", st.out_rate, st.queued_ms, st.dropouts);
+    assert(st.out_rate == 192000 && st.out_ok && st.dropouts == 0);
+
+    frozen_ms = 250;                            /* the system stalls: one dropout, then normal again */
+    run(1.5);
+    printf("  after a 250 ms stall: queued %.1f ms, %.0f ppm, dropouts %u, out_ok %d\n", st.queued_ms, st.ppm, st.dropouts, st.out_ok);
+    assert(st.dropouts == 1 && st.out_ok && st.queued_ms > 60 && st.queued_ms < 250 && fabs(st.ppm) < 900);
+
+    pthread_mutex_lock(&mu); pc_playing = 0; pthread_mutex_unlock(&mu);
+    int closes = out_closes;
+    run(1.5);
+    assert(!st.receiving && st.out_ok && st.dropouts == 1);   /* paused: silence keeps the output alive */
+    engine_vu(&l, &r);
+    assert(l == 0.f);
+
+    engine_set_format(44100, 16);
+    run(0.6);
+    assert(st.usb == DAC_USB_READY && st.in_rate == 44100 && st.in_bits == 16 && usb_opens == 2 && out_closes > closes);
+    pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);
+    run(1.5);
+    printf("  44.1 kHz: out %d Hz, queued %.1f ms, dropouts %u\n", st.out_rate, st.queued_ms, st.dropouts);
+    assert(st.receiving && st.out_ok && st.dropouts == 1);
+
+    c.os_out = 0;
+    engine_set_sound(&c);
+    run(1);
+    unsigned drops = st.dropouts;
+    frozen_ms = 85;                             /* short enough for the capture buffer to keep everything */
+    run(1);
+    printf("  after an 85 ms stall: queued %.1f ms, dropouts %u\n", st.queued_ms, st.dropouts);
+    assert(st.dropouts == drops + 1 && st.queued_ms > 45 && st.queued_ms < 85);
+
+    engine_stop();
+    assert(out_opens == out_closes);
+    puts("test_dac_engine: OK");
+    return 0;
+}

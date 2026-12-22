@@ -1,0 +1,21 @@
+#pragma once
+/* Sound panel (MENU+START). Every item follows the system-wide sound settings until it is changed
+ * here; a changed item applies to DAC mode only. Settings live in dac.cfg next to the program. */
+#include "bi_sound.h"
+#include "brick_platform.h"
+
+typedef struct { int mode, rate, bits; } DacCfg;
+
+void panel_init(DacCfg *cfg);            /* loads dac.cfg and hands the sound settings to the engine */
+void panel_save(const DacCfg *cfg);
+void panel_shutdown(void);
+void panel_poll(void);                   /* about once a second: follow edits made elsewhere */
+void panel_open(void);
+int  panel_is_open(void);
+void panel_input(const BpInputEvent *ev);
+void panel_draw(void);
+
+const BiSoundCfg *panel_sound(void);     /* what is playing */
+void panel_eq_text(char *out, int size); /* "" when the EQ is off */
+const char *panel_tube_name(int preset);
+void panel_next_route(void);             /* USB DAC <-> built-in */

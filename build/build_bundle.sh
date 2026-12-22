@@ -126,7 +126,7 @@ for d in usbaudio btaudio powertuner tailscale; do
 done
 
 # 3. Integrated Apps (/mnt/SDCARD/Apps/<AppName>/)
-for app_dir in SonataBrick Kikoeru Jellyfin SettingsUI; do
+for app_dir in SonataBrick Kikoeru Jellyfin BrickDAC SettingsUI; do
     if [ -d "$ROOT_DIR/out/dist/Apps/$app_dir" ]; then
         mkdir -p "$STAGE_DIR/Apps/$app_dir"
         cp -a "$ROOT_DIR/out/dist/Apps/$app_dir/." "$STAGE_DIR/Apps/$app_dir/"

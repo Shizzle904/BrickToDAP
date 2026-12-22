@@ -75,6 +75,8 @@ fix_windows() {
 
 start_usb() {
     [ -f "$FLAG" ] && { echo "already on"; return 0; }
+    # DAC mode has borrowed the same USB gadget (Apps/BrickDAC/dac.sh)
+    [ -d /tmp/brick_dac.save ] && { echo "DAC mode is using the USB port"; return 1; }
     [ -d "$MUSIC" ] || mkdir -p "$MUSIC"
     echo 1 > /tmp/stay_awake
     /usr/trimui/bin/usb_device.sh

@@ -28,6 +28,7 @@ static const BtFallbackAppRule g_fallback_rules[] = {
     { "SonataBrick",   "Sonata",       BT_CAT_MEDIA,  1  },
     { "Kikoeru",       "Kikoeru",      BT_CAT_MEDIA,  2  },
     { "Jellyfin",      "Jellyfin",     BT_CAT_MEDIA,  3  },
+    { "BrickDAC",      "DAC 模式",     BT_CAT_MEDIA,  4  },
     { "SettingsUI",    "系统设置",     BT_CAT_HIDDEN, 5  },
     { "PowerTuner",    "PowerTuner",   BT_CAT_TOOL,   10 },
     { "BtAudio",       "BT Audio HD",  BT_CAT_TOOL,   11 },

@@ -1,0 +1,464 @@
+#define _GNU_SOURCE
+/* DAC mode: the handheld is a USB sound card for a computer, played through our own sound chain. */
+#include "engine.h"
+#include "panel.h"
+#include "brick_ipc.h"
+#include "brick_platform.h"
+#include "brick_ui.h"
+#include "os_engine.h"
+
+#include <SDL_ttf.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static volatile sig_atomic_t g_quit;
+static void on_quit(int s) { (void)s; g_quit = 1; }
+
+static const int k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+static const int k_bits[] = { 16, 24, 32 };
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+static DacCfg    s_cfg = { 0, 96000, 24 };
+static DacStatus s_st;
+static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
+
+static BuColor mix(BuColor a, BuColor b, float t) {
+    return (BuColor){ (uint8_t)(a.r + (b.r - a.r) * t), (uint8_t)(a.g + (b.g - a.g) * t), (uint8_t)(a.b + (b.b - a.b) * t), 255 };
+}
+
+/* ---------------- meters ---------------- */
+
+/* Same ballistics as Sonata's turntable: -30 dBFS rests at the left, -3 dBFS reaches the red zone. */
+static int needles_update(void) {
+    float v[2];
+    int moved = 0;
+    engine_vu(&v[0], &v[1]);
+    for (int c = 0; c < 2; c++) {
+        float x = v[c] > 1e-4f ? (20.f * log10f(v[c]) + 30.f) / 30.f : 0.f;
+        x = x < 0.f ? 0.f : x > 1.f ? 1.f : x;
+        float d = (x - s_needle[c]) * (x > s_needle[c] ? 0.4f : 0.15f);
+        if (fabsf(x - s_needle[c]) > 0.002f) { s_needle[c] += d; moved = 1; }
+    }
+    return moved;
+}
+
+static void line(float x0, float y0, float x1, float y1, float w, BuColor col) {
+    float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy);
+    if (l < 0.01f) return;
+    float nx = -dy / l * w / 2, ny = dx / l * w / 2;
+    bu_fill_quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, col);
+}
+
+static void meter(int x, int y, int w, int h, float level, const char *ch) {
+    static const char *const num[] = { "-20", "-10", "-5", "0", "+3" };
+    BuColor accent = bu_theme_color(BU_COL_ACCENT);
+    BuColor face = mix((BuColor){ 241, 233, 212, 255 }, accent, 0.10f);
+    BuColor ink = mix((BuColor){ 42, 37, 32, 255 }, accent, 0.10f);
+    BuColor red = mix((BuColor){ 190, 50, 36, 255 }, bu_theme_color(BU_COL_VU_PEAK), 0.25f);
+    float cx = x + w / 2.f, cy = y + h * 0.88f, r = h * 0.66f;
+#define PX(a, q) (cx + (q) * 1.25f * sinf((a) * 0.0174533f))
+#define PY(a, q) (cy - (q) * cosf((a) * 0.0174533f))
+    bu_fill_round_rect(x, y, w, h, 12, face);
+    for (int i = 0; i <= 20; i++) {
+        float a = -50.f + 5.f * i;
+        int major = i % 5 == 0;
+        BuColor c = i >= 15 ? red : ink;
+        line(PX(a, r), PY(a, r), PX(a, r + (major ? 16 : 9)), PY(a, r + (major ? 16 : 9)), major ? 3.f : 2.f, c);
+        if (major)
+            bu_draw_text_vcenter(BU_FONT_XS, num[i / 5], (int)PX(a, r - 20) - 40, (int)PY(a, r - 20) - 14, 28, 80, BU_ALIGN_CENTER, c);
+    }
+    bu_draw_text_vcenter(BU_FONT_M, "VU", (int)cx - 50, y + (int)(h * 0.56f), 34, 100, BU_ALIGN_CENTER, ink);
+    bu_draw_text_vcenter(BU_FONT_S, ch, x + 20, y + h - 44, 32, 40, BU_ALIGN_LEFT, mix(ink, face, 0.25f));
+    float a = -50.f + 100.f * level;
+    line(cx, cy, PX(a, r + 6), PY(a, r + 6), 3.f, mix(ink, accent, 0.25f));
+    bu_fill_circle((int)cx, (int)cy, 11, ink);
+#undef PX
+#undef PY
+}
+
+/* ---------------- pages ---------------- */
+
+/* The theme fonts stop at about 40 px; the sample rate wants more. */
+static int big_text(const char *s, int x, int y, BuColor c) {
+    static TTF_Font *font;
+    static SDL_Texture *tex;
+    static char last[64];
+    static BuColor last_c;
+    static int w, h, tried;
+    if (!font && !tried) {
+        char path[BI_MAX_PATH];
+        tried = 1;
+        if (bi_resolve_asset_path(BI_ASSET_FONT_PRIMARY, NULL, path, sizeof(path)) == 0) font = TTF_OpenFont(path, 72);
+    }
+    if (!font) return bu_draw_text(BU_FONT_XL, s, x, y + 16, 300, BU_ALIGN_LEFT, c);
+    if (!tex || strcmp(last, s) || memcmp(&last_c, &c, sizeof(c))) {
+        SDL_Surface *sf = TTF_RenderUTF8_Blended(font, s, bu_color_to_sdl(c));
+        if (tex) SDL_DestroyTexture(tex);
+        tex = sf ? SDL_CreateTextureFromSurface(bu_gfx_renderer(), sf) : NULL;
+        w = sf ? sf->w : 0;
+        h = sf ? sf->h : 0;
+        SDL_FreeSurface(sf);
+        snprintf(last, sizeof(last), "%s", s);
+        last_c = c;
+    }
+    if (tex) SDL_RenderCopy(bu_gfx_renderer(), tex, NULL, &(SDL_Rect){ x, y, w, h });
+    return w;
+}
+
+static void rate_text(int rate, char *out, size_t n) {
+    if (rate % 1000) snprintf(out, n, "%d.%d", rate / 1000, rate % 1000 / 100);
+    else snprintf(out, n, "%d", rate / 1000);
+}
+
+static void effect_row(int y, const char *label, const char *value) {
+    int on = value && value[0];
+    bu_draw_text_vcenter(BU_FONT_S, label, 612, y, 34, 150, BU_ALIGN_LEFT, bu_theme_color(on ? BU_COL_TEXT_SUB : BU_COL_TEXT_MUTED));
+    bu_draw_text_vcenter(BU_FONT_S, on ? value : bu_tr("关", "Off"), 766, y, 34, 230, BU_ALIGN_RIGHT,
+                         bu_theme_color(on ? BU_COL_TEXT : BU_COL_TEXT_MUTED));
+}
+
+static int out_pill(int x, int y, const char *t, int on) {
+    int w = bu_text_width(BU_FONT_XS, t) + 32;
+    bu_draw_pill(x, y, w, 38, bu_theme_color(BU_COL_PILL_BG), bu_theme_color(on ? BU_COL_ACCENT : BU_COL_CARD_BORDER), BU_FONT_XS, t,
+                 bu_theme_color(on ? BU_COL_ACCENT : BU_COL_TEXT_SUB));
+    return x + w + 10;
+}
+
+static void draw_playing(void) {
+    BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    BuColor border = bu_theme_color(BU_COL_CARD_BORDER);
+    const BiSoundCfg *snd = panel_sound();
+    char b[64];
+
+    bu_fill_round_rect(28, 84, 556, 616, 14, bu_theme_color(BU_COL_CARD));
+    bu_draw_round_outline(28, 84, 556, 616, 14, 1, border);
+    meter(53, 108, 506, 276, s_needle[0], "L");
+    meter(53, 400, 506, 276, s_needle[1], "R");
+
+    const char *head = s_st.muted ? bu_tr("已静音", "Muted")
+                     : s_st.receiving ? bu_tr("正在接收电脑音频", "Receiving from computer")
+                                      : bu_tr("已连接，电脑没有播放", "Connected, nothing playing");
+    bu_draw_text(BU_FONT_S, head, 612, 84, 384, BU_ALIGN_LEFT, s_st.muted ? bu_theme_color(BU_COL_WARN) : s_st.receiving ? accent : sub);
+    rate_text(s_st.in_rate, b, sizeof(b));
+    int w = big_text(b, 612, 112, text);
+    bu_draw_text(BU_FONT_L, "kHz", 612 + w + 14, 154, 100, BU_ALIGN_LEFT, text);
+    snprintf(b, sizeof(b), bu_tr("%d 位 · 立体声", "%d-bit stereo"), s_st.in_bits);
+    bu_draw_text(BU_FONT_M, b, 612, 218, 384, BU_ALIGN_LEFT, sub);
+
+    bu_fill_rect(612, 270, 384, 1, border);
+    bu_draw_text(BU_FONT_XS, bu_tr("音效", "Sound"), 612, 284, 384, BU_ALIGN_LEFT, accent);
+    panel_eq_text(b, sizeof(b));
+    effect_row(318, bu_tr("均衡器", "EQ"), b);
+    effect_row(358, bu_tr("电子管", "Tube"), snd->tube_on ? panel_tube_name(snd->tube_preset) : "");
+    snprintf(b, sizeof(b), "%d Hz", snd->xf_fcut);
+    effect_row(398, "Crossfeed", snd->xf_on ? b : "");
+    char r[16];
+    rate_text(s_st.out_rate, r, sizeof(r));
+    if (s_st.out_ok) snprintf(b, sizeof(b), "%s kHz", r);
+    else snprintf(b, sizeof(b), "%s", bu_tr("开", "On"));
+    effect_row(438, bu_tr("超采样", "Oversampling"), snd->os_out ? b : "");
+
+    bu_fill_rect(612, 494, 384, 1, border);
+    bu_draw_text(BU_FONT_XS, bu_tr("输出到", "Output"), 612, 508, 384, BU_ALIGN_LEFT, accent);
+    int usb = s_st.route == BI_ROUTE_USB, hp = !usb && s_st.headphones;
+    const char *name = usb ? (s_st.out_name[0] ? s_st.out_name : bu_tr("小尾巴 DAC", "USB DAC"))
+                           : hp ? bu_tr("耳机", "Headphones") : bu_tr("扬声器", "Speaker");
+    bu_draw_text(BU_FONT_L, name, 612, 540, 384, BU_ALIGN_LEFT, text);
+    int x = out_pill(612, 598, bu_tr("扬声器", "Speaker"), !usb && !hp);
+    x = out_pill(x, 598, bu_tr("耳机", "Headphones"), hp);
+    out_pill(x, 598, bu_tr("小尾巴", "USB DAC"), usb);
+    if (s_st.receiving && !s_st.out_ok)
+        bu_draw_text(BU_FONT_XS, bu_tr("输出打不开，可能被其他应用占用", "Output busy: another app may be using it"), 612, 654, 384,
+                     BU_ALIGN_LEFT, bu_theme_color(BU_COL_DANGER));
+}
+
+static void draw_waiting(void) {
+    BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    BuColor key = bu_theme_color(BU_COL_PROG_TRACK);
+    /* the handheld, with the cable at its bottom port */
+    bu_fill_round_rect(98, 130, 260, 350, 24, bu_theme_color(BU_COL_CARD));
+    bu_draw_round_outline(98, 130, 260, 350, 24, 2, bu_theme_color(BU_COL_CARD_BORDER));
+    bu_fill_round_rect(120, 152, 216, 162, 6, bu_theme_color(BU_COL_CARD_SEL));
+    bu_draw_text_vcenter(BU_FONT_M, "DAC", 120, 152, 162, 216, BU_ALIGN_CENTER, accent);
+    bu_fill_rect(150, 368, 82, 26, key);
+    bu_fill_rect(178, 340, 26, 82, key);
+    bu_fill_circle(290, 350, 13, key);
+    bu_fill_circle(318, 380, 13, key);
+    bu_fill_circle(262, 380, 13, key);
+    bu_fill_circle(290, 410, 13, key);
+    bu_fill_round_rect(206, 470, 44, 12, 6, accent);
+    line(228, 498, 228, 522, 3, accent);
+    line(218, 510, 229, 498, 3, accent);
+    line(238, 510, 227, 498, 3, accent);
+    bu_fill_round_rect(208, 530, 40, 34, 6, accent);
+    bu_fill_rect(224, 564, 8, 66, accent);
+
+    int failed = s_st.usb == DAC_USB_FAILED;
+    bu_draw_text(BU_FONT_XL, failed ? bu_tr("DAC 模式没有启动", "DAC mode did not start")
+                             : s_st.usb == DAC_USB_STARTING ? bu_tr("正在准备 USB…", "Preparing USB...")
+                                                            : bu_tr("等待电脑连接", "Waiting for a computer"),
+                 484, 190, 512, BU_ALIGN_LEFT, text);
+    if (failed) {
+        char b[200];
+        if (s_st.usb_error == 2) snprintf(b, sizeof(b), "%s", bu_tr("「USB 传歌」正在使用底部接口。请先在桌面关闭它，再按 A 重试。",
+                                                                    "USB music transfer is using the port. Turn it off on the desktop, then press A."));
+        else snprintf(b, sizeof(b), bu_tr("USB 声卡组件没有加载成功（代码 %d）。这个固件可能不受支持，按 A 可重试。",
+                                          "The USB sound card module did not load (code %d). This firmware may not be supported. A retries."), s_st.usb_error);
+        bu_draw_text_wrap(BU_FONT_M, b, 484, 270, 512, 240, BU_ALIGN_LEFT, sub);
+        return;
+    }
+    const char *const step[3][2] = {
+        { bu_tr("用底部接口连接电脑", "Connect the bottom port"), bu_tr("顶部接口留给小尾巴 DAC", "The top port is for a USB DAC") },
+        { bu_tr("在电脑上选择「BrickToDAP DAC」", "Choose \"BrickToDAP DAC\""), bu_tr("使用 Voicemeeter 时，可用独占模式", "In the computer's sound settings") },
+        { bu_tr("开始播放", "Play something"), bu_tr("声音会经过音效再输出", "It goes through the sound chain first") },
+    };
+    for (int i = 0; i < 3; i++) {
+        int y = 290 + i * 92;
+        char n[2] = { (char)('1' + i), 0 };
+        bu_draw_ring(506, y + 32, 22, 2, accent);
+        bu_draw_text_vcenter(BU_FONT_S, n, 484, y + 10, 44, 44, BU_ALIGN_CENTER, accent);
+        bu_draw_text(BU_FONT_M, step[i][0], 546, y, 450, BU_ALIGN_LEFT, text);
+        bu_draw_text(BU_FONT_XS, step[i][1], 546, y + 36, 450, BU_ALIGN_LEFT, sub);
+    }
+}
+
+/* ---------------- menu ---------------- */
+
+enum { M_MODE = 1, M_RATE, M_BITS, M_SOUND, M_EXIT };
+static BuMenu s_menu;
+
+static int index_of(const int *a, int n, int v) {
+    for (int i = 0; i < n; i++) if (a[i] == v) return i;
+    return 0;
+}
+
+static void menu_open(void) {
+    static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz" };
+    const char *bits[] = { bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
+    const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only") };
+    bu_menu_init(&s_menu, bu_tr("DAC 模式", "DAC Mode"));
+    bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, 3, s_cfg.mode);
+    bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
+    bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
+    bu_menu_add_item(&s_menu, M_SOUND, 0, bu_tr("音效", "Sound"), "MENU+START");
+    bu_menu_add_item(&s_menu, M_EXIT, 0, bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
+    s_menu.open = 1;
+    s_menu.open_ms = bp_now_ms();
+}
+
+/* Returns 1 when the user wants to leave. */
+static int menu_input(const BpInputEvent *ev) {
+    int id = -1;
+    bu_menu_handle_input(&s_menu, ev, &id);
+    if (id == M_MODE && bu_menu_get_item_choice(&s_menu, M_MODE) != 0) {
+        bu_menu_set_item_choice(&s_menu, M_MODE, 0);
+        bu_toast_show(bu_tr("按键控制电脑还在开发中", "Controlling the computer is not ready yet"), BU_TOAST_INFO, 2000);
+    } else if (id == M_SOUND) {
+        s_menu.open = 0;
+        panel_open();
+    } else if (id == M_EXIT) {
+        s_menu.open = 0;
+        return 1;
+    }
+    /* The computer sees a reconnect for every change, so apply it once, when the menu closes. */
+    if (!s_menu.open) {
+        int rate = k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)], bits = k_bits[bu_menu_get_item_choice(&s_menu, M_BITS)];
+        if (rate != s_cfg.rate || bits != s_cfg.bits) {
+            s_cfg.rate = rate;
+            s_cfg.bits = bits;
+            panel_save(&s_cfg);
+            engine_set_format(rate, bits);
+        }
+    }
+    return 0;
+}
+
+/* ---------------- main ---------------- */
+
+static void cpu_floor(void) {
+    int khz = 0;
+    if (s_st.receiving) {
+        const BiSoundCfg *c = panel_sound();
+        khz = os_cpu_floor_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter);
+        int own = s_st.in_rate > 96000 ? 1008000 : 816000;
+        if (khz < own) khz = own;
+    }
+    bi_powertuner_audio_floor(khz, khz ? 2 : 0);
+}
+
+static void farewell(const char *msg) {
+    bu_gfx_clear(bu_theme_color(BU_COL_BG));
+    bu_draw_text_vcenter(BU_FONT_L, msg, 0, 0, BU_SCREEN_H, BU_SCREEN_W, BU_ALIGN_CENTER, bu_theme_color(BU_COL_TEXT_SUB));
+    bu_gfx_present();
+}
+
+int main(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_quit;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+
+    if (bp_init(BP_INIT_ALL_UI) != 0) return 1;
+    if (bu_gfx_init("BrickToDAP DAC") != 0) { bp_shutdown(); return 1; }
+    bu_gfx_set_frosted_modals(1);
+
+    bi_player_preempt_others(BI_PLAYER_NONE);
+    bp_keep_awake_acquire("dac");
+    panel_init(&s_cfg);
+    s_cfg.rate = k_rates[index_of(k_rates, COUNT(k_rates), s_cfg.rate)];
+    s_cfg.bits = k_bits[index_of(k_bits, COUNT(k_bits), s_cfg.bits)];
+    engine_start(s_cfg.rate, s_cfg.bits);
+
+    BpSysStatus sys;
+    bp_poll_sys_status(&sys);
+    BuModal power = { 0 }, leave = { 0 };
+    uint32_t last_sys = bp_now_ms(), last_poll = 0, repeat_at = 0;
+    int held = -1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
+
+    while (running && !g_quit) {
+        BpInputEvent evs[16];
+        int visible = !bp_is_screen_off() && !bp_dim_is_active();
+        int popup = panel_is_open() || s_menu.open || power.open || leave.open;
+        int meters = visible && !popup && s_st.connected;
+        engine_set_metering(meters && s_st.receiving);
+        int timeout = bp_is_screen_off() ? 500 : dirty ? 1 : meters && s_st.receiving ? 33 : popup || held >= 0 ? 28 : 100;
+        int n = bu_loop_wait(timeout, evs, 16, &dirty);
+        uint32_t now = bp_now_ms();
+
+        int toast = bu_toast_is_active(now);
+        if (toast != had_toast) dirty = 1;
+        had_toast = toast;
+
+        BpPowerKeyEvent pk = bp_powerkey_poll(now);
+        if (pk == BP_PWRKEY_SHORT_PRESS) {
+            if (bp_is_screen_off()) bp_screen_wake();
+            else bu_screen_off();
+            dirty = 1;
+        } else if (pk == BP_PWRKEY_LONG_PRESS) {
+            if (bp_is_screen_off()) bp_screen_wake();
+            bu_modal_open_poweroff(&power);
+            dirty = 1;
+        }
+
+        DacStatus st;
+        engine_status(&st);
+        DacStatus cmp = st;
+        cmp.ppm = s_st.ppm;              /* these change all the time and are not shown */
+        cmp.queued_ms = s_st.queued_ms;
+        cmp.dropouts = s_st.dropouts;
+        if (memcmp(&cmp, &s_st, sizeof(st)) != 0) dirty = 1;
+        if (st.dropouts != s_st.dropouts) fprintf(stderr, "dropout %u (queued %.1f ms, %.0f ppm)\n", st.dropouts, st.queued_ms, st.ppm);
+        s_st = st;
+        cpu_floor();
+        if (now - last_poll >= 1000u) { last_poll = now; panel_poll(); }
+        if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); dirty = 1; }
+
+        for (int i = 0; i < n && running; i++) {
+            BpInputEvent *ev = &evs[i];
+            if (ev->kind == BP_EV_QUIT) { running = 0; break; }
+            if (ev->kind == BP_EV_FN_CHANGED) {
+                BpInputConfig ic;
+                bp_input_get_config(&ic);
+                bp_input_set_hold(bp_fn_action_holds(ic.fn_action) ? ev->value : 0);
+                if (bp_fn_action_dims(ic.fn_action)) bp_dim_set(ev->value ? 1 : 0, 2, 165);
+                if (bp_fn_action_blanks(ic.fn_action)) {
+                    if (ev->value) bu_screen_off();
+                    else if (bp_is_screen_off()) bp_screen_wake();
+                }
+                if (bp_fn_action_pauses(ic.fn_action)) engine_set_muted(ev->value);
+                dirty = 1;
+                continue;
+            }
+            if (bp_is_screen_off()) continue;
+            dirty = 1;
+            if (ev->kind == BP_EV_DIR_PRESS) { held = (int)ev->btn; repeat_at = now + 340u; }
+            else if (ev->kind == BP_EV_DIR_RELEASE && held == (int)ev->btn) held = -1;
+
+            if (power.open) {
+                BuModalResult r = bu_modal_handle_input(&power, ev);
+                if (r == BU_MODAL_RES_PRIMARY) { poweroff = 1; running = 0; }
+                else if (r == BU_MODAL_RES_TERTIARY) {
+                    engine_stop();          /* the port must not be ours while the system sleeps */
+                    bp_keep_awake_release("dac");
+                    bu_screen_off();
+                    (void)bp_system_deep_sleep();
+                    bp_keep_awake_acquire("dac");
+                    engine_start(s_cfg.rate, s_cfg.bits);
+                }
+            } else if (leave.open) {
+                if (bu_modal_handle_input(&leave, ev) == BU_MODAL_RES_PRIMARY) running = 0;
+            } else if (panel_is_open()) {
+                panel_input(ev);
+            } else if (s_menu.open) {
+                if (menu_input(ev)) running = 0;
+            } else if (ev->kind == BP_EV_MENU_START) {
+                panel_open();
+            } else if (ev->kind == BP_EV_PRESS) {
+                if (ev->btn == BP_BTN_MENU) menu_open();
+                else if (ev->btn == BP_BTN_Y) panel_next_route();
+                else if (ev->btn == BP_BTN_A && s_st.usb == DAC_USB_FAILED) { engine_stop(); engine_start(s_cfg.rate, s_cfg.bits); }
+                else if (ev->btn == BP_BTN_A) engine_set_muted(!s_st.muted);
+                else if (ev->btn == BP_BTN_B) {
+                    if (!s_st.receiving) running = 0;
+                    else bu_modal_open(&leave, BU_MODAL_CONFIRM, bu_tr("退出 DAC 模式？", "Leave DAC mode?"),
+                                       bu_tr("电脑正在播放，退出后声音会回到电脑自己的设备。", "The computer is playing; its sound will move to another device."),
+                                       bu_tr("退出", "Leave"), bu_tr("取消", "Cancel"));
+                }
+            }
+        }
+        if (!running) break;
+        if (held >= 0 && now >= repeat_at && (panel_is_open() || s_menu.open)) {
+            BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held, .value = 1 };
+            if (panel_is_open()) panel_input(&rep);
+            else menu_input(&rep);
+            repeat_at = now + 85u;
+            dirty = 1;
+        }
+
+        if (meters && needles_update()) dirty = 1;
+        if (bp_is_screen_off() || !dirty) continue;
+        dirty = 0;
+
+        bu_gfx_clear(bu_theme_color(BU_COL_BG));
+        BuTopbarModel tb = {
+            .title = bu_tr("DAC 模式", "DAC Mode"), .bat_pct = sys.bat_pct, .charging = sys.charging, .wifi_up = sys.wifi_up,
+            .bt_connected = sys.bt_up, .clock_str = sys.clock_str, .hold_active = bp_input_is_hold_active(),
+            .route_label = s_st.route == BI_ROUTE_USB ? "USB" : s_st.headphones ? bu_tr("耳机", "HP") : bu_tr("扬声器", "SPK"),
+        };
+        bu_draw_topbar(&tb);
+        int playing = s_st.usb == DAC_USB_READY && s_st.connected;
+        BuHintItem h[6];
+        int nh = 0;
+        if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
+        else if (s_st.usb == DAC_USB_FAILED) h[nh++] = (BuHintItem){ "A", bu_tr("重试", "Retry") };
+        h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
+        h[nh++] = (BuHintItem){ "MENU+START", bu_tr("音效", "Sound") };
+        h[nh++] = (BuHintItem){ "MENU", bu_tr("菜单", "Menu") };
+        h[nh++] = (BuHintItem){ "B", bu_tr("退出", "Leave") };
+        bu_draw_bottombar(h, nh);
+        (void)bu_anim_take_pending();
+        if (playing) draw_playing();
+        else draw_waiting();
+        panel_draw();
+        if (s_menu.open) bu_menu_render(&s_menu, now);
+        if (leave.open) bu_modal_render(&leave, now);
+        if (power.open) bu_modal_render(&power, now);
+        bu_toast_render(now);
+        bu_gfx_present();
+        if (bu_anim_take_pending()) dirty = 1;
+    }
+
+    if (!bp_is_screen_off()) farewell(bu_tr("正在断开电脑…", "Disconnecting..."));
+    bi_powertuner_audio_floor(0, 0);
+    engine_stop();
+    panel_shutdown();
+    bp_keep_awake_release("dac");
+    bu_gfx_shutdown();
+    bp_shutdown();
+    if (poweroff) bp_system_poweroff();
+    return 0;
+}

@@ -1,0 +1,8 @@
+{
+    "label": "DAC 模式",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "把掌机当作电脑的 USB 声卡 / USB sound card for a computer",
+    "brick_category": "media",
+    "brick_order": 4
+}
