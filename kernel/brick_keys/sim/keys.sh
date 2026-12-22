@@ -14,7 +14,7 @@ stock(){ sh dac.sh off; snap >/tmp/after; cmp /tmp/before /tmp/after && echo "RE
 wavs(){ P=$(awk '/USB-Audio/{print $1;exit}' /proc/asound/cards); C=$(awk '/UAC2_Gadget/{print $1;exit}' /proc/asound/cards)
  ( arecord -q -D hw:$C,0 -t raw -f S24_3LE -r 96000 -c 2 -d 5 --buffer-size=9600 --period-size=960 | snd chk 3 96000 ) & R=$!; sleep 0.4
  snd gen 3 576000 | aplay -q -D hw:$P,0 -t raw -f S24_3LE -r 96000 -c 2; wait $R; }
-echo "== keys"; sh dac.sh on keys 96000 3; echo "rc=$? $(sh dac.sh status)"; sleep 1; kt read 3 & K=$!; sleep 0.5; press; wait $K
+echo "== keys"; sh dac.sh on keys 96000 3; echo "rc=$? $(sh dac.sh status)"; sleep 1; for l in 64 65 128 129 255; do kt desc $l; done; sleep 1; kt read 3 & K=$!; sleep 0.5; press; wait $K
 echo bad reports:; printf '\003\000' >/dev/brick_keys; printf '\001\000' >/dev/brick_keys
 stock
 echo "== both"; sh dac.sh on both 96000 3; echo "rc=$?"; sleep 1; ( kt spam 300 ) & S=$!; kt read 7 >/tmp/k & K=$!; wavs; wait $S $K; tail -1 /tmp/k

@@ -51,7 +51,8 @@ static TubeState  s_tube;
 static Crossfeed  s_xf;
 static BiSoundCfg s_snd;
 static long long  s_os_in, s_os_out;        /* frames that went into and came out of the oversampler */
-static double     s_target;                 /* queue to hold, ms: what it was when playback (re)started; 0 = not yet */
+static double     s_target;                 /* queue, ms, when the output (re)started: silence keeps it there; 0 = not yet */
+static double     s_level;                  /* queue, ms, when the sound (re)started: the clock matching holds it; 0 = not yet */
 static float      s_gain;
 static int        s_stale;                  /* a dropout just happened: what piled up meanwhile is late */
 static float     *s_f_asrc, *s_f_os;
@@ -141,7 +142,8 @@ static snd_pcm_t *try_open(const char *dev, snd_pcm_format_t fmt, int rate) {
 }
 
 static int usb_rates(const char *dev, int *out) {
-    static const int all[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
+    /* Not above 192 kHz: there the USB host loses packets while the GPU draws, and the meters always move. */
+    static const int all[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
     snd_pcm_t *p;
     int n = 0;
     if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return 0;
@@ -157,6 +159,11 @@ static int usb_rates(const char *dev, int *out) {
 /* Long filters take sound in steadily but hand it over in blocks of up to 0.1 s. What they are
  * holding counts as queued; otherwise the clock matching would chase that sawtooth. */
 static double held_ms(void) { return s_os ? s_os_in * 1000.0 / s_plan.swr_rate - s_os_out * 1000.0 / s_out_rate : 0; }
+
+static double out_ms(void) {
+    snd_pcm_sframes_t d;
+    return snd_pcm_delay(s_out, &d) < 0 ? 0 : d * 1000.0 / s_out_rate;
+}
 
 /* Playback starts by itself with the first sound behind the silence from prefill(). */
 static void set_start_level(void) {
@@ -216,7 +223,7 @@ static int output_open(void) {
     s_i_out = malloc(sizeof(int32_t) * 2 * (size_t)s_cap_os);
     if (!s_f_asrc || !s_f_os || !s_i_out) goto fail;
     s_os_in = s_os_out = 0;
-    s_target = 0;
+    s_target = s_level = 0;
     s_gain = 0.f;
     drift_restart(&s_drift);
     set_start_level();
@@ -304,7 +311,7 @@ static int out_write(const float *f, int frames, int muted) {
             g.st.dropouts++;
             pthread_mutex_unlock(&g.mu);
             drift_restart(&s_drift);
-            s_target = 0;
+            s_target = s_level = 0;
             s_stale = 1;
         }
         if (w < 0 && snd_pcm_recover(s_out, (int)w, 1) < 0) return -1;
@@ -323,10 +330,11 @@ static int process(float *f, int frames, int muted, int metering, int live) {
     snd_pcm_sframes_t delay = 0, waiting = 0;
     if (live && !s_stale && snd_pcm_state(s_out) == SND_PCM_STATE_RUNNING && snd_pcm_delay(s_out, &delay) == 0) {
         if (snd_pcm_delay(s_cap, &waiting) < 0) waiting = 0;
-        double q = delay * 1000.0 / s_out_rate + waiting * 1000.0 / s_in_rate + held_ms();
+        double q = delay * 1000.0 / s_out_rate + (waiting + frames) * 1000.0 / s_in_rate + held_ms();
         /* It started on TARGET_MS of silence plus one full block, so this level never runs dry. */
-        if (s_target == 0) s_target = q;
-        ppm = drift_step(&s_drift, q - s_target, (double)frames / s_in_rate);
+        if (s_target == 0) s_target = q - frames * 1000.0 / s_in_rate;
+        if (s_level == 0) { s_level = q; drift_restart(&s_drift); }
+        ppm = drift_step(&s_drift, q - s_level, (double)frames / s_in_rate);
         pthread_mutex_lock(&g.mu);
         g.st.queued_ms = q;
         g.st.ppm = ppm;
@@ -441,7 +449,7 @@ static void *audio_thread(void *arg) {
         if (reload) { output_close(); next_open = 0; }
         if (!s_cap) { usleep(50000); continue; }
 
-        (void)snd_pcm_wait(s_cap, 20);
+        (void)snd_pcm_wait(s_cap, s_out ? 5 : 20);
         int want = s_in_rate * PERIOD_MS / 1000;
         snd_pcm_sframes_t n = snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want);
         t = now_ms();
@@ -464,15 +472,19 @@ static void *audio_thread(void *arg) {
         if (!s_out) continue;
         if (n <= 0) {
             if (t - last_data > OUT_LINGER_MS) { output_close(); publish(0); continue; }
-            if (t - last_data < 20) continue;
-            /* The stream stopped: keep the output alive on silence. */
-            snd_pcm_sframes_t d;
-            int rc = 0;
-            while (rc == 0 && (snd_pcm_delay(s_out, &d) < 0 || d * 1000.0 / s_out_rate + held_ms() < (s_target > 0 ? s_target : TARGET_MS))) {
+            if (t - last_data < 20 && out_ms() > TARGET_MS / 2) continue;
+            /* The stream stopped: keep the output alive on silence, at the level it had. */
+            n = 0;
+            while (n == 0) {
+                if (snd_pcm_state(s_out) == SND_PCM_STATE_RUNNING) {
+                    double q = out_ms() + held_ms();
+                    if (s_target == 0) s_target = q;    /* just (re)started: measured later it would be too low */
+                    if (q >= s_target) break;
+                }
                 memset(f, 0, sizeof(float) * 2 * (size_t)want);
-                rc = process(f, want, muted, 0, 0);
+                s_level = 0;
+                n = process(f, want, muted, 0, 0);
             }
-            n = rc;
         } else {
             n = process(f, (int)n, muted, metering, 1);
         }

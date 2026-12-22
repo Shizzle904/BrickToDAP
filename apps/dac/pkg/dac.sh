@@ -77,7 +77,8 @@ on() {
         mkdir $G/functions/brick_keys.0 || fail 5 "no keyboard function"
         ln -s $G/functions/brick_keys.0 $CFG/ || fail 5 "cannot link the function"
     fi
-    echo "$UDC" > $G/UDC || fail 6 "cannot connect the gadget"
+    # adbd reacts to losing its function by binding the gadget itself; if it got in between, do it over.
+    echo "$UDC" > $G/UDC || { sleep 1; echo "" > $G/UDC; echo "$UDC" > $G/UDC; } || fail 6 "cannot connect the gadget"
     [ -n "$SND" ] || return 0
     i=0
     while [ ! -e /proc/asound/UAC2Gadget ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done

@@ -24,6 +24,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int    pc_playing, usb_opens, out_opens, out_closes, frozen_ms;
 static double pc_since, phase;
 static long long out_frames;
+static snd_pcm_t *usb;                   /* the capture side */
 static float  peak, jump, last_x;
 static unsigned last_rate;
 
@@ -35,7 +36,7 @@ int snd_pcm_open(snd_pcm_t **p, const char *name, snd_pcm_stream_t st, int mode)
     *p = calloc(1, sizeof(**p));
     (*p)->cap = st == SND_PCM_STREAM_CAPTURE;
     assert(!(*p)->cap || strcmp(name, "hw:UAC2Gadget,0") == 0);
-    if ((*p)->cap) usb_opens++; else out_opens++;
+    if ((*p)->cap) { usb_opens++; usb = *p; } else out_opens++;
     return 0;
 }
 int snd_pcm_close(snd_pcm_t *p) { if (!p->cap) out_closes++; free(p); return 0; }
@@ -113,6 +114,14 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *p, const void *b, snd_pcm_uframes_t 
     return (long)n;
 }
 
+static void pc_play(int on) {
+    pthread_mutex_lock(&mu);
+    pc_playing = on;
+    pc_since = now();
+    usb->pos = 0;
+    pthread_mutex_unlock(&mu);
+}
+
 static DacStatus st;
 static void run(double s) { usleep((unsigned)(s * 1e6)); engine_status(&st); }
 static void fresh(void) { peak = 0; jump = 0; }
@@ -123,7 +132,7 @@ static int filter_test(BiSoundCfg *c, int filter) {
     engine_set_sound(c);
     assert(engine_start(DAC_MODE_SOUND, 44100, 24) == 0);
     run(0.5);
-    pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);
+    pc_play(1);
     run(5);
     if (!st.out_ok) { printf("  filter %2d: SKIPPED, not in this build\n", filter); engine_stop(); return 0; }
     unsigned d = st.dropouts;
@@ -133,6 +142,18 @@ static int filter_test(BiSoundCfg *c, int filter) {
     printf("  filter %2d: out %d Hz, queued %.1f ms, %.0f..%.0f ppm, dropouts %u, peak %.3f jump %.4f\n", filter, st.out_rate,
            st.queued_ms, lo, hi, st.dropouts, peak, jump);
     assert(d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
+    /* paused, with a stall in the middle, and playing again */
+    pc_play(0);
+    run(1.5);
+    assert(st.dropouts == 0);
+    frozen_ms = 600;
+    run(2);
+    printf("  filter %2d paused: dropouts %u\n", filter, st.dropouts);
+    assert(st.dropouts == 1 && st.out_ok);
+    pc_play(1);
+    run(2.5);
+    printf("  filter %2d resumed: queued %.1f ms, %.0f ppm, dropouts %u\n", filter, st.queued_ms, st.ppm, st.dropouts);
+    assert(st.receiving && st.dropouts == 1 && fabs(st.ppm - PC_PPM) < 400);     /* it still knows the clock */
     engine_stop();
     return 0;
 }
@@ -149,7 +170,7 @@ int main(int argc, char **argv) {
     run(0.5);
     assert(st.usb == DAC_USB_READY && !st.receiving && usb_opens == 1);
 
-    pc_since = now(); pc_playing = 1;
+    pc_play(1);
     run(4);
     printf("  playing: out %d Hz, queued %.1f ms, %.0f ppm, dropouts %u, peak %.3f\n", st.out_rate, st.queued_ms, st.ppm, st.dropouts, peak);
     assert(st.receiving && st.out_ok && st.out_rate == 96000 && st.dropouts == 0 && st.queued_ms > 45 && st.queued_ms < 80);
@@ -183,7 +204,7 @@ int main(int argc, char **argv) {
     printf("  after a 250 ms stall: queued %.1f ms, %.0f ppm, dropouts %u, out_ok %d\n", st.queued_ms, st.ppm, st.dropouts, st.out_ok);
     assert(st.dropouts == 1 && st.out_ok && st.queued_ms > 60 && st.queued_ms < 250 && fabs(st.ppm) < 900);
 
-    pthread_mutex_lock(&mu); pc_playing = 0; pthread_mutex_unlock(&mu);
+    pc_play(0);
     int closes = out_closes;
     run(1.5);
     assert(!st.receiving && st.out_ok && st.dropouts == 1);   /* paused: silence keeps the output alive */
@@ -193,7 +214,7 @@ int main(int argc, char **argv) {
     engine_set_format(DAC_MODE_SOUND, 44100, 16);
     run(0.6);
     assert(st.usb == DAC_USB_READY && st.in_rate == 44100 && st.in_bits == 16 && usb_opens == 2 && out_closes > closes);
-    pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);
+    pc_play(1);
     run(1.5);
     printf("  44.1 kHz: out %d Hz, queued %.1f ms, dropouts %u\n", st.out_rate, st.queued_ms, st.dropouts);
     assert(st.receiving && st.out_ok && st.dropouts == 1);

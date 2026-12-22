@@ -88,7 +88,7 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 - **Sonata**（本地音乐）：FFmpeg 进程内解码，USB DAC 直通 `S32_LE` 至 384 kHz，原生 DSD64 / 128 / 256，SoC 实时超采样（11 种算法），10 段 EQ，胆味模拟（电子管 H2），同步歌词，标签编辑，USB 传歌（MTP）。
 - **Kikoeru**（局域网音声，对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 个页签浏览、离线下载与断点续播、双语字幕、睡眠定时、暗夜床头模式。
 - **Jellyfin**：Quick Connect 或账号登录、服务端转码串流（含字幕烧录）、离线缓存、RetroArch GLSL 画面滤镜。
-- **DAC 模式**（开发中，尚未完成真机验收）：用底部 USB-C 接口连接电脑，掌机就是一块 USB 声卡（44.1–192 kHz，16 / 24 / 32 位）；声音经过均衡器、电子管、Crossfeed 和超采样后，从扬声器、耳机或顶部接口的 USB DAC 播放。使用期间底部接口的 adb 与 USB 传歌不可用，退出后恢复。开启长滤波器超采样会带来约 0.4–0.8 秒延迟，看视频时请关闭。
+- **DAC 模式**（开发中，尚未完成真机验收）：用底部 USB-C 接口连接电脑，掌机就是一块 USB 声卡（44.1–192 kHz，16 / 24 / 32 位）；声音经过均衡器、电子管、Crossfeed 和超采样后，从扬声器、耳机或顶部接口的 USB DAC 播放。使用期间底部接口的 adb 与 USB 传歌不可用，退出后恢复。开启长滤波器超采样会带来约 0.4–0.8 秒延迟，看视频时请关闭。另有「DAC + 控制」和「仅控制」模式：掌机按键当作电脑的媒体键或键盘，电脑无需装驱动。
 - **系统设置**：Wi-Fi（软键盘配网）、蓝牙、系统级 10 段 EQ、Tailscale、电源与 `FN` / `F1` / `F2` 键位。
 
 #### 3. 音频、电源与稳定性
@@ -301,7 +301,7 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 - **Sonata**: in-process FFmpeg decoding, USB DAC passthrough up to 384 kHz `S32_LE`, native DSD64 / 128 / 256, SoC oversampling (11 algorithms), 10-band EQ, a tube (H2) coloration stage, synced lyrics, tag editing and MTP transfer.
 - **Kikoeru** (for [kikoeru-express](https://github.com/Number178/kikoeru-express)): browsing, offline downloads with resume, bilingual subtitles, sleep timer, night mode.
 - **Jellyfin**: Quick Connect or password login, server-side transcoded streaming with burned-in subtitles, offline cache, RetroArch GLSL filters.
-- **DAC mode** (in development, not yet accepted on hardware): connect a computer to the bottom USB-C port and the handheld becomes a USB sound card (44.1-192 kHz, 16 / 24 / 32-bit), played through EQ, tube, crossfeed and oversampling to the speaker, headphones or a USB DAC on the top port. adb and USB music transfer are unavailable meanwhile. Long oversampling filters add 0.4-0.8 s of delay; turn them off for video.
+- **DAC mode** (in development, not yet accepted on hardware): connect a computer to the bottom USB-C port and the handheld becomes a USB sound card (44.1-192 kHz, 16 / 24 / 32-bit), played through EQ, tube, crossfeed and oversampling to the speaker, headphones or a USB DAC on the top port. adb and USB music transfer are unavailable meanwhile. Long oversampling filters add 0.4-0.8 s of delay; turn them off for video. Two more modes, "DAC + control" and "Control only", turn the buttons into media keys or a keyboard for the computer; no driver needed.
 - **Audio**: automatic routing (USB DAC > Bluetooth > speaker), Bluetooth LDAC / aptX HD / AAC / SBC-XQ, AVRCP volume, auto-pause on disconnect.
 - **Power and safety**: idle dimming and deep sleep with adjustable times, themed system pop-ups, safe screen-off with the power key, automatic fallback to the stock UI.
 

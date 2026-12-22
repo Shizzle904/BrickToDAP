@@ -505,6 +505,7 @@ int main(void) {
         if (bu_anim_take_pending()) dirty = 1;
     }
 
+    if (!poweroff && !bp_is_screen_off()) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     if (!bp_is_screen_off()) farewell(bu_tr("正在断开电脑…", "Disconnecting..."));
     bi_powertuner_audio_floor(0, 0);
     remote_release();
