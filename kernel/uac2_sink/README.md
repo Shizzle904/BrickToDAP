@@ -19,3 +19,11 @@ DAC 模式用：电脑把掌机认成 USB 声卡，掌机从 ALSA 声卡 `UAC2_G
 `f*` 为各采样率，`fs` 为全速 USB，`s1`–`s3` 为反复启停、插拔、重载，`long` 为 10 分钟连续播放。
 
 模拟测不到：掌机真实 USB 控制器的收发、Windows 驱动的识别、时钟偏差。
+
+## 真机试验
+
+把 `usb_f_uac2.ko`、`dactest.sh` 放进掌机 `/tmp/dactest`，运行 `sh dactest.sh on 96000 3`，结束用 `off` 还原。
+Windows 端用 `sim/win_play.cs`（csc 编译）以 WASAPI 独占模式播放编号数据，掌机端用 `arecord | snd chk` 核对。
+不要用 PortAudio 做这项核对：它的独占模式会重复写旧缓冲，看起来像丢数据。
+
+注意：掌机内核只支持一个 gadget，绝不能在 configfs 里新建第二个，否则之后一连接 USB 就会崩溃。

@@ -18,6 +18,8 @@ off() {
 	for a in $ATTRS; do cat $SAVE/$(echo $a | tr / _) > $G/$a; done
 	for f in $(cat $SAVE/links); do [ -e $CFG/$f ] || ln -s $G/functions/$f $CFG/$f; done
 	grep -q '^usb_f_uac2 ' /proc/modules && rmmod usb_f_uac2
+	# last: reconnect whatever used the port before (adb)
+	[ -n "$(cat $SAVE/udc)" ] && cat $SAVE/udc > $G/UDC
 	rm $SAVE/*; rmdir $SAVE
 }
 status() {
@@ -29,11 +31,12 @@ case $1 in
 on)
 	off
 	[ -d $CFG ] || { echo "no stock gadget"; exit 1; }
-	[ -n "$(cat $G/UDC)" ] && { echo "USB port in use"; exit 1; }
 	set -e
 	mkdir $SAVE
 	for a in $ATTRS; do cat $G/$a > $SAVE/$(echo $a | tr / _); done
 	for l in $CFG/*; do [ -L $l ] && echo ${l##*/} || true; done > $SAVE/links
+	cat $G/UDC > $SAVE/udc
+	[ -s $SAVE/udc ] && [ -n "$(cat $SAVE/udc)" ] && { echo "" > $G/UDC; sleep 1; } || true
 	insmod $D/usb_f_uac2.ko
 	for f in $(cat $SAVE/links); do rm $CFG/$f; done
 	echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
