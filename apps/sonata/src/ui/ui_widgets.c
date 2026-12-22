@@ -319,6 +319,9 @@ static struct {
     int  sel;
     int  top;
 } g_opt_pop;
+static int g_opt_pop_muted;   /* set while a page is drawn as the backdrop of another popup */
+
+void opt_popup_mute(int on) { g_opt_pop_muted = on; }
 
 #define OPT_POPUP_VIS 8
 
@@ -353,7 +356,7 @@ int opt_popup_tag(void)     { return g_opt_pop.tag; }
 void opt_popup_close(void)  { g_opt_pop.open = 0; }
 
 void opt_popup_draw(void) {
-    if (!g_opt_pop.open || g_opt_pop.count <= 0) return;
+    if (!g_opt_pop.open || g_opt_pop.count <= 0 || g_opt_pop_muted) return;
     SonataStyle st;
     theme_get_style(&st);
     fill(0, 0, W, H, st.modal_scrim.r, st.modal_scrim.g, st.modal_scrim.b, st.scrim_alpha);
@@ -401,11 +404,11 @@ void opt_popup_draw(void) {
 int opt_popup_press(int bt, int *out_idx) {
     if (!g_opt_pop.open) return 0;
     switch (bt) {
-    case BT_UP:
+    case BT_UP: case BT_L2:
         g_opt_pop.sel = (g_opt_pop.sel + g_opt_pop.count - 1) % g_opt_pop.count;
         opt_popup_sync_scroll();
         return 0;
-    case BT_DOWN:
+    case BT_DOWN: case BT_R2:
         g_opt_pop.sel = (g_opt_pop.sel + 1) % g_opt_pop.count;
         opt_popup_sync_scroll();
         return 0;

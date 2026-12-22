@@ -71,7 +71,7 @@ static uint32_t g_fn_gpio_last_poll = 0;
 static int      g_ov_fd = -1;
 static int      g_ov_owned = 0;
 static int      g_ov_menu_held = 0;
-static int      g_ov_start_held = 0;
+static int      g_ov_select_held = 0;
 static int      g_ov_b_held = 0;
 static int      g_ov_hat_prev[2];
 static int      g_ov_stick_prev[2];
@@ -769,12 +769,12 @@ BpBgHotkey bp_js0_poll_bg_hotkey(void) {
         uint32_t bit = 1u << ev.number;
         if (ev.value) {
             g_js_btn_mask |= bit;
-            /* MENU(8) + START(7) only; strictly ignore MENU(8) + SELECT(6) */
+            /* MENU(8) + SELECT(6) only; START(7) with MENU belongs to the apps */
             if (!(ev.type & JS_EVENT_INIT) && (int32_t)(now - g_bg_hk_cooldown_until) >= 0) {
                 int has_menu   = (g_js_btn_mask & (1u << 8)) != 0;
                 int has_start  = (g_js_btn_mask & (1u << 7)) != 0;
                 int has_select = (g_js_btn_mask & (1u << 6)) != 0;
-                if (has_menu && has_start && !has_select && (ev.number == 7 || ev.number == 8)) {
+                if (has_menu && has_select && !has_start && (ev.number == 6 || ev.number == 8)) {
                     fired = BP_HK_OVERLAY_MENU;
                 }
             }
@@ -863,11 +863,11 @@ int bp_overlay_grab_start(void) {
                 if (ioctl(fd, EVIOCGKEY(sizeof(key_bits)), key_bits) >= 0) {
                     const size_t bpw = sizeof(unsigned long) * 8u;
                     g_ov_menu_held  = ((key_bits[316 / bpw] >> (316 % bpw)) & 1UL) != 0;
-                    g_ov_start_held = ((key_bits[315 / bpw] >> (315 % bpw)) & 1UL) != 0;
+                    g_ov_select_held = ((key_bits[314 / bpw] >> (314 % bpw)) & 1UL) != 0;
                     g_ov_b_held     = ((key_bits[304 / bpw] >> (304 % bpw)) & 1UL) != 0;
                 } else {
                     g_ov_menu_held = 0;
-                    g_ov_start_held = 0;
+                    g_ov_select_held = 0;
                     g_ov_b_held = 0;
                 }
                 g_ov_hat_prev[0] = g_ov_hat_prev[1] = 0;
@@ -906,16 +906,16 @@ int bp_overlay_grab_start(void) {
 void bp_overlay_grab_stop(void) {
     int was_owned = g_ov_owned;
     if (g_ov_fd >= 0) {
-        /* Drain remaining releases up to 280ms so MENU/START/B never leak after close */
+        /* Drain remaining releases up to 280ms so MENU/SELECT/B never leak after close */
         uint32_t deadline = bp_now_ms() + 280u;
-        while ((g_ov_menu_held || g_ov_start_held || g_ov_b_held) && (int32_t)(bp_now_ms() - deadline) < 0) {
+        while ((g_ov_menu_held || g_ov_select_held || g_ov_b_held) && (int32_t)(bp_now_ms() - deadline) < 0) {
             struct input_event ev;
             int got = 0;
             while (read(g_ov_fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
                 got = 1;
                 if (ev.type == EV_KEY) {
                     if (ev.code == 316) g_ov_menu_held = (ev.value != 0);
-                    else if (ev.code == 315) g_ov_start_held = (ev.value != 0);
+                    else if (ev.code == 314) g_ov_select_held = (ev.value != 0);
                     else if (ev.code == 304) g_ov_b_held = (ev.value != 0);
                 }
             }
@@ -932,7 +932,7 @@ void bp_overlay_grab_stop(void) {
     }
     g_ov_owned = 0;
     g_ov_menu_held = 0;
-    g_ov_start_held = 0;
+    g_ov_select_held = 0;
     g_ov_b_held = 0;
     g_ov_rep_btn = BP_BTN_COUNT;
     g_ov_rep_next_ms = 0;
@@ -964,12 +964,12 @@ int bp_overlay_poll(BpInputEvent *out, int max_ev, int *out_combo_close) {
         if (ev.type == EV_KEY) {
             if (ev.code == 316) { /* BTN_MODE / MENU */
                 g_ov_menu_held = (ev.value != 0);
-                if (ev.value == 1 && g_ov_start_held && (now - g_ov_open_ms) >= 350u) {
+                if (ev.value == 1 && g_ov_select_held && (now - g_ov_open_ms) >= 350u) {
                     if (out_combo_close) *out_combo_close = 1;
                     continue;
                 }
-            } else if (ev.code == 315) { /* BTN_START */
-                g_ov_start_held = (ev.value != 0);
+            } else if (ev.code == 314) { /* BTN_SELECT */
+                g_ov_select_held = (ev.value != 0);
                 if (ev.value == 1 && g_ov_menu_held && (now - g_ov_open_ms) >= 350u) {
                     if (out_combo_close) *out_combo_close = 1;
                     continue;

@@ -88,7 +88,10 @@ for k in "$@"; do
     power)  tap '\164\0' $P ;;     # KEY_POWER 116
     voldown) tap '\162\0' $V ;;    # KEY_VOLUMEDOWN 114
     volup)  tap '\163\0' $V ;;     # KEY_VOLUMEUP 115
-    menu+start)                    # Chord: PowerTuner overlay hotkey
+    menu+select)                   # Chord: PowerTuner overlay hotkey
+            key '\074\001' '\001\0\0\0' $J; key '\072\001' '\001\0\0\0' $J; sleep $HOLD
+            key '\072\001' '\0\0\0\0' $J; key '\074\001' '\0\0\0\0' $J ;;
+    menu+start)                    # Chord: Sonata sound panel
             key '\074\001' '\001\0\0\0' $J; key '\073\001' '\001\0\0\0' $J; sleep $HOLD
             key '\073\001' '\0\0\0\0' $J; key '\074\001' '\0\0\0\0' $J ;;
     *[!0-9.]*) echo "unknown key: $k" >&2; exit 2 ;;

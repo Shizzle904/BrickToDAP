@@ -57,6 +57,7 @@ static int       g_note_flip = 0;
 
 static Canvas    g_osd_cv  = {0};
 static Canvas    g_menu_cv = {0};
+static Canvas    g_scrim_cv = {0};   /* full screen: scrim plus the menu panel */
 static Canvas    g_note_cv = {0};
 static uint8_t  *g_png_raw     = NULL;
 static size_t    g_png_raw_cap = 0;
@@ -713,6 +714,7 @@ void osd_render_invalidate_fonts(void) {
 void osd_render_release_menu_buffers(void) {
     /* Keep fonts, text alpha cache, and TTF_Init warm to avoid ~400ms FAT32 reopen lag. */
     canvas_free(&g_menu_cv);
+    canvas_free(&g_scrim_cv);
     canvas_free(&g_note_cv);
     free(g_png_raw);  g_png_raw = NULL;  g_png_raw_cap = 0;
     free(g_png_zbuf); g_png_zbuf = NULL; g_png_zcap = 0;
@@ -932,6 +934,7 @@ void osd_render_shutdown(void) {
     }
     canvas_free(&g_osd_cv);
     canvas_free(&g_menu_cv);
+    canvas_free(&g_scrim_cv);
     canvas_free(&g_note_cv);
     free(g_png_raw);  g_png_raw = NULL;  g_png_raw_cap = 0;
     free(g_png_zbuf); g_png_zbuf = NULL; g_png_zcap = 0;
@@ -1303,7 +1306,7 @@ void osd_render_tick(uint32_t now_ms) {
  * The overlay menu borrows the active desktop skin (layout.home_layout) for its
  * frame, header ornament and row shape, the popup placement for where it sits,
  * and the global palette for every colour. Re-read on each push, so a theme or
- * palette switch shows up the next time MENU+START opens it. */
+ * palette switch shows up the next time MENU+SELECT opens it. */
 
 typedef enum { OSK_DEFAULT = 0, OSK_TURNTABLE, OSK_JEWEL, OSK_CASSETTE, OSK_MAGAZINE, OSK_PETAL } OsdSkin;
 
@@ -1579,6 +1582,27 @@ static int menu_anchor_y(int h) {
     return y < 8 ? 8 : y;
 }
 
+/* The whole screen dimmed by the theme scrim with the panel composited over it, so the popup
+ * reads as modal above whatever is running. */
+static int present_with_scrim(const Canvas *panel, int ox, int oy) {
+    if (canvas_ensure(&g_scrim_cv, SCREEN_W, SCREEN_H) != 0) return -1;
+    const BuTheme *th = bu_theme_get_active();
+    Rgba scrim = bu_to_rgba(th->colors[BU_COL_MODAL_SCRIM], -1);
+    int a = th->popup.backdrop_dim_alpha > 0 ? th->popup.backdrop_dim_alpha : (int)scrim.a;
+    scrim.a = (uint8_t)(a < 110 ? 110 : (a > 200 ? 200 : a));
+
+    uint8_t *px = g_scrim_cv.px;
+    for (size_t i = 0, n = (size_t)SCREEN_W * SCREEN_H; i < n; i++, px += 4) {
+        px[0] = scrim.r; px[1] = scrim.g; px[2] = scrim.b; px[3] = scrim.a;
+    }
+    for (int y = 0; y < panel->h; y++) {
+        const uint8_t *s = panel->px + (size_t)y * panel->w * 4;
+        for (int x = 0; x < panel->w; x++, s += 4)
+            blend_px(&g_scrim_cv, ox + x, oy + y, (Rgba){ s[0], s[1], s[2], s[3] });
+    }
+    return disp_ov_present(&g_scrim_cv, 0, 0);
+}
+
 static void submit_menu_canvas(int w, int h, int duration_ms) {
     g_ov_menu_active = 1;
     g_ov_note_until_ms = 0;
@@ -1592,9 +1616,10 @@ static void submit_menu_canvas(int w, int h, int duration_ms) {
         FILE *mf = fopen("/tmp/pt_osd_dump.txt", "w");
         if (mf) { fwrite(meta, 1, (size_t)n, mf); fclose(mf); }
     }
-    if (disp_ov_present(&g_menu_cv, ox, oy) == 0) {
+    if (present_with_scrim(&g_menu_cv, ox, oy) == 0) {
         return;
     }
+    /* No display layer: the stock OSD takes a PNG, panel only (a full-screen one is too slow). */
     const char *dst_png = g_menu_flip ? OSD_MENU_PNG_1 : OSD_MENU_PNG_0;
     g_menu_flip ^= 1;
     if (save_canvas_png(&g_menu_cv, OSD_PNG_TMP) == 0 && rename(OSD_PNG_TMP, dst_png) == 0) {

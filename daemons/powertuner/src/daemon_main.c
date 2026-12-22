@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 /*
- * BrickToDAP Daemon 3: Headless PowerTuner & Global MENU+START Overlay Daemon
+ * BrickToDAP Daemon 3: Headless PowerTuner & Global MENU+SELECT Overlay Daemon
  * - ZERO SDL_Window / SDL_INIT_VIDEO / libasound
  * - Does NOT grab Power key (BrickToDAP / player owns axp2202-pek)
  * - Global Screen-Off Eco monitor triggers automatically whenever backlight hits 0
@@ -1376,6 +1376,24 @@ static int poll_overlay_ipc(DaemonCtx *ctx,
     return changed;
 }
 
+/* MENU+SELECT is the stock OSD's panel shortcut. It is free only while brick_osd is running
+ * (it freezes trimui_osdd); otherwise stay silent so two panels never stack. */
+static int stock_osd_replaced(void) {
+    FILE *f = fopen("/tmp/brick_osd.pid", "r");
+    if (!f) return 0;
+    int pid = 0;
+    int got = fscanf(f, "%d", &pid);
+    fclose(f);
+    if (got != 1 || pid <= 0) return 0;
+    char path[48], comm[32] = "";
+    snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(comm, sizeof(comm), f)) comm[0] = '\0';
+    fclose(f);
+    return strncmp(comm, "brick_osd", 9) == 0;
+}
+
 static void run_overlay_menu(DaemonCtx *ctx) {
     bu_lang_reload();
     if (bu_theme_reload_if_changed() > 0) osd_render_invalidate_fonts();
@@ -1653,7 +1671,7 @@ int main(int argc, char **argv) {
             bp_js0_drain();
             js_was_masked = 0;
         }
-        if (!ctx.screen_is_off && bp_js0_poll_bg_hotkey() == BP_HK_OVERLAY_MENU) {
+        if (!ctx.screen_is_off && bp_js0_poll_bg_hotkey() == BP_HK_OVERLAY_MENU && stock_osd_replaced()) {
             run_overlay_menu(&ctx);
             last_eco_chk_ms = 0;
             if (!g_running) break;

@@ -2,10 +2,11 @@
 #define BU_CHAIN_H
 
 /*
- * Signal-chain settings panel: one page per processing stage, every setting one level deep.
+ * Signal-chain settings panel: a floating popup with one page per processing stage and every
+ * setting one level deep. The app draws whatever is underneath and the scrim first.
  *
- *   L1/R1 stage   Up/Down row   Left/Right step   L2/R2 big step
- *   A list/action   Y bypass the stage   X reset the stage   B close
+ *   L1/R1 page    Up/Down row   Left/Right step   L2/R2 quick change (big step)
+ *   A submenu/action   Y bypass the stage   X reset the stage   B close
  *
  * Plain C with no SDL: the app fills a BuChainView (what to show), receives the edits through
  * BuChainOps and draws through BuChainPainter with its own colours and fonts. Coordinates are
@@ -67,7 +68,8 @@ typedef struct {
 
 typedef enum {
     BU_CHAIN_C_NONE = 0, BU_CHAIN_C_CARD, BU_CHAIN_C_CARD_SEL, BU_CHAIN_C_PANEL, BU_CHAIN_C_BORDER,
-    BU_CHAIN_C_FOCUS, BU_CHAIN_C_ACCENT, BU_CHAIN_C_TEXT, BU_CHAIN_C_SUB, BU_CHAIN_C_MUTED
+    BU_CHAIN_C_FOCUS, BU_CHAIN_C_ACCENT, BU_CHAIN_C_TEXT, BU_CHAIN_C_SUB, BU_CHAIN_C_MUTED,
+    BU_CHAIN_C_MODAL          /* the popup's own background */
 } BuChainColor;
 
 typedef enum { BU_CHAIN_F_SMALL, BU_CHAIN_F_BODY } BuChainFont;
@@ -79,8 +81,6 @@ typedef struct {
     /* One line, vertically centred in the box; wrap = 1 flows from the top of the box instead. */
     void (*text)(void *ctx, BuChainFont font, const char *s, int x, int y, int w, int h,
                  BuChainAlign align, BuChainColor color, int wrap);
-    void (*header)(void *ctx, const char *title, const char *status);
-    void (*footer)(void *ctx, const char *hint);
 } BuChainPainter;
 
 typedef struct {

@@ -62,20 +62,30 @@ int bu_chain_key(BuChain *c, const BuChainOps *ops, BuChainKey key) {
     return 0;
 }
 
-#define CHAIN_X        28
+/* The popup: 960x728, centred on the 1024x768 screen. */
+#define PANEL_X        32
+#define PANEL_Y        20
+#define PANEL_W        (1024 - 2 * PANEL_X)
+#define PANEL_H        728
+#define CHAIN_X        56
 #define CHAIN_W        (1024 - 2 * CHAIN_X)
-#define CHAIN_TAB_Y    70
-#define CHAIN_TAB_H    70
-#define CHAIN_ROW_Y    152
-#define CHAIN_ROW_H    50
-#define CHAIN_ROW_STEP 56
-#define CHAIN_HELP_END 720
+#define CHAIN_TITLE_Y  30
+#define CHAIN_TAB_Y    86
+#define CHAIN_TAB_H    62
+#define CHAIN_ROW_Y    160
+#define CHAIN_ROW_H    46
+#define CHAIN_ROW_STEP 52
+#define CHAIN_HELP_END 700
+#define CHAIN_FOOT_Y   706
 
 void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
     BuChainView v;
     chain_view(c, ops, &v);
 
-    if (p->header) p->header(p->ctx, v.title, v.status);
+    p->box(p->ctx, PANEL_X, PANEL_Y, PANEL_W, PANEL_H, BU_CHAIN_C_MODAL, BU_CHAIN_C_FOCUS, 2);
+    p->text(p->ctx, BU_CHAIN_F_BODY, v.title, CHAIN_X, CHAIN_TITLE_Y, 440, 44, BU_CHAIN_LEFT_ALIGN, BU_CHAIN_C_TEXT, 0);
+    p->text(p->ctx, BU_CHAIN_F_SMALL, v.status, CHAIN_X + 452, CHAIN_TITLE_Y, CHAIN_W - 452, 44,
+            BU_CHAIN_RIGHT_ALIGN, BU_CHAIN_C_SUB, 0);
 
     if (v.stage_count > 0) {
         int gap = 14;
@@ -84,10 +94,10 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
             int x = CHAIN_X + i * (tw + gap), on = (i == c->stage), st = v.stages[i].state;
             p->box(p->ctx, x, CHAIN_TAB_Y, tw, CHAIN_TAB_H, on ? BU_CHAIN_C_CARD_SEL : BU_CHAIN_C_CARD,
                    on ? BU_CHAIN_C_FOCUS : BU_CHAIN_C_BORDER, on ? 2 : 1);
-            p->text(p->ctx, BU_CHAIN_F_SMALL, v.stages[i].name, x + 4, CHAIN_TAB_Y + 6, tw - 8, 32,
+            p->text(p->ctx, BU_CHAIN_F_SMALL, v.stages[i].name, x + 4, CHAIN_TAB_Y + 4, tw - 8, 32,
                     BU_CHAIN_CENTER_ALIGN, on ? BU_CHAIN_C_TEXT : BU_CHAIN_C_SUB, 0);
             /* Status lamp: lit = processing, hollow = bypassed. Drawn, so no glyph is needed. */
-            p->box(p->ctx, x + tw / 2 - 14, CHAIN_TAB_Y + 48, 28, 8,
+            p->box(p->ctx, x + tw / 2 - 14, CHAIN_TAB_Y + 43, 28, 8,
                    st != 0 ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_NONE,
                    st != 0 ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_MUTED, 1);
             if (i + 1 < v.stage_count)
@@ -103,18 +113,18 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
                sel ? BU_CHAIN_C_FOCUS : BU_CHAIN_C_BORDER, sel ? 2 : 1);
         BuChainColor name_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_SUB);
         BuChainColor val_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_ACCENT);
-        p->text(p->ctx, BU_CHAIN_F_BODY, r->label, CHAIN_X + 22, y, 430, CHAIN_ROW_H,
+        p->text(p->ctx, BU_CHAIN_F_BODY, r->label, CHAIN_X + 20, y, 420, CHAIN_ROW_H,
                 BU_CHAIN_LEFT_ALIGN, name_col, 0);
         char val[96];
         if (sel && r->kind == BU_CHAIN_ROW_VALUE)
             snprintf(val, sizeof(val), "\xE2\x97\x82  %s  \xE2\x96\xB8", r->value);
         else
             snprintf(val, sizeof(val), "%s", r->value);
-        p->text(p->ctx, BU_CHAIN_F_BODY, val, CHAIN_X + 462, y, CHAIN_W - 484, CHAIN_ROW_H,
+        p->text(p->ctx, BU_CHAIN_F_BODY, val, CHAIN_X + 448, y, CHAIN_W - 468, CHAIN_ROW_H,
                 BU_CHAIN_RIGHT_ALIGN, val_col, 0);
     }
 
-    int help_y = CHAIN_ROW_Y + v.row_count * CHAIN_ROW_STEP + 8;
+    int help_y = CHAIN_ROW_Y + v.row_count * CHAIN_ROW_STEP + 6;
     int help_h = CHAIN_HELP_END - help_y;
     if ((v.help_title[0] || v.help[0]) && help_h >= 44) {
         if (help_h > 270) help_h = 270;
@@ -122,9 +132,10 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
         p->text(p->ctx, BU_CHAIN_F_SMALL, v.help_title, CHAIN_X + 20, help_y + 6, CHAIN_W - 40, 32,
                 BU_CHAIN_LEFT_ALIGN, BU_CHAIN_C_ACCENT, 0);
         if (help_h >= 76)
-            p->text(p->ctx, BU_CHAIN_F_SMALL, v.help, CHAIN_X + 20, help_y + 42, CHAIN_W - 40, help_h - 48,
+            p->text(p->ctx, BU_CHAIN_F_SMALL, v.help, CHAIN_X + 20, help_y + 40, CHAIN_W - 40, help_h - 44,
                     BU_CHAIN_LEFT_ALIGN, BU_CHAIN_C_SUB, 1);
     }
 
-    if (p->footer) p->footer(p->ctx, v.footer);
+    p->text(p->ctx, BU_CHAIN_F_SMALL, v.footer, CHAIN_X, CHAIN_FOOT_Y, CHAIN_W, 36,
+            BU_CHAIN_CENTER_ALIGN, BU_CHAIN_C_MUTED, 0);
 }

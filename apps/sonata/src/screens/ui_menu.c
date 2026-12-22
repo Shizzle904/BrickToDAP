@@ -402,7 +402,7 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         accent = platform_is_dim_mode();
         break;
     case M_SOUND:
-        snprintf(label, n, "%s", TR("音效面板 (MENU+Y)  \xE2\x80\xBA", "Sound Panel (MENU+Y)  \xE2\x80\xBA"));
+        snprintf(label, n, "%s", TR("音效面板 (MENU+START)  \xE2\x80\xBA", "Sound Panel (MENU+START)  \xE2\x80\xBA"));
         accent = engine_get_tube() || engine_get_crossfeed() || g_os_out_mode != OS_OUT_OFF ||
                  engine_get_replaygain_mode() != RG_OFF;
         break;
@@ -512,7 +512,7 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
     rows[n++] = (CtrlGuideRow){ 0, "START", "START", "从任意界面快速回到播放器界面 / 续播", "Return to Now Playing Screen / Resume" };
     rows[n++] = (CtrlGuideRow){ 0, "SELECT", "SELECT", "进入 / 退出暗屏模式 (双击 A 暂停)", "Toggle Dim Mode (2xA Pause)" };
     rows[n++] = (CtrlGuideRow){ 0, "MENU", "MENU", "打开功能设置与分类子菜单", "Open Settings & Submenus" };
-    rows[n++] = (CtrlGuideRow){ 0, "MENU + Y", "MENU + Y", "任意界面打开 / 收起音效面板", "Open / Close the Sound Panel Anywhere" };
+    rows[n++] = (CtrlGuideRow){ 0, "MENU + START", "MENU + START", "任意界面打开 / 收起音效面板", "Open / Close the Sound Panel Anywhere" };
     rows[n++] = (CtrlGuideRow){ 0, "5 秒静默", "5s Idle", "播放中无操作自动精简 UI，按任意键恢复", "Auto-minimal UI while playing; any key restores" };
     rows[n++] = (CtrlGuideRow){ 1, "曲库浏览与全局按键", "Library & Global Controls", "", "" };
     rows[n++] = (CtrlGuideRow){ 0, "B (主界面)", "B (Root)", "自动后台播放并回到 BrickToDAP 桌面", "Background play & return to desktop" };

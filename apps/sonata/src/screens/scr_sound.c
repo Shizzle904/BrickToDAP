@@ -1,5 +1,6 @@
 /*
- * SCR_SOUND: every audio setting on one signal-chain panel (libbrick_ui bu_chain).
+ * SCR_SOUND: every audio setting on one floating signal-chain popup (libbrick_ui bu_chain),
+ * drawn over the dimmed page it was opened from.
  * The stages are laid out in the order the audio really passes through them:
  * Tube H2 and crossfeed (decoder) -> oversampling -> loudness gain (output callback)
  * -> global ALSA EQ -> output route.
@@ -12,6 +13,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { ST_TUBE, ST_XFEED, ST_OS, ST_LOUD, ST_EQ, ST_OUT, ST_COUNT };
@@ -28,7 +30,7 @@ enum {
 
 enum {
     SPOP_TUBE_PRESET = 201, SPOP_MULT, SPOP_HEADROOM, SPOP_DSD, SPOP_RG, SPOP_BT_LOUD,
-    SPOP_EQ_TARGET, SPOP_EQ_PRESET, SPOP_ROUTE,
+    SPOP_EQ_TARGET, SPOP_EQ_PRESET, SPOP_ROUTE, SPOP_XF_FCUT, SPOP_XF_FEED,
     SPOP_TUBE_PARAM = 220 /* + parameter index */
 };
 
@@ -39,6 +41,10 @@ static int            s_eq_target;             /* 0 = follow route, 1 USB, 2 BT,
 static OsOutMode      s_os_last = OS_OUT_PCM;  /* engine restored by Y on the oversampling stage */
 static ReplayGainMode s_rg_last = RG_TRACK;    /* restored by Y on the loudness stage */
 static int            s_bt_last = 0;
+
+static int underneath_is_usb(void) {
+    return s_prev_scr == SCR_USB_AUDIO || s_prev_scr == SCR_USB_DAC_DETAIL;
+}
 
 static void flush_settings(void) {
     if (s_dirty) {
@@ -61,12 +67,13 @@ void sound_open(void) {
 }
 
 static void sound_leave(void) {
+    opt_popup_close();
     sound_panel_close();
     scr = (s_prev_scr == SCR_SOUND) ? SCR_GRID : s_prev_scr;
     dirty = 1;
 }
 
-/* MENU+Y */
+/* MENU+START */
 void sound_toggle(void) {
     if (scr == SCR_SOUND && !menu_open) sound_leave();
     else sound_open();
@@ -366,14 +373,14 @@ static void sound_build(void *user, int stage, int row, BuChainView *v) {
     default:       build_out(v); break;
     }
 
-    snprintf(v->title, sizeof(v->title), "%s", TR("音效面板 · 信号链", "Sound · Signal Chain"));
+    snprintf(v->title, sizeof(v->title), "%s", TR("音效面板", "Sound Panel"));
     if (have_route)
         snprintf(v->status, sizeof(v->status), TR("当前输出: %s", "Output: %s"), route_name(rst.effective));
     snprintf(v->footer, sizeof(v->footer), "%s%s%s",
-             TR("L1/R1 环节   左右 调节   L2/R2 大步   A 列表",
-                "L1/R1 Stage   L/R Adjust   L2/R2 Big   A List"),
-             states[stage < ST_COUNT ? stage : 0] >= 0 ? TR("   Y 旁路", "   Y Bypass") : "",
-             TR("   B 返回", "   B Back"));
+             TR("方向键选  L1/R1 切页  L2/R2 快切  A 子菜单",
+                "D-Pad Nav  L1/R1 Page  L2/R2 Quick  A Submenu"),
+             states[stage < ST_COUNT ? stage : 0] >= 0 ? TR("  Y 旁路", "  Y Bypass") : "",
+             TR("  B 关闭", "  B Close"));
 }
 
 /* ============================ edits ============================ */
@@ -387,6 +394,31 @@ static void tube_param_set(int i, double val) {
     p[i] = val;
     engine_set_tube_custom(p);
     engine_set_tube_preset(ENGINE_TUBE_CUSTOM);
+}
+
+/* Value lists for the two crossfeed numbers: whole range in coarse steps, Left/Right fine-tunes. */
+#define XF_FCUT_LO 300
+#define XF_FCUT_HI 2000
+#define XF_FCUT_POP 100
+#define XF_FEED_LO 10    /* tenths of a dB */
+#define XF_FEED_HI 150
+#define XF_FEED_POP 5
+
+static void open_xfeed_list(int id) {
+    static char lb[OPT_POPUP_MAX][32];
+    const char *opts[OPT_POPUP_MAX];
+    int is_cut = (id == R_XF_FCUT), fcut, feed, n = 0, cur = 0, best = 1 << 30;
+    engine_get_crossfeed_params(&fcut, &feed);
+    int lo = is_cut ? XF_FCUT_LO : XF_FEED_LO, hi = is_cut ? XF_FCUT_HI : XF_FEED_HI;
+    int step = is_cut ? XF_FCUT_POP : XF_FEED_POP, now = is_cut ? fcut : feed;
+    for (int x = lo; x <= hi && n < OPT_POPUP_MAX; x += step, n++) {
+        if (is_cut) snprintf(lb[n], sizeof lb[n], "%d Hz", x);
+        else        snprintf(lb[n], sizeof lb[n], "%d.%d dB", x / 10, x % 10);
+        opts[n] = lb[n];
+        if (abs(x - now) < best) { best = abs(x - now); cur = n; }
+    }
+    opt_popup_open(is_cut ? SPOP_XF_FCUT : SPOP_XF_FEED,
+                   is_cut ? TR("截止频率", "Cut Frequency") : TR("声道衰减", "Feed Level"), opts, n, cur);
 }
 
 /* Step of the value list popup: at most 25 entries (OPT_POPUP_MAX 32). */
@@ -556,6 +588,8 @@ static void sound_activate(void *user, int id) {
                        engine_get_tube_preset());
         break;
     }
+    case R_XF_FCUT:
+    case R_XF_FEED: open_xfeed_list(id); break;
     case R_OS_ENGINE: os_ui_open_engine_picker(); break;
     case R_OS_FILTER: os_ui_open_filter_picker(); break;
     case R_OS_MULT: {
@@ -586,7 +620,7 @@ static void sound_activate(void *user, int id) {
         if (os_check_tier_deficit(g_os_out_mode, g_os_filter, NULL, NULL, NULL, NULL)) {
             os_ui_recheck_tier();
         } else {
-            sound_panel_close();
+            sound_leave();   /* close the popup first, so Back from there does not reopen it */
             hw_screen_open(0);
         }
         break;
@@ -633,7 +667,9 @@ static void sound_activate(void *user, int id) {
         usbaudio_link_get_state(&ust);
         if (ust.daemon_alive && ust.connected) {
             flush_settings();
-            g_usb_prev_scr = SCR_SOUND;
+            /* Over a USB page, close the popup instead: returning to it would loop. */
+            if (underneath_is_usb()) sound_leave();
+            else g_usb_prev_scr = SCR_SOUND;
             open_usb_dac_detail();
         } else {
             ui_toast(TR("当前未接入 USB DAC", "No USB DAC connected"));
@@ -641,7 +677,10 @@ static void sound_activate(void *user, int id) {
         break;
     }
     case R_USB_SETUP:
-        if (usbaudio_link_daemon_alive()) {
+        if (underneath_is_usb()) {
+            sound_leave();
+            scr = SCR_USB_AUDIO;
+        } else if (usbaudio_link_daemon_alive()) {
             flush_settings();
             g_usb_prev_scr = SCR_SOUND;
             g_usb_sel = 0;
@@ -684,6 +723,16 @@ static void sound_popup_apply(int tag, int idx) {
         break;
     }
     case SPOP_ROUTE:     set_route(idx); break;
+    case SPOP_XF_FCUT:
+    case SPOP_XF_FEED: {
+        int fcut, feed;
+        engine_get_crossfeed_params(&fcut, &feed);
+        if (tag == SPOP_XF_FCUT) fcut = XF_FCUT_LO + XF_FCUT_POP * idx;
+        else                     feed = XF_FEED_LO + XF_FEED_POP * idx;
+        engine_set_crossfeed_params(fcut, feed);
+        s_dirty = 1;
+        break;
+    }
     }
 }
 
@@ -744,6 +793,7 @@ static SDL_Color chain_color(const SonataStyle *st, BuChainColor c) {
     case BU_CHAIN_C_BORDER:   return st->card_border;
     case BU_CHAIN_C_FOCUS:    return st->focus_ring;
     case BU_CHAIN_C_ACCENT:   return ACCENT;
+    case BU_CHAIN_C_MODAL:    return st->modal_bg;
     case BU_CHAIN_C_TEXT:     return WHITE;
     case BU_CHAIN_C_SUB:      return GRAY;
     default:                  return DIM;
@@ -775,32 +825,33 @@ static void paint_text(void *ctx, BuChainFont font, const char *s, int x, int y,
     draw_text_vcenter(f, s, S(ax), S(y), S(h), S(w), (int)align, c);
 }
 
-static void paint_header(void *ctx, const char *title, const char *status) {
-    (void)ctx;
-    draw_title_header(title, status);
-}
-
-static void paint_footer(void *ctx, const char *hint) {
-    (void)ctx;
-    draw_footer(hint);
+/* The page the popup was opened from, frozen under a scrim. */
+static void draw_underneath(const SonataStyle *st) {
+    if (s_prev_scr >= 0 && s_prev_scr < SCR_COUNT && s_prev_scr != SCR_SOUND && g_screens[s_prev_scr]) {
+        opt_popup_mute(1);          /* our own list popup must not be drawn by that page */
+        g_screens[s_prev_scr]->draw();
+        opt_popup_mute(0);
+    } else {
+        fill(0, 0, W, H, st->bg.r, st->bg.g, st->bg.b, 255);
+    }
+    anim = 0;                       /* nothing underneath keeps animating or scrolling */
+    anim_slow = 0;
+    g_marquee_next_ms = 0;
+    fill(0, 0, W, H, st->modal_scrim.r, st->modal_scrim.g, st->modal_scrim.b, st->scrim_alpha);
 }
 
 void draw_sound(void) {
     SonataStyle st;
     theme_get_style(&st);
-    anim = 0;
-    glow_target(pick_color(0x00DCFF));
-    glow_step();
-    fill(0, 0, W, H, st.bg.r, st.bg.g, st.bg.b, 255);
+    draw_underneath(&st);
 
-    BuChainPainter p = { &st, paint_box, paint_text, paint_header, paint_footer };
+    BuChainPainter p = { &st, paint_box, paint_text };
     bu_chain_draw(&s_chain, &s_ops, &p);
 
     if (menu_open) return;   /* the menu owns the popup layer then */
     os_ui_modal_draw(&st);
     if (opt_popup_is_open()) opt_popup_draw();
 }
-
 void sound_press(int bt) {
     if (opt_popup_is_open()) {
         int tag = opt_popup_tag(), chosen = -1;
@@ -822,6 +873,7 @@ void sound_press(int bt) {
     case BT_A:     key = BU_CHAIN_ACTIVATE; break;
     case BT_Y:     key = BU_CHAIN_BYPASS; break;
     case BT_X:     key = BU_CHAIN_RESET; break;
+    case BT_MENU:
     case BT_B:     key = BU_CHAIN_BACK; break;
     case BT_START:
         sound_panel_close();

@@ -88,7 +88,7 @@ void press(int bt) {
         menu_press(bt);
         return;
     }
-    if (bt == BT_MENU && scr != SCR_USB_AUDIO && scr != SCR_USB_DAC_DETAIL) { open_menu(); return; }
+    if (bt == BT_MENU && scr != SCR_USB_AUDIO && scr != SCR_USB_DAC_DETAIL && scr != SCR_SOUND) { open_menu(); return; }
     if (bt == BT_SELECT) {
         g_dim_last_a_ms = 0;
         set_dim_mode_with_eq(1);
@@ -133,7 +133,7 @@ static void handle_cmd_code(int code) {
         engine_snapshot(&s);
         osd_toast(s.paused ? TR("已暂停", "Paused") : TR("继续播放", "Playing"));
         break;
-    case 11: /* MENU+Y: sound panel */
+    case 11: /* MENU+START: sound panel */
         if (__atomic_load_n(&bg, __ATOMIC_ACQUIRE) || platform_is_screen_off() || platform_is_dim_mode() ||
             g_fn_hold_lock || g_poweroff_modal) break;
         sound_toggle();
@@ -539,7 +539,7 @@ static void *hotkey_main(void *a) {
                         } else {
                             if (e.value && menu_pending) menu_chorded = 1;
                             int menu_active = ((down & (1u << BT_MENU)) != 0) || menu_pending;
-                            if (menu_active && jsmap[BT_Y] == e.number) {
+                            if (menu_active && jsmap[BT_START] == e.number) {
                                 if (e.value && access(SONATA_OV_ACTIVE_PATH, F_OK) != 0) {
                                     SDL_Event sev; SDL_zero(sev);
                                     sev.type = ev_base;
@@ -583,7 +583,7 @@ static void *hotkey_main(void *a) {
                     }
                 }
                 if (!is_init && is_bg) {
-                    const unsigned pt_mask = (1u << BT_MENU) | (1u << BT_START);
+                    const unsigned pt_mask = (1u << BT_MENU) | (1u << BT_SELECT);
                     for (int k = 0; k < HK_N; k++) {
                         Hotkey *h = &hks[k];
                         if (k == HK_PAUSE && h->mask == pt_mask && pt_daemon_running()) {

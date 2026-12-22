@@ -43,7 +43,7 @@ static void text(void *c, BuChainFont f, const char *s, int x, int y, int w, int
 
 int main(void) {
     BuChainOps ops = { NULL, build, step, activate, bypass, reset };
-    BuChainPainter p = { NULL, box, text, NULL, NULL };
+    BuChainPainter p = { NULL, box, text };
     BuChain c;
     memset(&c, 0, sizeof(c));
 
@@ -79,7 +79,7 @@ int main(void) {
 
     g_rows[0] = BU_CHAIN_MAX_ROWS; g_low = 0;
     bu_chain_draw(&c, &ops, &p);
-    assert(g_low <= 728);                                                    /* clear of the footer bar */
+    assert(g_low <= 748);                                                    /* inside the popup */
 
     assert(bu_chain_key(&c, &ops, BU_CHAIN_BACK) == 1);
     puts("test_chain: OK");

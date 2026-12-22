@@ -301,6 +301,7 @@ int  opt_popup_is_open(void);
 int  opt_popup_tag(void);
 void opt_popup_close(void);
 void opt_popup_draw(void);
+void opt_popup_mute(int on);
 int  opt_popup_press(int bt, int *out_idx); /* 1=confirmed, -1=cancelled, 0=nav */
 
 /* ui/art_loader.c (P7: worker-side pixel ops, upload cap, O(150) LRU) */

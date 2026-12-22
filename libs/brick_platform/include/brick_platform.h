@@ -109,10 +109,11 @@ typedef struct {
     int              value;
 } BpInputEvent;
 
-/* Background global hotkeys (MENU + SELECT is strictly reserved for Stock OSD!) */
+/* Background global hotkeys. MENU + SELECT is also the stock OSD's shortcut: act on it only
+ * while brick_osd has that OSD frozen. */
 typedef enum {
     BP_HK_NONE = 0,
-    BP_HK_OVERLAY_MENU /* MENU + START */
+    BP_HK_OVERLAY_MENU /* MENU + SELECT */
 } BpBgHotkey;
 
 /* Decision A3: FN toggle switch & F1/F2 user-configurable actions */
