@@ -9,6 +9,10 @@ BALOGF="/tmp/btaudio_bluealsa.log"
 STATEF="/tmp/btaudio_state.json"
 RTDIR="/tmp/btaudio_rt"
 ARGS_ENV="/tmp/btaudio_args.env"
+# Present only while the radio is a receiver (phone -> Brick). Lives in /tmp: a reboot ends it.
+ROLEF="/tmp/btaudio_role"
+ROLE_SAVE="/tmp/btaudio_role.save"
+SINK_CONF="/mnt/SDCARD/System/bricktodap/btsink.conf"
 
 BIN_HD="$APPDIR/bin/bluealsa-hd"
 BIN_CLI="$APPDIR/bin/bluealsa-cli"
@@ -110,6 +114,15 @@ ensure_bt_bondable() {
     fi
 }
 
+is_sink() {
+    [ -f "$ROLEF" ]
+}
+
+sink_conf() {
+    v=$(sed -n "s/^$1=//p" "$SINK_CONF" 2>/dev/null | head -n 1 | tr -d '\r')
+    printf '%s' "${v:-$2}"
+}
+
 stage_bt_main_conf() {
     mkdir -p "$RTDIR"
     cat > "$RTDIR/main.conf.tmp" <<'EOF'
@@ -132,6 +145,10 @@ ReconnectAttempts=3
 ReconnectIntervals=2,4,8
 AutoEnable=true
 EOF
+    # A phone only offers to play to something that calls itself a loudspeaker.
+    if is_sink; then
+        sed -i "s/^Class = .*/Class = $(sink_conf class 0x000414)/" "$RTDIR/main.conf.tmp"
+    fi
     chmod 644 "$RTDIR/main.conf.tmp"
     if [ -f "$RTDIR/main.conf" ] && cmp -s "$RTDIR/main.conf.tmp" "$RTDIR/main.conf" 2>/dev/null; then
         rm -f "$RTDIR/main.conf.tmp"
@@ -258,6 +275,19 @@ case "$1" in
 esac
 EXTRA_ARGS="-c LDAC -c aptX-HD -c aptX -c AAC -c SBC --ldac-quality=standard --ldac-abr --sbc-quality=xq+ --aac-afterburner --a2dp-volume"
 [ -f /tmp/btaudio_args.env ] && . /tmp/btaudio_args.env
+if [ -f /tmp/btaudio_role ]; then
+    # keymon always asks for a2dp-source; swap it while we are a receiver.
+    n=$#
+    while [ "$n" -gt 0 ]; do
+        a=$1
+        shift
+        [ "$a" = a2dp-source ] && a=a2dp-sink
+        set -- "$@" "$a"
+        n=$((n - 1))
+    done
+    EXTRA_ARGS="$(sed -n 's/^args=//p' /mnt/SDCARD/System/bricktodap/btsink.conf 2>/dev/null | head -n 1 | tr -d '\r')"
+    [ -n "$EXTRA_ARGS" ] || EXTRA_ARGS="-c SBC -c AAC -c aptX -c aptX-HD"
+fi
 if [ -f /tmp/btaudio_bluealsa.log ] && [ "$(wc -c < /tmp/btaudio_bluealsa.log 2>/dev/null || echo 0)" -gt 262144 ]; then
     mv -f /tmp/btaudio_bluealsa.log /tmp/btaudio_bluealsa.log.old 2>/dev/null || true
 fi
@@ -361,6 +391,7 @@ connect_bt_mac_retry() {
 }
 
 reconnect_bt_macs() {
+    is_sink && return 0     # never call headphones while receiving
     macs="$1"
     if [ -z "$macs" ] && [ -r /tmp/btdev_addr ]; then
         macs="$(cat /tmp/btdev_addr 2>/dev/null | tr -d '\r\n ')"
@@ -541,6 +572,90 @@ uninstall_hook() {
     return 0
 }
 
+# Accept and trust the phone: there is no keyboard to confirm a pairing with. The "yes" lines
+# only flow while the handheld is discoverable.
+sink_agent() {
+    window=$(sink_conf discoverable_s 180)
+    (
+        trap '' HUP
+        {
+            echo "agent off"
+            echo "agent NoInputNoOutput"
+            echo "default-agent"
+            echo "pairable on"
+            echo "discoverable on"
+            t=0
+            while [ -f "$ROLEF" ]; do
+                [ "$t" -lt "$window" ] && echo "yes"
+                sleep 2
+                t=$((t + 2))
+            done
+            echo "discoverable off"
+            echo "quit"
+        } | bluetoothctl >/dev/null 2>&1
+    ) >/dev/null 2>&1 < /dev/null &
+    (
+        trap '' HUP
+        while [ -f "$ROLEF" ]; do
+            for m in $(bluetoothctl paired-devices < /dev/null 2>/dev/null | awk '$1 == "Device" {print $2}'); do
+                bluetoothctl info "$m" < /dev/null 2>/dev/null | grep -q "Connected: yes" && bluetoothctl trust "$m" >/dev/null 2>&1 < /dev/null
+            done
+            sleep 3
+        done
+    ) >/dev/null 2>&1 < /dev/null &
+}
+
+role_sink() {
+    is_sink && return 0
+    command -v bluetoothctl >/dev/null 2>&1 || return 3
+    hooked=0
+    is_mounted "$TGT_BIN" && hooked=1
+    bt_was=$(cat /sys/class/rfkill/rfkill0/state 2>/dev/null || echo 0)
+    if [ "$bt_was" != "1" ]; then
+        bt_toggle on
+        i=0
+        while [ "$i" -lt 80 ]; do
+            [ "$(cat /sys/class/rfkill/rfkill0/state 2>/dev/null)" = "1" ] && ps | grep -q '[b]luetoothd' && break
+            i=$((i + 1))
+            sleep 0.1
+        done
+        [ "$i" -lt 80 ] || { bt_toggle off; return 2; }
+    fi
+    prev="$(get_connected_bt_macs)"
+    echo "$hooked $bt_was" > "$ROLE_SAVE"
+    echo "$prev" > "$ROLE_SAVE.macs"
+    echo sink > "$ROLEF"
+    for m in $prev; do bluetoothctl disconnect "$m" >/dev/null 2>&1 < /dev/null; done
+    install_hook || { role_source; return 4; }
+    sink_agent
+    log_msg "Receiver role on"
+    return 0
+}
+
+role_source() {
+    is_sink || return 0
+    rm -f "$ROLEF"
+    hooked=1
+    bt_was=1
+    [ -r "$ROLE_SAVE" ] && read -r hooked bt_was < "$ROLE_SAVE"
+    prev="$(cat "$ROLE_SAVE.macs" 2>/dev/null)"
+    for m in $(get_connected_bt_macs); do bluetoothctl disconnect "$m" >/dev/null 2>&1 < /dev/null; done
+    bluetoothctl discoverable off >/dev/null 2>&1 < /dev/null || true
+    if [ "$hooked" = "1" ]; then
+        install_hook || true
+    else
+        uninstall_hook || true
+    fi
+    if [ "$bt_was" != "1" ]; then
+        bt_toggle off
+    elif [ -n "$prev" ]; then
+        reconnect_bt_macs "$prev"
+    fi
+    rm -f "$ROLE_SAVE" "$ROLE_SAVE.macs"
+    log_msg "Receiver role off"
+    return 0
+}
+
 do_start() {
     silence_serial_printk
     ensure_bt_bondable
@@ -626,10 +741,18 @@ case "$1" in
     bt_off)           bt_toggle off ;;
     has_connected)    [ -n "$(get_connected_bt_macs)" ] && exit 0 || exit 1 ;;
     reconnect)        reconnect_bt_macs "" ;;
+    role)
+        acquire_lock
+        case "$2" in
+            sink)   role_sink ;;
+            source) role_source ;;
+            *)      is_sink && echo sink || echo source ;;
+        esac
+        ;;
     boot)             acquire_lock; do_boot ;;
     status)           cat "$STATEF" 2>/dev/null || echo '{"connected":false}' ;;
     *)
-        echo "Usage: $0 {start|stop|restart|ensure_started|reload|install_hook|uninstall_hook|restart_bluealsa|bt_on|bt_off|has_connected|reconnect|boot|status}"
+        echo "Usage: $0 {start|stop|restart|ensure_started|reload|install_hook|uninstall_hook|restart_bluealsa|bt_on|bt_off|has_connected|reconnect|role sink|source|boot|status}"
         exit 1
         ;;
 esac

@@ -20,6 +20,8 @@ RC=$?
 
 # Does nothing after a normal exit; after a crash it gives the USB port back.
 sh ./dac.sh off >>/tmp/brick_dac.log 2>&1
+BTCTL=$SYS/bricktodap/daemons/btaudio/scripts/daemon.sh
+[ -f /tmp/btaudio_role ] && sh "$BTCTL" role source >>/tmp/brick_dac.log 2>&1
 rm -f /tmp/usbeq_app_dac.bin
 [ -n "$PRINTK" ] && echo "$PRINTK" > /proc/sys/kernel/printk 2>/dev/null
 exit $RC

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "engine.h"
 #include "asrc.h"
+#include "btsink.h"
 #include "crossfeed.h"
 #include "os_engine.h"
 #include "tube_h2.h"
@@ -58,6 +59,8 @@ static int        s_stale;                  /* a dropout just happened: what pil
 static float     *s_f_asrc, *s_f_os;
 static int32_t   *s_i_out;
 static int        s_cap_asrc, s_cap_os;
+static int        s_target_ms = TARGET_MS;  /* larger for Bluetooth, whose packets arrive in bursts */
+static int        s_bt_on;                  /* the radio is in the receiver role */
 
 static long long now_ms(void) {
     struct timespec t;
@@ -114,8 +117,17 @@ static void capture_close(void) {
 static int capture_open(void) {
     snd_pcm_format_t f = s_in_bits == 16 ? SND_PCM_FORMAT_S16_LE : s_in_bits == 24 ? SND_PCM_FORMAT_S24_3LE
                                                                                   : SND_PCM_FORMAT_S32_LE;
-    if (snd_pcm_open(&s_cap, "hw:UAC2Gadget,0", SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0) { s_cap = NULL; return -1; }
-    if (pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, 100000) < 0 || snd_pcm_start(s_cap) < 0) {
+    char dev[80] = "hw:UAC2Gadget,0";
+    unsigned buffer_us = 100000;
+    if (s_mode == DAC_MODE_BT) {
+        BtSinkInfo bt;
+        btsink_info(&bt);
+        if (!bt.rate) return -1;
+        snprintf(dev, sizeof(dev), "bluealsa_direct:DEV=%s,PROFILE=a2dp", bt.mac);
+        buffer_us = 200000;
+    }
+    if (snd_pcm_open(&s_cap, dev, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0) { s_cap = NULL; return -1; }
+    if (pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, buffer_us) < 0 || snd_pcm_start(s_cap) < 0) {
         capture_close();
         return -1;
     }
@@ -169,14 +181,14 @@ static void set_start_level(void) {
     snd_pcm_sw_params_t *sw;
     snd_pcm_sw_params_alloca(&sw);
     if (snd_pcm_sw_params_current(s_out, sw) < 0) return;
-    snd_pcm_sw_params_set_start_threshold(s_out, sw, (snd_pcm_uframes_t)(s_out_rate / 1000 * TARGET_MS + 1));
+    snd_pcm_sw_params_set_start_threshold(s_out, sw, (snd_pcm_uframes_t)(s_out_rate / 1000 * s_target_ms + 1));
     snd_pcm_sw_params(s_out, sw);
 }
 
 static void prefill(void) {
     static const char zero[4096];
     int size = s_out_bits == 32 ? 8 : 4;
-    for (int left = s_out_rate / 1000 * TARGET_MS; left > 0;) {
+    for (int left = s_out_rate / 1000 * s_target_ms; left > 0;) {
         int n = left < (int)sizeof(zero) / size ? left : (int)sizeof(zero) / size;
         if (snd_pcm_writei(s_out, zero, (snd_pcm_uframes_t)n) < 0) return;
         left -= n;
@@ -425,10 +437,24 @@ static void *audio_thread(void *arg) {
             publish(0);
             usb_state(DAC_USB_STARTING, 0);
             pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });   /* the script inherits it */
-            char a[48];
-            snprintf(a, sizeof(a), "on %s %d %d", s_mode == DAC_MODE_KEYS ? "keys" : s_mode == DAC_MODE_BOTH ? "both" : "dac", s_in_rate, s_in_bits / 8);
-            int rc = gadget(a);
-            if (rc == 0 && s_mode != DAC_MODE_KEYS && capture_open() != 0) rc = 98;
+            int rc;
+            if (s_mode == DAC_MODE_BT) {
+                BtSinkCfg bc;
+                btsink_config(&bc);
+                s_target_ms = bc.buffer_ms;
+                (void)gadget("off");        /* the USB port is not used */
+                rc = btsink_start();
+                s_bt_on = 1;                /* even a failed start may need undoing */
+                s_in_rate = 44100;          /* until the phone says otherwise */
+                s_in_bits = 32;
+            } else {
+                if (s_bt_on) { btsink_stop(); s_bt_on = 0; }
+                s_target_ms = TARGET_MS;
+                char a[48];
+                snprintf(a, sizeof(a), "on %s %d %d", s_mode == DAC_MODE_KEYS ? "keys" : s_mode == DAC_MODE_BOTH ? "both" : "dac", s_in_rate, s_in_bits / 8);
+                rc = gadget(a);
+                if (rc == 0 && s_mode != DAC_MODE_KEYS && capture_open() != 0) rc = 98;
+            }
             usb_state(rc ? DAC_USB_FAILED : DAC_USB_READY, rc);
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
             sound_apply(1);
@@ -444,7 +470,27 @@ static void *audio_thread(void *arg) {
         if (t >= next_poll) {
             next_poll = t + 500;
             if (route_poll()) reload = 1;
-            int con = host_connected();
+            int con;
+            if (s_mode == DAC_MODE_BT) {
+                BtSinkInfo bt;
+                btsink_info(&bt);
+                con = bt.mac[0] != 0;
+                /* The phone left, or changed codec: start over with the new rate. */
+                if (s_cap && bt.rate != s_in_rate) {
+                    capture_close();
+                    output_close();
+                    receiving = 0;
+                }
+                if (!s_cap && bt.rate && s_bt_on) {
+                    s_in_rate = bt.rate;
+                    if (capture_open() == 0) {
+                        sound_apply(1);
+                        usb_state(DAC_USB_READY, 0);
+                    }
+                }
+            } else {
+                con = host_connected();
+            }
             pthread_mutex_lock(&g.mu);
             g.st.connected = con;
             pthread_mutex_unlock(&g.mu);
@@ -458,6 +504,13 @@ static void *audio_thread(void *arg) {
         snd_pcm_sframes_t n = snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want);
         t = now_ms();
         if (n < 0 && n != -EAGAIN) {
+            if (s_mode == DAC_MODE_BT && n != -EPIPE) {     /* the link went away: reopen from the poll */
+                capture_close();
+                output_close();
+                receiving = 0;
+                publish(0);
+                continue;
+            }
             if (snd_pcm_recover(s_cap, (int)n, 1) < 0 || snd_pcm_start(s_cap) < 0) usleep(20000);
             continue;
         }
@@ -476,7 +529,7 @@ static void *audio_thread(void *arg) {
         if (!s_out) continue;
         if (n <= 0) {
             if (t - last_data > OUT_LINGER_MS) { output_close(); publish(0); continue; }
-            if (t - last_data < 20 && out_ms() > TARGET_MS / 2) continue;
+            if (t - last_data < 20 && out_ms() > s_target_ms / 2) continue;
             /* The stream stopped: keep the output alive on silence, at the level it had. */
             n = 0;
             while (n == 0) {
@@ -505,6 +558,7 @@ static void *audio_thread(void *arg) {
     capture_close();
     output_close();
     pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });
+    if (s_bt_on) { btsink_stop(); s_bt_on = 0; }
     (void)gadget("off");
     return NULL;
 }

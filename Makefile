@@ -239,6 +239,12 @@ host-tests:
 		tests/test_charge_limit.c daemons/powertuner/src/charge_limit.c \
 		-o $(OUT_DIR)/tests/test_charge_limit
 	@$(OUT_DIR)/tests/test_charge_limit
+	@echo "[HOST_CC] tests/test_btparse.c -> $(OUT_DIR)/tests/test_btparse"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/dac/src \
+		tests/test_btparse.c apps/dac/src/btparse.c \
+		-o $(OUT_DIR)/tests/test_btparse
+	@$(OUT_DIR)/tests/test_btparse
 	@echo "[HOST_CC] tests/test_storage.c -> $(OUT_DIR)/tests/test_storage"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/sonata/src/library -Ilibs/brick_ipc/include \
@@ -312,7 +318,7 @@ host-tests:
 		echo "[HOST_CC] tests/test_dac_engine.c -> $(OUT_DIR)/tests/test_dac_engine"; \
 		$(HOST_CC) $(HOST_CFLAGS) -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
 			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include tests/test_dac_engine.c tests/os_r8b_host_stub.c \
-			apps/dac/src/engine.c apps/dac/src/asrc.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
+			apps/dac/src/engine.c apps/dac/src/asrc.c apps/dac/src/btsink.c apps/dac/src/btparse.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
 			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
 			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
 		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \

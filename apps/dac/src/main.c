@@ -2,6 +2,7 @@
 /* DAC mode: the handheld is a USB sound card for a computer, played through our own sound chain,
  * and optionally a media remote / keyboard for it. */
 #include "engine.h"
+#include "btsink.h"
 #include "panel.h"
 #include "remote.h"
 #include "brick_ipc.h"
@@ -27,6 +28,10 @@ static const int k_bits[] = { 16, 24, 32 };
 static DacCfg    s_cfg = { DAC_MODE_SOUND, 96000, 24, REMOTE_MEDIA };
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
+static BtSinkInfo s_bt;
+
+static int bt_mode(void) { return s_cfg.mode == DAC_MODE_BT; }
+static int has_keys(void) { return s_cfg.mode == DAC_MODE_BOTH || s_cfg.mode == DAC_MODE_KEYS; }
 
 static BuColor mix(BuColor a, BuColor b, float t) {
     return (BuColor){ (uint8_t)(a.r + (b.r - a.r) * t), (uint8_t)(a.g + (b.g - a.g) * t), (uint8_t)(a.b + (b.b - a.b) * t), 255 };
@@ -144,6 +149,26 @@ static void draw_keys(int x, int y) {
     }
 }
 
+/* What the phone says is playing, over AVRCP. */
+static void draw_track(int x, int y, int w) {
+    const BtTrack *t = &s_bt.track;
+    BuColor text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    bu_draw_text(BU_FONT_L, t->title[0] ? t->title : bu_tr("手机没有提供曲目信息", "No track info from the phone"), x, y, w, BU_ALIGN_LEFT,
+                 t->title[0] ? text : sub);
+    bu_draw_text(BU_FONT_M, t->artist, x, y + 46, w, BU_ALIGN_LEFT, sub);
+    bu_draw_text(BU_FONT_XS, t->album, x, y + 84, w, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT_MUTED));
+    if (!t->duration_ms) return;
+    unsigned pos = t->position_ms < t->duration_ms ? t->position_ms : t->duration_ms;
+    bu_fill_round_rect(x, y + 122, w, 8, 4, bu_theme_color(BU_COL_PROG_TRACK));
+    int done = (int)((double)pos / t->duration_ms * w);
+    if (done > 8) bu_fill_round_rect(x, y + 122, done, 8, 4, bu_theme_color(BU_COL_ACCENT));
+    char a[16], b[16];
+    snprintf(a, sizeof(a), "%u:%02u", pos / 60000, pos / 1000 % 60);
+    snprintf(b, sizeof(b), "%u:%02u", t->duration_ms / 60000, t->duration_ms / 1000 % 60);
+    bu_draw_text(BU_FONT_XS, a, x, y + 138, 120, BU_ALIGN_LEFT, sub);
+    bu_draw_text(BU_FONT_XS, b, x + w - 120, y + 138, 120, BU_ALIGN_RIGHT, sub);
+}
+
 static void draw_playing(void) {
     BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
     BuColor border = bu_theme_color(BU_COL_CARD_BORDER);
@@ -156,6 +181,10 @@ static void draw_playing(void) {
         meter(53, 100, 506, 190, s_needle[0], "L");
         meter(53, 302, 506, 190, s_needle[1], "R");
         draw_keys(57, 506);
+    } else if (bt_mode()) {
+        meter(53, 100, 506, 190, s_needle[0], "L");
+        meter(53, 302, 506, 190, s_needle[1], "R");
+        draw_track(57, 506, 498);
     } else {
         meter(53, 108, 506, 276, s_needle[0], "L");
         meter(53, 400, 506, 276, s_needle[1], "R");
@@ -163,13 +192,16 @@ static void draw_playing(void) {
 
     const char *head = s_st.muted ? bu_tr("已静音", "Muted")
                      : s_st.receiving && still() ? bu_tr("正在接收 · 高采样，画面静止", "Receiving, still screen (high rate)")
-                     : s_st.receiving ? bu_tr("正在接收电脑音频", "Receiving from computer")
-                                      : bu_tr("已连接，电脑没有播放", "Connected, nothing playing");
+                     : s_st.receiving ? (bt_mode() ? bu_tr("正在接收手机音频", "Receiving from phone")
+                                                   : bu_tr("正在接收电脑音频", "Receiving from computer"))
+                     : bt_mode() ? bu_tr("已连接，手机没有播放", "Connected, nothing playing")
+                                 : bu_tr("已连接，电脑没有播放", "Connected, nothing playing");
     bu_draw_text(BU_FONT_S, head, 612, 84, 384, BU_ALIGN_LEFT, s_st.muted ? bu_theme_color(BU_COL_WARN) : s_st.receiving ? accent : sub);
     rate_text(s_st.in_rate, b, sizeof(b));
     int w = big_text(b, 612, 112, text);
     bu_draw_text(BU_FONT_L, "kHz", 612 + w + 14, 154, 100, BU_ALIGN_LEFT, text);
-    snprintf(b, sizeof(b), bu_tr("%d 位 · 立体声", "%d-bit stereo"), s_st.in_bits);
+    if (bt_mode()) snprintf(b, sizeof(b), bu_tr("蓝牙 %s · 立体声", "Bluetooth %s stereo"), s_bt.codec);
+    else snprintf(b, sizeof(b), bu_tr("%d 位 · 立体声", "%d-bit stereo"), s_st.in_bits);
     bu_draw_text(BU_FONT_M, b, 612, 218, 384, BU_ALIGN_LEFT, sub);
 
     bu_fill_rect(612, 270, 384, 1, border);
@@ -213,6 +245,32 @@ static void draw_remote(void) {
         bu_draw_round_outline(x, y, 452, 80, 14, 1, bu_theme_color(BU_COL_CARD_BORDER));
         bu_draw_text_vcenter(BU_FONT_M, h[i].btn, x + 24, y, 80, 130, BU_ALIGN_LEFT, accent);
         bu_draw_text_vcenter(BU_FONT_M, bu_tr(h[i].zh, h[i].en), x + 160, y, 80, 272, BU_ALIGN_LEFT, text);
+    }
+}
+
+static void draw_waiting_bt(void) {
+    BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    int failed = s_st.usb == DAC_USB_FAILED;
+    bu_draw_text(BU_FONT_XL, failed ? bu_tr("蓝牙接收没有启动", "Receiver did not start")
+                             : s_st.usb == DAC_USB_STARTING ? bu_tr("正在切换蓝牙…", "Switching Bluetooth...")
+                                                            : bu_tr("等待手机连接", "Waiting for a phone"),
+                 96, 150, 832, BU_ALIGN_LEFT, text);
+    if (failed) {
+        char b[200];
+        snprintf(b, sizeof(b), bu_tr("请确认「蓝牙」组件已安装、蓝牙可以打开（代码 %d）。按 A 重试。",
+                                     "Check that the Bluetooth component is installed and Bluetooth works (code %d). A retries."), s_st.usb_error);
+        bu_draw_text_wrap(BU_FONT_M, b, 96, 240, 832, 240, BU_ALIGN_LEFT, sub);
+        return;
+    }
+    const char *const step[3] = { bu_tr("在手机上打开蓝牙设置", "Open Bluetooth settings on the phone"),
+                                  bu_tr("选择「BrickToDAP」配对或连接", "Pair or connect \"BrickToDAP\""),
+                                  bu_tr("开始播放，声音会经过音效再输出", "Play; the sound goes through the sound chain") };
+    for (int i = 0; i < 3; i++) {
+        int y = 260 + i * 80;
+        char n[2] = { (char)('1' + i), 0 };
+        bu_draw_ring(118, y + 20, 22, 2, accent);
+        bu_draw_text_vcenter(BU_FONT_S, n, 96, y - 2, 44, 44, BU_ALIGN_CENTER, accent);
+        bu_draw_text_vcenter(BU_FONT_M, step[i], 162, y - 2, 44, 766, BU_ALIGN_LEFT, text);
     }
 }
 
@@ -287,9 +345,9 @@ static int index_of(const int *a, int n, int v) {
 static void menu_open(void) {
     static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
     const char *bits[] = { bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
-    const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only") };
+    const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only"), bu_tr("蓝牙接收", "Bluetooth in") };
     bu_menu_init(&s_menu, bu_tr("DAC 模式", "DAC Mode"));
-    bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, 3, s_cfg.mode);
+    bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, DAC_MODE_COUNT, s_cfg.mode);
     bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
     bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
     const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
@@ -389,6 +447,10 @@ int main(void) {
     bp_poll_sys_status(&sys);
     BuModal power = { 0 }, leave = { 0 };
     uint32_t last_sys = bp_now_ms(), last_poll = 0, repeat_at = 0;
+    uint32_t linked_ms = bp_now_ms();
+    int held_awake = 1;
+    BtSinkCfg bt_cfg;
+    btsink_config(&bt_cfg);
     int held = -1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
 
     while (running && !g_quit) {
@@ -396,7 +458,7 @@ int main(void) {
         int visible = !bp_is_screen_off() && !bp_dim_is_active();
         int popup = panel_is_open() || s_menu.open || power.open || leave.open;
         int meters = visible && !popup && s_st.connected && s_cfg.mode != DAC_MODE_KEYS && !still();
-        int remote = s_cfg.mode != DAC_MODE_SOUND && s_st.connected && !popup && !bp_is_screen_off();
+        int remote = has_keys() && s_st.connected && !popup && !bp_is_screen_off();
         if (remote) remote_tick();
         else remote_release();
         engine_set_metering(meters && s_st.receiving);
@@ -428,6 +490,18 @@ int main(void) {
         if (memcmp(&cmp, &s_st, sizeof(st)) != 0) dirty = 1;
         if (st.dropouts != s_st.dropouts) fprintf(stderr, "dropout %u (queued %.1f ms, %.0f ppm)\n", st.dropouts, st.queued_ms, st.ppm);
         s_st = st;
+        BtSinkInfo bt;
+        btsink_info(&bt);
+        if (memcmp(&bt, &s_bt, sizeof(bt)) != 0) dirty = 1;
+        s_bt = bt;
+        /* A receiver nobody is connected to must not keep the handheld up all night. */
+        if (!bt_mode() || s_st.connected) linked_ms = now;
+        int awake = now - linked_ms < (uint32_t)bt_cfg.idle_min * 60000u;
+        if (awake != held_awake) {
+            if (awake) bp_keep_awake_acquire("dac");
+            else bp_keep_awake_release("dac");
+            held_awake = awake;
+        }
         cpu_floor();
         if (now - last_poll >= 1000u) { last_poll = now; panel_poll(); }
         if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); if (!still()) dirty = 1; }
@@ -463,6 +537,8 @@ int main(void) {
                     bu_screen_off();
                     (void)bp_system_deep_sleep();
                     bp_keep_awake_acquire("dac");
+                    held_awake = 1;                 /* woken by hand: the idle time starts again */
+                    linked_ms = bp_now_ms();
                     engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits);
                 }
             } else if (leave.open) {
@@ -475,6 +551,8 @@ int main(void) {
                 if (menu_input(ev)) running = 0;
             } else if (ev->kind == BP_EV_MENU_START) {
                 panel_open();
+            } else if (bt_mode() && ev->kind == BP_EV_DIR_PRESS && (ev->btn == BP_BTN_LEFT || ev->btn == BP_BTN_RIGHT)) {
+                btsink_command(ev->btn == BP_BTN_LEFT ? BTSINK_PREV : BTSINK_NEXT);
             } else if (remote && remote_input((RemoteLayout)s_cfg.keys, ev)) {
                 dirty = was_dirty;      /* nothing on screen changes */
             } else if (ev->kind == BP_EV_PRESS) {
@@ -482,11 +560,14 @@ int main(void) {
                 else if (remote) continue;
                 else if (ev->btn == BP_BTN_Y) panel_next_route();
                 else if (ev->btn == BP_BTN_A && s_st.usb == DAC_USB_FAILED) { engine_stop(); engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits); }
+                else if (ev->btn == BP_BTN_A && bt_mode()) btsink_command(BTSINK_PLAY_PAUSE);
+                else if (ev->btn == BP_BTN_X && bt_mode()) engine_set_muted(!s_st.muted);
                 else if (ev->btn == BP_BTN_A) engine_set_muted(!s_st.muted);
                 else if (ev->btn == BP_BTN_B) {
                     if (!s_st.receiving) running = 0;
                     else bu_modal_open(&leave, BU_MODAL_CONFIRM, bu_tr("退出 DAC 模式？", "Leave DAC mode?"),
-                                       bu_tr("电脑正在播放，退出后声音会回到电脑自己的设备。", "The computer is playing; its sound will move to another device."),
+                                       bt_mode() ? bu_tr("手机正在播放，退出后蓝牙连接会断开。", "The phone is playing; it will be disconnected.")
+                                                 : bu_tr("电脑正在播放，退出后声音会回到电脑自己的设备。", "The computer is playing; its sound will move to another device."),
                                        bu_tr("退出", "Leave"), bu_tr("取消", "Cancel"));
                 }
             }
@@ -516,8 +597,13 @@ int main(void) {
         int playing = s_st.usb == DAC_USB_READY && s_st.connected;
         BuHintItem h[6];
         int nh = 0;
-        int control = playing && s_cfg.mode != DAC_MODE_SOUND;
+        int control = playing && has_keys();
         if (control) {}                 /* the page itself lists the buttons */
+        else if (playing && bt_mode()) {
+            h[nh++] = (BuHintItem){ "A", bu_tr("播放 / 暂停", "Play / Pause") };
+            h[nh++] = (BuHintItem){ "< >", bu_tr("切歌", "Track") };
+            h[nh++] = (BuHintItem){ "X", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
+        }
         else if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
         else if (s_st.usb == DAC_USB_FAILED) h[nh++] = (BuHintItem){ "A", bu_tr("重试", "Retry") };
         if (!control && s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
@@ -528,6 +614,7 @@ int main(void) {
         (void)bu_anim_take_pending();
         if (playing && s_cfg.mode == DAC_MODE_KEYS) draw_remote();
         else if (playing) draw_playing();
+        else if (bt_mode()) draw_waiting_bt();
         else draw_waiting();
         panel_draw();
         if (s_menu.open) bu_menu_render(&s_menu, now);
@@ -540,7 +627,7 @@ int main(void) {
     }
 
     if (!poweroff && !bp_is_screen_off()) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
-    if (!bp_is_screen_off()) farewell(bu_tr("正在断开电脑…", "Disconnecting..."));
+    if (!bp_is_screen_off()) farewell(bt_mode() ? bu_tr("正在切回耳机模式…", "Restoring Bluetooth...") : bu_tr("正在断开电脑…", "Disconnecting..."));
     bi_powertuner_audio_floor(0, 0);
     remote_release();
     engine_stop();

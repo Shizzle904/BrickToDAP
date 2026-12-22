@@ -14,7 +14,7 @@ CFLAGS := $(BASE_CFLAGS) \
 	-I$(ROOT_DIR)/libs/brick_ipc/include
 
 LIB_FILES := $(addprefix $(OUT_DIR)/lib/lib,brick_audio.a brick_ui.a brick_platform.a brick_ipc.a)
-OBJS := $(addprefix $(OBJ_DIR)/,main.o panel.o engine.o remote.o asrc.o snd_ovr.o)
+OBJS := $(addprefix $(OBJ_DIR)/,main.o panel.o engine.o remote.o asrc.o btsink.o btparse.o snd_ovr.o)
 
 .PHONY: all package
 
