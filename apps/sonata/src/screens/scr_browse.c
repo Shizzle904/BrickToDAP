@@ -78,7 +78,7 @@ int song_of(const View *v, int i) {
 static int album_rep(int a) {
     if (a < 0 || a >= g_nalbums || g_albums[a].n <= 0) return -1;
     Album *A = &g_albums[a];
-    while (A->rep + 1 < A->n && th_state[A->songs[A->rep]] == 3) A->rep++;
+    while (A->rep + 1 < A->n && art_missing(A->songs[A->rep])) A->rep++;
     return A->songs[A->rep];
 }
 

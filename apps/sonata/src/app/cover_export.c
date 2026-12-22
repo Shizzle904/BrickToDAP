@@ -2,8 +2,8 @@
  * Now-playing cover export for the BrickToDAP desktop shell.
  *
  * Sonata decodes the current track's cover (embedded art or folder image via
- * art_extract) on a private worker thread once per track change and hands the
- * pixels to brick_ipc (bi_cover_publish -> /tmp/vibe_cover.rgba). The matching
+ * art_extract, else a generated cover) on a private worker thread once per track
+ * change and hands the pixels to brick_ipc (bi_cover_publish -> /tmp/vibe_cover.rgba). The matching
  * rev is published in vibe_state.json as "cover_rev"; the desktop reloads its
  * texture only when that rev changes.
  *
@@ -13,6 +13,7 @@
  */
 #define _GNU_SOURCE
 #include "app_state.h"
+#include "ui/auto_cover.h"
 #include "brick_ipc.h"
 
 #include <pthread.h>
@@ -27,6 +28,7 @@ static int              g_cx_started = 0;
 static int              g_cx_quit = 0;
 static int              g_cx_has_job = 0;
 static char             g_cx_path[512];
+static char             g_cx_title[128];
 static uint32_t         g_cx_job_rev = 0;
 static int              g_cx_last_song = -2;
 static volatile uint32_t g_cx_rev = 0;
@@ -37,8 +39,9 @@ static void *cover_export_main(void *arg) {
         pthread_mutex_lock(&g_cx_mu);
         while (!g_cx_quit && !g_cx_has_job) pthread_cond_wait(&g_cx_cv, &g_cx_mu);
         if (g_cx_quit) { pthread_mutex_unlock(&g_cx_mu); break; }
-        char path[512];
+        char path[512], title[128];
         snprintf(path, sizeof(path), "%s", g_cx_path);
+        snprintf(title, sizeof(title), "%s", g_cx_title);
         uint32_t rev = g_cx_job_rev;
         g_cx_has_job = 0;
         pthread_mutex_unlock(&g_cx_mu);
@@ -50,6 +53,14 @@ static void *cover_export_main(void *arg) {
         }
         Img im = { NULL, 0 };
         int ok = (art_extract(path, BI_COVER_SIZE, &im) == 0 && im.px && im.size > 0);
+        if (!ok) {
+            free(im.px);
+            im.px = auto_cover_render(title, BI_COVER_SIZE);
+            im.size = BI_COVER_SIZE;
+            ok = im.px != NULL;
+            rev ^= 0x5A5A5A5Au;    /* not the rev of the real cover, so the desktop reloads if one turns up */
+            if (!rev) rev = 1;
+        }
         pthread_mutex_lock(&g_cx_mu);
         int superseded = g_cx_has_job; /* A newer track arrived while decoding: skip this one */
         pthread_mutex_unlock(&g_cx_mu);
@@ -72,6 +83,7 @@ void cover_export_song(int song) {
     pthread_mutex_lock(&g_cx_mu);
     if (song >= 0 && song < g_nsongs) {
         snprintf(g_cx_path, sizeof(g_cx_path), "%s", g_songs[song].path);
+        art_album_title(song, g_cx_title, sizeof(g_cx_title));
         g_cx_job_rev = bi_cover_key(g_cx_path);
     } else {
         g_cx_path[0] = '\0';

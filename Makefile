@@ -168,6 +168,12 @@ host-tests:
 		tests/test_vis.c apps/sonata/src/ui/vis_math.c \
 		-o $(OUT_DIR)/tests/test_vis -lm
 	@$(OUT_DIR)/tests/test_vis
+	@echo "[HOST_CC] tests/test_auto_cover.c -> $(OUT_DIR)/tests/test_auto_cover"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/sonata/src/ui \
+		tests/test_auto_cover.c apps/sonata/src/ui/auto_cover.c \
+		-o $(OUT_DIR)/tests/test_auto_cover -lm
+	@AUTO_COVER_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_auto_cover
 	@echo "[HOST_CC] tests/test_osd_toast.c -> $(OUT_DIR)/tests/test_osd_toast"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src -Ilibs/brick_ipc/include \

@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <zlib.h>
 #include "app_state.h"
+#include "auto_cover.h"
 
 /* ============================ shared art state ============================ */
 SDL_Texture **th_tex;
@@ -31,11 +32,13 @@ uint32_t      now_col;
 typedef struct {
     int song, kind, size;
     float corner_r;
+    int gen;                    /* 1 = artwork known to be missing: generate a cover */
     char path[512];
+    char title[128];            /* album title for the generated cover */
 } Job;
 
 typedef struct {
-    int song, kind, ok;
+    int song, kind, ok, gen;
     Img img;
     uint32_t col;
     uint8_t *blur_px; /* P7: 64x64 RGBA buffer precomputed on worker thread */
@@ -45,6 +48,11 @@ static int th_loaded, inflight, lbusy;
 static int now_wanted = -1, now_state;      /* 0 none, 1 pending, 2 loaded, 3 no art */
 static int th_lru[THUMB_CAP];               /* P7: compact loaded-thumbnail list for O(THUMB_CAP) eviction */
 static int th_lru_n = 0;
+
+/* Songs known to have no artwork. Kept apart from th_state because their thumbnail slot is reused
+ * for the generated cover, while album tiles must still move on to a track with real art. */
+enum { NOART_NO, NOART_YES, NOART_FAILED };
+static uint8_t *th_noart;
 
 static Job jq[QN]; static int jq_n;
 static Res rq[QN]; static int rq_n;
@@ -266,6 +274,32 @@ static uint8_t *make_blur(const Img *im) {
     return a;
 }
 
+/* Generated covers follow the album name shown in the library: the tag, else the folder name. */
+void art_album_title(int song, char *out, size_t n) {
+    const Song *s = &g_songs[song];
+    snprintf(out, n, "%s", s->album);
+    if (out[0]) return;
+    const char *e = strrchr(s->path, '/');
+    const char *b = e;
+    while (b && b > s->path && b[-1] != '/') b--;
+    if (e && e > b) snprintf(out, n, "%.*s", (int)(e - b), b);
+}
+
+/* Drop what is known about missing artwork, so files added meanwhile are found. */
+static void noart_reset(void) {
+    if (th_noart) memset(th_noart, 0, (size_t)(th_n > 0 ? th_n : 1));
+}
+
+int art_missing(int song) {
+    return th_noart && song >= 0 && song < th_n && th_noart[song] != NOART_NO;
+}
+
+static int generate_cover(const Job *j, Img *im) {
+    im->px = auto_cover_render(j->title, j->size);
+    im->size = j->size;
+    return im->px != NULL;
+}
+
 static void *loader_main(void *a) {
     (void)a;
     thumb_disk_prune_if_needed();
@@ -276,9 +310,15 @@ static void *loader_main(void *a) {
         Job j = jq[0]; memmove(&jq[0], &jq[1], (size_t)(jq_n - 1) * sizeof(Job)); jq_n--; lbusy = 1;
         pthread_mutex_unlock(&lmu);
         Res r; memset(&r, 0, sizeof r);
-        r.song = j.song; r.kind = j.kind;
+        r.song = j.song; r.kind = j.kind; r.gen = j.gen;
         if (j.path[0]) {
-            if (j.kind == 0) {
+            if (j.gen) {                /* never saved to the disk cache: real artwork must win later */
+                r.ok = generate_cover(&j, &r.img);
+                if (r.ok) {
+                    r.col = neon_color(&r.img);
+                    if (j.corner_r < 0.f) round_corners(&r.img);
+                }
+            } else if (j.kind == 0) {
                 char thb_path[128];
                 int has_key = thumb_disk_key(j.path, j.size, thb_path, sizeof(thb_path));
                 if (has_key && thumb_disk_load(thb_path, j.size, &r.img) == 0) {
@@ -292,7 +332,7 @@ static void *loader_main(void *a) {
                     if (j.corner_r < 0.f) round_corners(&r.img);   /* skins keep square thumbs */
                 }
             } else {
-                r.ok = art_extract(j.path, j.size, &r.img) == 0;
+                r.ok = art_extract(j.path, j.size, &r.img) == 0 || generate_cover(&j, &r.img);
                 if (r.ok) {
                     r.blur_px = make_blur(&r.img);
                     r.col = neon_color(&r.img);
@@ -403,12 +443,13 @@ void art_loader_clear_thumbs(void) {
 /* (Re)allocate the per-song texture/state arrays for the current g_nsongs. */
 void art_loader_thumbs_realloc(void) {
     if (th_tex) for (int i = 0; i < th_n; i++) if (th_tex[i]) SDL_DestroyTexture(th_tex[i]);
-    free(th_tex); free(th_state); free(th_used); free(th_col);
+    free(th_tex); free(th_state); free(th_used); free(th_col); free(th_noart);
     th_n = g_nsongs;
     th_tex = calloc(th_n ? th_n : 1, sizeof(SDL_Texture *));
     th_state = calloc(th_n ? th_n : 1, 1);
     th_used = calloc(th_n ? th_n : 1, sizeof(uint32_t));
     th_col = calloc(th_n ? th_n : 1, sizeof(uint32_t));
+    th_noart = calloc(th_n ? th_n : 1, 1);
     th_loaded = 0;
     th_lru_n = 0;
     if (now_tex) { SDL_DestroyTexture(now_tex); now_tex = NULL; }
@@ -425,6 +466,7 @@ void art_loader_gfx_shutdown(void) {
             if (th_state) th_state[i] = 0;
         }
     }
+    noart_reset();
     th_loaded = 0;
     th_lru_n = 0;
     if (now_tex) { SDL_DestroyTexture(now_tex); now_tex = NULL; }
@@ -446,6 +488,7 @@ void art_loader_free_all(void) {
     free(th_state); th_state = NULL;
     free(th_used);  th_used = NULL;
     free(th_col);   th_col = NULL;
+    free(th_noart); th_noart = NULL;
     th_n = 0;
     th_loaded = 0;
     th_lru_n = 0;
@@ -511,6 +554,7 @@ int art_loader_poll(void) {
                     }
                 } else {
                     th_state[r.song] = 3;
+                    if (th_noart) th_noart[r.song] = r.gen ? NOART_FAILED : NOART_YES;
                 }
             }
         } else if (ren && r.song == now_wanted && now_state == 1) {
@@ -548,7 +592,9 @@ int art_loader_busy(void) {
 }
 
 void request_thumb(int song, int size) {
-    if (song < 0 || song >= g_nsongs || song >= th_n || !th_state || th_state[song] != 0 || inflight >= 24) return;
+    if (song < 0 || song >= g_nsongs || song >= th_n || !th_state || inflight >= 24) return;
+    int gen = th_noart && th_noart[song] == NOART_YES;
+    if (th_state[song] != 0 && !(th_state[song] == 3 && gen)) return;
     pthread_mutex_lock(&lmu);
     if (jq_n >= QN) {
         /* Evict oldest tail thumbnail job to make room for newly visible item */
@@ -567,8 +613,9 @@ void request_thumb(int song, int size) {
         while (pos < jq_n && jq[pos].kind == 1) pos++;
         if (pos < jq_n) memmove(&jq[pos + 1], &jq[pos], (size_t)(jq_n - pos) * sizeof(Job));
         Job *j = &jq[pos];
-        j->song = song; j->kind = 0; j->size = size; j->corner_r = (sonata_skin() == SK_CLASSIC) ? -1.f : 0.f;
+        j->song = song; j->kind = 0; j->size = size; j->gen = gen; j->corner_r = (sonata_skin() == SK_CLASSIC) ? -1.f : 0.f;
         snprintf(j->path, sizeof j->path, "%s", g_songs[song].path);
+        art_album_title(song, j->title, sizeof j->title);
         jq_n++;
         th_state[song] = 1; inflight++;
         pthread_cond_signal(&lcv);
@@ -598,9 +645,10 @@ void request_now(int song, int size) {
     if (jq_n < QN) {
         memmove(&jq[1], &jq[0], (size_t)jq_n * sizeof(Job));
         /* Skins frame the cover themselves (sleeves, jewel cases, prints): keep it square */
-        jq[0].song = song; jq[0].kind = 1; jq[0].size = size;
+        jq[0].song = song; jq[0].kind = 1; jq[0].size = size; jq[0].gen = 0;
         jq[0].corner_r = (sonata_skin() == SK_CLASSIC) ? (float)S(16) : 0.f;
         snprintf(jq[0].path, sizeof jq[0].path, "%s", g_songs[song].path);
+        art_album_title(song, jq[0].title, sizeof jq[0].title);
         jq_n++;
         pthread_cond_signal(&lcv);
     }

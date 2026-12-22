@@ -46,7 +46,7 @@ int skin_list_page(int sk) { return sk == SK_TURNTABLE ? 9 : (sk == SK_PETAL ? 8
 static int album_rep(int a) {
     if (a < 0 || a >= g_nalbums || g_albums[a].n <= 0) return -1;
     Album *A = &g_albums[a];
-    while (th_state && A->rep + 1 < A->n && th_state[A->songs[A->rep]] == 3) A->rep++;
+    while (A->rep + 1 < A->n && art_missing(A->songs[A->rep])) A->rep++;
     return A->songs[A->rep];
 }
 
