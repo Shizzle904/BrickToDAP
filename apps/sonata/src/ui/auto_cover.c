@@ -333,26 +333,26 @@ static void draw_blocks(Ctx *g, int lv) {
 static void draw_diamond(Ctx *g, int lv) {
     static const double DIV[3] = { 1.0, 1.5, 2.0 };
     const double R = 0.70710678118654752;
-    double s = R / DIV[lv], o = lv == 1 ? s / 2 : 0, h = s / 2;
+    double s = R / DIV[lv], o = lv == 1 ? s / 2 : 0, h = s / 2, e = h + 0.001;     /* e: tiles overlap a little, no seams */
 #define AT_X(X, Y) (0.5 + ((X) - (Y)) * R)
 #define AT_Y(X, Y) (0.5 + ((X) + (Y)) * R)
     for (int j = -3; j < 3; j++) for (int i = -3; i < 3; i++) {
         double X = i * s + h + o, Y = j * s + h + o, cx = AT_X(X, Y), cy = AT_Y(X, Y);
         int b = rnd_i(g, 5), f = pick(g, b, -1, -1), k = rnd_i(g, 6);
-        fill(g, box(cx, cy, h + 0.001, h + 0.001, 45, b));
+        fill(g, box(cx, cy, e, e, 45, b));
         if (k < 2) {
-            fill(g, shape(TRI, cx, cy, h, 45 + rnd_i(g, 4) * 90, f));
+            fill(g, shape(TRI, cx, cy, e, 45 + rnd_i(g, 4) * 90, f));
         } else if (k == 2) {
             fill(g, box(cx, cy, h * 0.55, h * 0.55, 45, f));
             fill(g, box(cx, cy, h * 0.2, h * 0.2, 45, b));
         } else if (k == 3) {
             fill(g, shape(CIRCLE, cx, cy, h * 0.6, 0, f));
         } else if (k == 4) {
-            fill(g, shape(QUARTER, cx, cy, h, 45 + rnd_i(g, 4) * 90, f));
+            fill(g, shape(QUARTER, cx, cy, e, 45 + rnd_i(g, 4) * 90, f));
         } else {
             for (int t = 0; t < 2; t++) {
                 double v = Y - h + s * (t * 2 + 1) / 4;
-                fill(g, box(AT_X(X, v), AT_Y(X, v), h, s / 8, 45, f));
+                fill(g, box(AT_X(X, v), AT_Y(X, v), e, s / 8, 45, f));
             }
         }
     }
