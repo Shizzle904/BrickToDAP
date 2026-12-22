@@ -13,7 +13,6 @@
  */
 #define _GNU_SOURCE
 #include "app_state.h"
-#include "ui/auto_cover.h"
 #include "brick_ipc.h"
 
 #include <pthread.h>
@@ -57,9 +56,8 @@ static void *cover_export_main(void *arg) {
         int generated = !ok;
         if (generated) {
             free(im.px);
-            im.px = auto_cover_render(title, BI_COVER_SIZE);
-            im.size = BI_COVER_SIZE;
-            ok = im.px != NULL;
+            im.px = NULL;
+            ok = art_generated_cover(title, BI_COVER_SIZE, &im) == 0;
             rev ^= 0x5A5A5A5Au;    /* not the rev of the real cover, so the desktop reloads if one turns up */
             if (!rev) rev = 1;
         }

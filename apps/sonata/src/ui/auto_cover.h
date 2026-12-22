@@ -11,6 +11,9 @@
  *
  * Pure C, no SDL and no shared state: safe to call from any thread. */
 
+/* Covers are cached on disk under this number: raise it whenever a change alters the pictures. */
+#define AUTO_COVER_VERSION 1
+
 enum {
     AUTO_COVER_COLLAGE,     /* square grid of quarter circles, discs, stripes */
     AUTO_COVER_OVERLAP,     /* large free shapes, overlaps change colour */

@@ -68,6 +68,11 @@ static pthread_t loader_thr;
 #define THB_DIR        "cache/thumbs"
 #define THB_MAX_BYTES  (40ULL * 1024ULL * 1024ULL)
 #define THB_TRIM_BYTES (32ULL * 1024ULL * 1024ULL)
+/* Generated covers are kept apart from real artwork, and are only looked up after the search for
+ * real artwork has failed. */
+#define GEN_DIR        "cache/covers"
+#define GEN_MAX_BYTES  (8ULL * 1024ULL * 1024ULL)
+#define GEN_TRIM_BYTES (6ULL * 1024ULL * 1024ULL)
 
 typedef struct { char name[48]; time_t mt; size_t sz; } ThbFile;
 
@@ -124,8 +129,8 @@ static int thumb_disk_load(const char *thb_path, int size, Img *out) {
     return -1;
 }
 
-static void thumb_disk_prune_if_needed(void) {
-    DIR *dp = opendir(THB_DIR);
+static void disk_prune(const char *dir, unsigned long long max_bytes, unsigned long long trim_bytes) {
+    DIR *dp = opendir(dir);
     if (!dp) return;
     ThbFile *arr = NULL;
     int n = 0, cap = 0;
@@ -134,7 +139,7 @@ static void thumb_disk_prune_if_needed(void) {
     while ((de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
         char full[128];
-        if (snprintf(full, sizeof(full), "%s/%s", THB_DIR, de->d_name) >= (int)sizeof(full)) continue;
+        if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >= (int)sizeof(full)) continue;
         struct stat st;
         if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         total += (unsigned long long)st.st_size;
@@ -150,11 +155,11 @@ static void thumb_disk_prune_if_needed(void) {
         n++;
     }
     closedir(dp);
-    if (total > THB_MAX_BYTES && n > 0) {
+    if (total > max_bytes && n > 0) {
         qsort(arr, (size_t)n, sizeof(ThbFile), cmp_thb_mt);
-        for (int i = 0; i < n && total > THB_TRIM_BYTES; i++) {
+        for (int i = 0; i < n && total > trim_bytes; i++) {
             char full[128];
-            snprintf(full, sizeof(full), "%s/%s", THB_DIR, arr[i].name);
+            snprintf(full, sizeof(full), "%s/%s", dir, arr[i].name);
             if (unlink(full) == 0) {
                 total = (total > (unsigned long long)arr[i].sz) ? (total - (unsigned long long)arr[i].sz) : 0;
             }
@@ -163,10 +168,18 @@ static void thumb_disk_prune_if_needed(void) {
     free(arr);
 }
 
-static void thumb_disk_save(const char *thb_path, const Img *im) {
+static void thumb_disk_prune_if_needed(void) {
+    disk_prune(THB_DIR, THB_MAX_BYTES, THB_TRIM_BYTES);
+    disk_prune(GEN_DIR, GEN_MAX_BYTES, GEN_TRIM_BYTES);
+}
+
+/* Called from the loader and from the desktop cover export. */
+static pthread_mutex_t save_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void thumb_disk_save_locked(const char *thb_path, const Img *im) {
     static int dir_ok = 0;
     static unsigned writes = 0;
-    if (!dir_ok) { mkdir("cache", 0755); mkdir(THB_DIR, 0755); dir_ok = 1; }
+    if (!dir_ok) { mkdir("cache", 0755); mkdir(THB_DIR, 0755); mkdir(GEN_DIR, 0755); dir_ok = 1; }
     size_t raw_bytes = (size_t)im->size * (size_t)im->size * 4;
     uLongf zbound = compressBound((uLong)raw_bytes);
     uint8_t *zbuf = malloc((size_t)zbound);
@@ -190,6 +203,12 @@ static void thumb_disk_save(const char *thb_path, const Img *im) {
     }
     free(zbuf);
     if ((++writes & 63u) == 0u) thumb_disk_prune_if_needed();
+}
+
+static void thumb_disk_save(const char *thb_path, const Img *im) {
+    pthread_mutex_lock(&save_mu);
+    thumb_disk_save_locked(thb_path, im);
+    pthread_mutex_unlock(&save_mu);
 }
 
 /* ---------- worker-side pixel processing (P7) ---------- */
@@ -295,10 +314,18 @@ int art_missing(int song) {
     return th_noart && song >= 0 && song < th_n && th_noart[song] != NOART_NO;
 }
 
-static int generate_cover(const Job *j, Img *im) {
-    im->px = auto_cover_render(j->title, j->size);
-    im->size = j->size;
-    return im->px != NULL;
+/* Generated cover for an album title, drawn once and then read back from the disk. Any thread. */
+int art_generated_cover(const char *title, int size, Img *im) {
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)title; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+    char path[128];
+    snprintf(path, sizeof path, "%s/%016llx_%d_%d.thb", GEN_DIR, (unsigned long long)h, size, AUTO_COVER_VERSION);
+    if (thumb_disk_load(path, size, im) == 0) return 0;
+    im->px = auto_cover_render(title, size);
+    im->size = size;
+    if (!im->px) return -1;
+    thumb_disk_save(path, im);
+    return 0;
 }
 
 static void *loader_main(void *a) {
@@ -313,8 +340,8 @@ static void *loader_main(void *a) {
         Res r; memset(&r, 0, sizeof r);
         r.song = j.song; r.kind = j.kind; r.gen = j.gen;
         if (j.path[0]) {
-            if (j.gen) {                /* never saved to the disk cache: real artwork must win later */
-                r.ok = generate_cover(&j, &r.img);
+            if (j.gen) {
+                r.ok = art_generated_cover(j.title, j.size, &r.img) == 0;
                 if (r.ok) {
                     r.col = neon_color(&r.img);
                     if (j.corner_r < 0.f) round_corners(&r.img);
@@ -333,7 +360,7 @@ static void *loader_main(void *a) {
                     if (j.corner_r < 0.f) round_corners(&r.img);   /* skins keep square thumbs */
                 }
             } else {
-                r.ok = art_extract(j.path, j.size, &r.img) == 0 || generate_cover(&j, &r.img);
+                r.ok = art_extract(j.path, j.size, &r.img) == 0 || art_generated_cover(j.title, j.size, &r.img) == 0;
                 if (r.ok) {
                     r.blur_px = make_blur(&r.img);
                     r.col = neon_color(&r.img);
