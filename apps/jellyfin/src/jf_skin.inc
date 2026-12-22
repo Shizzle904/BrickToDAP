@@ -1,7 +1,7 @@
 /*
  * Jellyfin layouts for the five desktop skins, included by main.c.
  *
- *   turntable -> film projector     jewel-cd -> disc case       cassette -> VHS tapes
+ *   turntable -> film frames        jewel-cd -> disc cases      cassette -> VHS slipcases
  *   magazine  -> editorial list     petal    -> round cards
  *
  * Every other theme (and the "dark override" setting) keeps the classic 4-column grid.
@@ -29,10 +29,10 @@ static int jf_radius(int classic) {
 static void jf_nav(int *sel, int cnt, BpButton btn) {
     int lr = 1, ud = 4;                 /* classic grid */
     switch (jf_layout()) {
-    case BU_HOME_TURNTABLE: ud = 1; lr = 6; break;   /* vertical list: left/right jump a screen */
-    case BU_HOME_MAGAZINE:  ud = 1; lr = 7; break;
+    case BU_HOME_MAGAZINE:  ud = 1; lr = 7; break;   /* vertical list: left/right jump a screen */
+    case BU_HOME_TURNTABLE:
     case BU_HOME_JEWEL_CD:
-    case BU_HOME_CASSETTE:  ud = 6; break;           /* one row of six: up/down turn the page */
+    case BU_HOME_CASSETTE:  ud = 6; break;           /* 6 x 2 small cards */
     case BU_HOME_PETAL:     ud = 3; break;
     default: break;
     }
@@ -127,144 +127,46 @@ static void jf_reel(int cx, int cy, int r, BuColor bg) {
     jf_ring(cx, cy, r / 7 + 2, 3, COL_ACCENT, bg);
 }
 
-/* ---------------- Film projector ---------------- */
-static void jf_grid_film(const void *base, size_t stride, int count, int sel, int y0, int H) {
-    const JfItem *cur = jf_at(base, stride, sel);
-    bu_fill_round_rect(24, y0, 580, H, 12, COL_CARD);
-    jf_reel(174, y0 + 76, 64, COL_CARD);
-    jf_reel(454, y0 + 76, 64, COL_CARD);
-
-    int sy = y0 + 152, sh = H - 152 - 118;
-    BuColor film = { 12, 11, 10, 255 };
-    bu_fill_rect(36, sy, 556, sh, film);
-    for (int i = 0; i < 19; i++) {
-        bu_fill_round_rect(46 + i * 29, sy + 6, 14, 10, 2, COL_CARD);
-        bu_fill_round_rect(46 + i * 29, sy + sh - 16, 14, 10, 2, COL_CARD);
-    }
-    SDL_Rect a = jf_art(cur, 48, sy + 24, 532, sh - 48);
-    jf_badge(cur, a.x + a.w - 6, a.y + 6);
-
-    char title[384], sub[280];
-    jf_item_title(cur, title, sizeof(title));
-    jf_item_sub(cur, sub, sizeof(sub));
-    jf_text_box(BU_FONT_M, title, 44, sy + sh + 10, 540, 40, BU_ALIGN_LEFT, COL_WHITE);
-    jf_text_box(BU_FONT_XS, sub, 44, sy + sh + 52, 540, 30, BU_ALIGN_LEFT, COL_GRAY);
-    jf_progress(cur, 44, y0 + H - 22, 540, 6);
-
-    const int n = 6, rh = (H - (n - 1) * 8) / n;
-    int first = sel - 2;
-    if (first > count - n) first = count - n;
-    if (first < 0) first = 0;
-    for (int r = 0; r < n && first + r < count; r++) {
-        const JfItem *it = jf_at(base, stride, first + r);
-        int y = y0 + r * (rh + 8), on = (first + r == sel);
+/* ---------------- Small cards: film frames, disc cases, VHS slipcases ---------------- */
+/* Twelve per page and nothing above them: paging speed matters more than a large preview */
+static void jf_grid_cards(const void *base, size_t stride, int count, int sel, int y0, int H, int l) {
+    static const BuColor STRIPE[3] = { { 201, 71, 47, 255 }, { 227, 154, 45, 255 }, { 47, 127, 134, 255 } };
+    static const BuColor FILM = { 12, 11, 10, 255 };
+    const int w = 150, h = (H - 12) / 2, art_h = h - 92;
+    int first = sel / 12 * 12;
+    for (int i = 0; i < 12 && first + i < count; i++) {
+        const JfItem *it = jf_at(base, stride, first + i);
+        int x = 27 + (i % 6) * 164, y = y0 + (i / 6) * (h + 12), on = (first + i == sel), r = jf_radius(12);
         BuColor bg = on ? COL_CARD_SEL : COL_CARD;
-        bu_fill_round_rect(620, y, 380, rh, 12, bg);
-        if (on) bu_draw_round_outline(620, y, 380, rh, 12, 3, COL_RING);
-        jf_reel(658, y + rh / 2, 28, bg);
+        bu_fill_round_rect(x, y, w, h, r, bg);
+        int ax = x + 8, ay = y + 8, aw = w - 16, ah = art_h;
+
+        if (l == BU_HOME_TURNTABLE) {                       /* film cell with sprocket holes */
+            bu_fill_rect(x + 4, y + 4, w - 8, art_h + 24, FILM);
+            for (int k = 0; k < 7; k++) {
+                bu_fill_round_rect(x + 10 + k * 20, y + 7, 10, 7, 2, bg);
+                bu_fill_round_rect(x + 10 + k * 20, y + art_h + 18, 10, 7, 2, bg);
+            }
+            ay = y + 16;
+        } else if (l == BU_HOME_JEWEL_CD) {                 /* case hinge, disc peeking out on top */
+            jf_ring(x + w / 2, y + 30, 26, 2, COL_DIM, bg);
+            bu_fill_rect(x + 12, y + 6, 2, art_h + 20, COL_BORDER);
+            for (int k = 0; k < 3; k++) bu_fill_rect(x + 5, y + 16 + k * 8, 5, 2, COL_DIM);
+            ax = x + 18; aw = w - 26; ay = y + 20; ah = art_h - 4;
+        } else {                                            /* VHS slipcase stripes */
+            for (int k = 0; k < 3; k++) bu_fill_rect(ax, y + art_h + 14 + k * 5, aw, 4, STRIPE[k]);
+        }
+
+        jf_art(it, ax, ay, aw, ah);
+        jf_badge(it, x + w - 6, y + 6);
+        char title[384], sub[280];
         jf_item_title(it, title, sizeof(title));
         jf_item_sub(it, sub, sizeof(sub));
-        jf_text_box(BU_FONT_S, title, 700, y + rh / 2 - 34, 290, 34, BU_ALIGN_LEFT, on ? COL_WHITE : COL_GRAY);
-        jf_text_box(BU_FONT_XS, sub, 700, y + rh / 2, 290, 30, BU_ALIGN_LEFT, COL_DIM);
-        jf_progress(it, 700, y + rh - 10, 286, 4);
+        jf_text_box(BU_FONT_XS, title, x + 8, y + h - 60, w - 16, 28, BU_ALIGN_LEFT, on ? COL_WHITE : COL_GRAY);
+        jf_text_box(BU_FONT_XS, sub, x + 8, y + h - 34, w - 16, 26, BU_ALIGN_LEFT, COL_DIM);
+        jf_progress(it, x + 8, y + h - 7, w - 16, 3);
+        if (on) bu_draw_round_outline(x, y, w, h, r, 3, COL_RING);
     }
-}
-
-/* ---------------- Row of six shared by the disc case and VHS layouts ---------------- */
-static void jf_row_of_six(const void *base, size_t stride, int count, int sel, int y, int h, int vhs) {
-    static const BuColor STRIPE[3] = { { 201, 71, 47, 255 }, { 227, 154, 45, 255 }, { 47, 127, 134, 255 } };
-    int first = sel / 6 * 6;
-    for (int c = 0; c < 6 && first + c < count; c++) {
-        const JfItem *it = jf_at(base, stride, first + c);
-        int x = 27 + c * 164, on = (first + c == sel), r = jf_radius(12);
-        bu_fill_round_rect(x, y, 150, h, r, on ? COL_CARD_SEL : COL_CARD);
-        int art_h = h - (vhs ? 62 : 46);
-        jf_art(it, x + 8, y + 8, 134, art_h);
-        jf_badge(it, x + 144, y + 6);
-        if (vhs)
-            for (int i = 0; i < 3; i++) bu_fill_rect(x + 8, y + art_h + 12 + i * 5, 134, 4, STRIPE[i]);
-        char title[384];
-        jf_item_title(it, title, sizeof(title));
-        jf_text_box(BU_FONT_XS, title, x + 8, y + h - 34, 134, 28, BU_ALIGN_LEFT, on ? COL_WHITE : COL_GRAY);
-        jf_progress(it, x + 8, y + h - 6, 134, 3);
-        if (on) bu_draw_round_outline(x, y, 150, h, r, 3, COL_RING);
-    }
-}
-
-/* ---------------- Disc case ---------------- */
-static void jf_grid_disc(const void *base, size_t stride, int count, int sel, int y0, int H) {
-    const JfItem *cur = jf_at(base, stride, sel);
-    int hero = H * 58 / 100;
-
-    jf_ring(330, y0 + hero / 2, hero / 2 - 12, 4, COL_DIM, COL_BG);       /* disc sliding out */
-    jf_ring(330, y0 + hero / 2, 38, 3, COL_ACCENT, COL_BG);
-    bu_fill_round_rect(40, y0, 290, hero, 8, COL_CARD);
-    bu_fill_rect(64, y0 + 2, 2, hero - 4, COL_BORDER);                    /* hinge */
-    for (int i = 0; i < 3; i++) {
-        bu_fill_rect(46, y0 + 16 + i * 10, 12, 2, COL_DIM);
-        bu_fill_rect(46, y0 + hero - 18 - i * 10, 12, 2, COL_DIM);
-    }
-    bu_draw_round_outline(40, y0, 290, hero, 8, 2, COL_BORDER);
-    SDL_Rect a = jf_art(cur, 74, y0 + 10, 246, hero - 20);
-    jf_badge(cur, a.x + a.w - 6, a.y + 6);
-
-    char title[384], sub[280];
-    jf_item_title(cur, title, sizeof(title));
-    jf_item_sub(cur, sub, sizeof(sub));
-    int x = 330 + hero / 2 + 16, w = WIN_W - x - 24;
-    bu_draw_text_wrap(BU_FONT_L, title, x, y0 + 40, w, 110, BU_ALIGN_LEFT, COL_WHITE);
-    jf_text_box(BU_FONT_S, sub, x, y0 + 164, w, 36, BU_ALIGN_LEFT, COL_GRAY);
-    if (jf_item_ratio(cur) > 0.0f) {
-        char pos[24], msg[64];
-        fmt_time(cur->resume_sec, pos, sizeof(pos));
-        snprintf(msg, sizeof(msg), bu_tr("看到 %s", "At %s"), pos);
-        jf_text_box(BU_FONT_XS, msg, x, y0 + 210, w, 30, BU_ALIGN_LEFT, COL_ACCENT);
-        jf_progress(cur, x, y0 + 248, w, 6);
-    }
-    jf_row_of_six(base, stride, count, sel, y0 + hero + 14, H - hero - 14, 0);
-}
-
-/* ---------------- VHS ---------------- */
-static void jf_grid_vhs(const void *base, size_t stride, int count, int sel, int y0, int H) {
-    const JfItem *cur = jf_at(base, stride, sel);
-    int hero = H * 57 / 100;
-    BuColor body = { 22, 20, 19, 255 }, label = { 232, 222, 200, 255 }, ink = { 42, 34, 26, 255 };
-    BuColor s1 = { 201, 71, 47, 255 }, s2 = { 227, 154, 45, 255 }, s3 = { 47, 127, 134, 255 };
-
-    bu_fill_round_rect(40, y0, 600, hero, 10, body);
-    bu_draw_round_outline(40, y0, 600, hero, 10, 2, COL_BORDER);
-    char title[384], sub[280];
-    jf_item_title(cur, title, sizeof(title));
-    jf_item_sub(cur, sub, sizeof(sub));
-    bu_fill_round_rect(72, y0 + 18, 536, 92, 4, label);
-    jf_text_box(BU_FONT_M, title, 90, y0 + 24, 500, 44, BU_ALIGN_LEFT, ink);
-    bu_fill_rect(72, y0 + 76, 536, 7, s1);
-    bu_fill_rect(72, y0 + 86, 536, 7, s2);
-    bu_fill_rect(72, y0 + 96, 536, 7, s3);
-
-    int wy = y0 + 126, wh = hero - 164;
-    bu_fill_round_rect(72, wy, 536, wh, 8, (BuColor){ 6, 6, 6, 255 });
-    jf_reel(146, wy + wh / 2, 56, (BuColor){ 6, 6, 6, 255 });
-    jf_reel(534, wy + wh / 2, 56, (BuColor){ 6, 6, 6, 255 });
-    SDL_Rect a = jf_art(cur, 214, wy + 8, 252, wh - 16);      /* the tape window shows the cover */
-    jf_badge(cur, a.x + a.w - 4, a.y + 4);
-    jf_text_box(BU_FONT_XS, "E-180 · SP", 72, y0 + hero - 34, 536, 28, BU_ALIGN_CENTER, COL_DIM);
-
-    int x = 664, w = WIN_W - x - 24;
-    int resume = jf_item_ratio(cur) > 0.0f;
-    jf_text_box(BU_FONT_M, resume ? "|| PAUSE   SP" : "> PLAY   SP", x, y0 + 16, w, 40, BU_ALIGN_LEFT, COL_GREEN);
-    char pos[24] = "0:00", dur[24] = "--:--";
-    if (resume) fmt_time(cur->resume_sec, pos, sizeof(pos));
-    if (cur->duration_sec > 0) fmt_time(cur->duration_sec, dur, sizeof(dur));
-    char counter[64];
-    snprintf(counter, sizeof(counter), "%s / %s", pos, dur);
-    jf_text_box(BU_FONT_L, counter, x, y0 + 62, w, 48, BU_ALIGN_LEFT, COL_WHITE);
-    bu_draw_text_wrap(BU_FONT_S, sub, x, y0 + 130, w, 76, BU_ALIGN_LEFT, COL_GRAY);
-    int lit = (int)(jf_item_ratio(cur) * 16.0f + 0.5f);      /* segmented VCR bar */
-    for (int i = 0; i < 16; i++)
-        bu_fill_rect(x + i * 20, y0 + hero - 40, 14, 22, i < lit ? COL_FILL : COL_TRACK);
-
-    jf_row_of_six(base, stride, count, sel, y0 + hero + 14, H - hero - 14, 1);
 }
 
 /* ---------------- Magazine ---------------- */
@@ -353,11 +255,9 @@ static int jf_skin_grid(const void *base, size_t stride, int count, int sel, int
     if (sel >= count) sel = count - 1;
     int H = WIN_H - jf_botbar_h() - y0 - 8;
     switch (l) {
-    case BU_HOME_TURNTABLE: jf_grid_film(base, stride, count, sel, y0, H); break;
-    case BU_HOME_JEWEL_CD:  jf_grid_disc(base, stride, count, sel, y0, H); break;
-    case BU_HOME_CASSETTE:  jf_grid_vhs(base, stride, count, sel, y0, H); break;
     case BU_HOME_MAGAZINE:  jf_grid_magazine(base, stride, count, sel, y0, H); break;
-    default:                jf_grid_petal(base, stride, count, sel, y0, H); break;
+    case BU_HOME_PETAL:     jf_grid_petal(base, stride, count, sel, y0, H); break;
+    default:                jf_grid_cards(base, stride, count, sel, y0, H, l); break;
     }
     return 1;
 }
