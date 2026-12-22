@@ -25,7 +25,7 @@ enum {
     R_OS_ENGINE, R_OS_FILTER, R_OS_MULT, R_OS_HEADROOM, R_OS_TIER,
     R_RG, R_BT_LOUD,
     R_EQ_TARGET, R_EQ_ON, R_EQ_PRESET, R_EQ_EDITOR,
-    R_ROUTE, R_DAC_INFO, R_USB_SETUP
+    R_ROUTE, R_DAC_INFO, R_USB_SETUP, R_RELOAD
 };
 
 enum {
@@ -213,8 +213,8 @@ static void build_xfeed(BuChainView *v) {
     v->can_reset = 1;
     snprintf(v->help_title, sizeof(v->help_title), "%s", TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed"));
     snprintf(v->help, sizeof(v->help), "%s",
-             TR("仅耳机使用；双耳录音 / ASMR 和外放时请关闭。改动约 1.5 秒后听到。X 恢复 700 Hz · 4.5 dB。",
-                "Headphones only; turn off for binaural audio and speakers. Heard in ~1.5 s. X resets 700 Hz / 4.5 dB."));
+             TR("仅耳机使用；双耳录音 / ASMR 和外放时请关闭。听不出变化按 START 重载。X 恢复 700 Hz · 4.5 dB。",
+                "Headphones only; turn off for binaural audio and speakers. No change heard? START reloads. X resets 700 Hz / 4.5 dB."));
 }
 
 static void build_os(BuChainView *v, int row) {
@@ -334,6 +334,9 @@ static void build_out(BuChainView *v) {
         SET(r, "%s", ust.daemon_alive ? TR("按 A 打开  \xE2\x80\xBA", "Press A  \xE2\x80\xBA")
                                       : TR("未启动，按 A 启动", "Stopped, A to start"));
     }
+    r = add_row(v, R_RELOAD, TR("强制重载音效", "Reload Effects Now"));
+    r->kind = BU_CHAIN_ROW_ACTION;
+    SET(r, "%s", TR("按 A 或 START", "A or START"));
     char live[200], note[200];
     int warn = 0;
     os_ui_describe(live, sizeof(live), note, sizeof(note), &warn);
@@ -377,13 +380,29 @@ static void sound_build(void *user, int stage, int row, BuChainView *v) {
     if (have_route)
         snprintf(v->status, sizeof(v->status), TR("当前输出: %s", "Output: %s"), route_name(rst.effective));
     snprintf(v->footer, sizeof(v->footer), "%s%s%s",
-             TR("方向键选  L1/R1 切页  L2/R2 快切  A 子菜单",
-                "D-Pad Nav  L1/R1 Page  L2/R2 Quick  A Submenu"),
+             TR("L1/R1 切页  L2/R2 快切  A 子菜单",
+                "L1/R1 Page  L2/R2 Quick  A Submenu"),
              states[stage < ST_COUNT ? stage : 0] >= 0 ? TR("  Y 旁路", "  Y Bypass") : "",
-             TR("  B 关闭", "  B Close"));
+             TR("  START 重载  B 关闭", "  START Reload  B Close"));
 }
 
 /* ============================ edits ============================ */
+/* Reopens the output and decodes again from the play position, so the current combination is
+ * heard from here on. This also covers what cannot change mid-track, such as DSD output, where
+ * the decoder otherwise picks a switch up only at the next song. */
+static void reload_effects(void) {
+    Snap sn;
+    engine_snapshot(&sn);
+    flush_settings();
+    if (!sn.valid || sn.ended) {
+        ui_toast(TR("当前没有正在播放的曲目", "Nothing is playing"));
+        return;
+    }
+    usbaudio_link_poll(SDL_GetTicks(), 0, 1, NULL);
+    apply_usb_audio_route(0);
+    ui_toast(sn.paused ? TR("已重载，继续播放即可听到", "Reloaded, press play to hear it")
+                       : TR("已从当前位置重载音效", "Effects reloaded from here"));
+}
 static void tube_param_set(int i, double val) {
     double p[ENGINE_TUBE_NPARAM], lo, hi, step;
     engine_tube_param_range(i, &lo, &hi, &step);
@@ -676,6 +695,9 @@ static void sound_activate(void *user, int id) {
         }
         break;
     }
+    case R_RELOAD:
+        reload_effects();
+        break;
     case R_USB_SETUP:
         if (underneath_is_usb()) {
             sound_leave();
@@ -876,8 +898,7 @@ void sound_press(int bt) {
     case BT_MENU:
     case BT_B:     key = BU_CHAIN_BACK; break;
     case BT_START:
-        sound_panel_close();
-        sonata_open_now_playing_or_resume();
+        reload_effects();
         return;
     default: return;
     }
