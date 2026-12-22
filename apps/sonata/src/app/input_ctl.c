@@ -190,7 +190,7 @@ void process_event(const SDL_Event *e) {
             int qk = platform_quick_key(e->jbutton.button == 9 ? 1 : 2);
             if (qk == QK_BRIGHTNESS_HANDLED) break;
             if (qk != QK_NONE) {
-                /* Keep brightness bypassing FN hold/dim above; gate other quick actions after them */
+                /* Brightness checks hold / dim itself (bp_quick_key_brightness) */
                 if (!g_fn_hold_lock && !g_poweroff_modal && !platform_is_dim_mode()) {
                     switch (qk) {
                     case QK_PLAY_TOGGLE: sonata_toggle_pause(); break;

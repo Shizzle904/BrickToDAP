@@ -128,6 +128,11 @@ host-tests:
 		tests/test_chain.c libs/brick_ui/src/bu_chain.c \
 		-o $(OUT_DIR)/tests/test_chain
 	@$(OUT_DIR)/tests/test_chain
+	@echo "[HOST_CC] tests/test_text_subst.c -> $(OUT_DIR)/tests/test_text_subst"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_ui/include \
+		tests/test_text_subst.c libs/brick_ui/src/bu_text_subst.c \
+		-o $(OUT_DIR)/tests/test_text_subst
+	@$(OUT_DIR)/tests/test_text_subst
 	@echo "[HOST_CC] tests/test_snd_ovr.c -> $(OUT_DIR)/tests/test_snd_ovr"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/kikoeru/src -Ilibs/brick_ipc/include \

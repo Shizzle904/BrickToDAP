@@ -169,7 +169,8 @@ int  bp_js0_open(void);
 void bp_js0_close(void);
 void bp_js0_drain(void);
 int  bp_js0_poll_fg(BpInputEvent *out, int max_ev);
-/* For apps that read js0 themselves: 1 if this F1/F2 press was the brightness key (and was done).
+/* For apps that read js0 themselves: 1 if this F1/F2 press was the brightness key (and was done,
+ * or swallowed because the screen is dimmed / off or the keys are locked).
  * bp_js0_poll_fg() already does this, so its callers never see that press. */
 int  bp_quick_key_brightness(BpButton btn);
 /* Holding the brightness key keeps stepping (no other F1/F2 action repeats). Does the step when
@@ -406,6 +407,8 @@ void          bp_eco_set_mode(BpEcoMode mode);
 const char   *bp_eco_mode_name(BpEcoMode mode);
 void          bp_eco_apply_screen_off(void);
 void          bp_eco_restore_screen_on(BpTunePreset on_preset);
+/* Least CPU a playing app needs; bp_eco_apply_screen_off() never goes below it (0 = none) */
+void          bp_eco_set_audio_floor(int khz, int cores);
 int           bp_bt_stream_floor_check(int *out_min_khz, int *out_min_cores);
 void          bp_cpu_boost_floor(int min_khz, int min_cores, BpUvTier uv_tier);
 

@@ -9,6 +9,7 @@
 #include "ui_bridge.h"
 #include "ui_opt_popup.h"
 #include "engine.h"
+#include "brick_ipc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -74,7 +75,7 @@ static int cpu_mode_effective_mhz(CpuMode m) {
     case CPU_MODE_LOW:       return 816;
     case CPU_MODE_BALANCED:  return 1200;
     case CPU_MODE_PERF:      return 2000;
-    default:                 return 1800; /* ondemand scales dynamically */
+    default:                 return bi_powertuner_state_read(NULL, NULL) == 0 ? 2000 /* raised while playing */ : 1800;
     }
 }
 
@@ -159,7 +160,8 @@ static void apply_oversample_combo_now(OsOutMode out_mode, OsFilter filter) {
         os_combo_badge(out_mode, filter, cb, sizeof(cb));
         snprintf(msg, sizeof(msg), "超采样已切换: %s", cb);
     }
-    if (g_cb.show_toast) g_cb.show_toast(msg);
+    const char *notice = os_mult_notice(out_mode, cur_mult, ui_lang_is_zh());
+    if (g_cb.show_toast) g_cb.show_toast(notice ? notice : msg);
 }
 
 static void try_select_os_combo(OsOutMode next_out, OsFilter next_flt) {

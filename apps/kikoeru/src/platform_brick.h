@@ -122,6 +122,7 @@ const char   *platform_eco_mode_label(EcoMode m);
 
 CpuMode       platform_cpu_get_mode(void);
 void          platform_cpu_set_mode(CpuMode m);
+void platform_cpu_audio_floor(int need_khz); /* CPU the running playback needs, foreground or not; 0 = none */
 const char   *platform_cpu_mode_label(CpuMode m);
 
 int           platform_cpu_uv_available(void);

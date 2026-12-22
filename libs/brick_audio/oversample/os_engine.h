@@ -153,6 +153,8 @@ const OsOutMeta    *os_out_meta(OsOutMode mode);
 const OsFilterMeta *os_filter_meta(OsFilter filter);
 const char         *os_filter_group_label(OsFilterGroup grp, int zh);
 const char         *os_mult_label(OsMult mult, int zh);
+/* Warning to show when this setting is chosen or in use, or NULL */
+const char *os_mult_notice(OsOutMode out_mode, OsMult mult, int zh);
 const char         *os_headroom_label(OsHeadroomMode mode, int zh);
 const char         *os_dsd_mode_label(OsDsdMode mode, int zh);
 
@@ -164,6 +166,8 @@ OsFilter os_normalize_filter_for_out(OsFilter filter, OsOutMode out_mode);
 /* Combined power requirement & short display badge for any (OsOutMode, OsFilter) pair */
 void os_combo_power_req(OsOutMode out_mode, OsFilter filter,
                         int *out_min_mhz, int *out_rec_cpu_mode, int *out_max_eco_mode);
+/* CPU clock (kHz) to hold while this combo is playing; 0 = any. factor is EngineAudioInfo.os_factor. */
+int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter, int factor);
 void os_combo_badge(OsOutMode out_mode, OsFilter filter, char *buf, size_t sz);
 
 /* Lossless migration from legacy v1.2.0 OsAlgo integer (0..11) */

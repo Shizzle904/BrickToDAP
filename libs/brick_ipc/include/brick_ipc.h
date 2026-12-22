@@ -257,6 +257,10 @@ int bi_usbdsd_is_locked(void);
  * ========================================================================= */
 
 int bi_powertuner_send_cmd(const char *cmd);
+/* While audio plays: the least CPU this process needs to keep up (khz 0 = nothing special). Unlike an app's own
+ * CPU mode it also holds in the background and with the screen off, and it never lowers anything.
+ * Call it on every loop turn; it only sends on a change, plus a slow repeat for a restarted daemon. */
+void bi_powertuner_audio_floor(int khz, int cores);
 /* What the running daemon currently has applied (BpTunePreset / BpEcoMode values). The CPU settings belong
  * to the daemon, so a UI must not show its own process-local bp_*_get_*() while this succeeds.
  * Returns 0 on success; -1 (outputs untouched) when the daemon is not running or publishes no state. */

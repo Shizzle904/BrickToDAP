@@ -2,6 +2,7 @@
 
 #include "ui_bridge.h"
 #include "brick_ipc.h"
+#include "bu_text_subst.h"
 
 #include <SDL_ttf.h>
 #include <dirent.h>
@@ -602,6 +603,8 @@ static TTF_Font *pick_font(int font_idx, int cp) {
 
 static int chain_width(int font_idx, const char *s) {
     if (font_idx < 0 || font_idx >= F_COUNT || !fonts[font_idx] || !s || !*s) return 0;
+    char sub[1024];
+    s = bu_text_subst(s, sub, sizeof(sub));
     int total = 0;
     const char *p = s;
     while (*p) {
@@ -629,8 +632,8 @@ static int chain_width(int font_idx, const char *s) {
 
 static SDL_Surface *render_chain(int font_idx, const char *s, SDL_Color col, int maxw) {
     if (font_idx < 0 || font_idx >= F_COUNT || !fonts[font_idx] || !s || !*s) return NULL;
-    char buf[512];
-    snprintf(buf, sizeof(buf), "%s", s);
+    char buf[512], sub[1024];
+    snprintf(buf, sizeof(buf), "%s", bu_text_subst(s, sub, sizeof(sub)));
 
     if (maxw > 0 && chain_width(font_idx, buf) > maxw) {
         int ew = chain_width(font_idx, "...");
@@ -843,6 +846,7 @@ int ui_draw_text_marquee(int font_idx, const char *s, int x, int y, int maxw, SD
 
 static int glyph_advance_px(int font_idx, int cp, const char *p, int n) {
     if (font_idx < 0 || font_idx >= F_COUNT || !fonts[font_idx]) return 0;
+    if (cp > 0 && (cp = bu_cp_subst(cp)) == 0) return 0;
     TTF_Font *rf = pick_font(font_idx, cp);
     if (!rf) return 0;
     int adv = 0;

@@ -275,8 +275,10 @@ static void build_os(BuChainView *v, int row) {
     }
     snprintf(v->help_title, sizeof(v->help_title), "%s", spec);
     /* Caveats come first so a long description can never push them out of the box. */
-    if (warn) snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", note, live, desc);
-    else      snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", desc, live, note);
+    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, zh);
+    if (notice)    snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", notice, live, desc);
+    else if (warn) snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", note, live, desc);
+    else           snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", desc, live, note);
 }
 
 static void build_loud(BuChainView *v) {

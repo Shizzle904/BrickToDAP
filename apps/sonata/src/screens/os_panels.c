@@ -52,7 +52,7 @@ static int cpu_mode_effective_mhz(CpuMode m) {
     case CPU_MODE_LOW:       return 816;
     case CPU_MODE_BALANCED:  return 1200;
     case CPU_MODE_PERF:      return 2000;
-    default:                 return 1800; /* ondemand scales dynamically */
+    default:                 return bi_powertuner_state_read(NULL, NULL) == 0 ? 2000 /* raised while playing */ : 1800;
     }
 }
 
@@ -247,7 +247,8 @@ static void apply_oversample_combo_now(OsOutMode out_mode, OsFilter filter) {
         os_combo_badge(g_os_out_mode, g_os_filter, cb, sizeof(cb));
         snprintf(msg, sizeof(msg), TR("超采样已切换: %s", "Oversampling: %s"), cb);
     }
-    ui_toast(msg);
+    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, g_ui_lang == LANG_ZH);
+    ui_toast(notice ? notice : msg);
 }
 
 /* ---- Unified Scrollable Picker Modal (Output Engine OR Pre-Filter) ---- */
@@ -469,7 +470,8 @@ static void apply_os_mult(OsMult next) {
     if (g_os_out_mode == OS_OUT_PCM) apply_usb_audio_route(0);
     snprintf(msg, sizeof(msg), TR("PCM 超采样倍率: %s", "PCM Multiplier: %s"),
              os_mult_label(g_os_mult, g_ui_lang == LANG_ZH));
-    ui_toast(msg);
+    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, g_ui_lang == LANG_ZH);
+    ui_toast(notice ? notice : msg);
 }
 
 static void apply_os_headroom(OsHeadroomMode next) {

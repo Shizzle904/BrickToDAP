@@ -307,6 +307,7 @@ static BpButton g_rep_btn = BP_BTN_COUNT;
 static uint32_t g_rep_next_ms = 0;
 
 static void probe_aux_evdev_once(void);
+static int  read_fn_gpio(int *out_val);
 
 /* Asked from the kernel, so a release can never be missed */
 static int quick_key_down(BpButton btn) {
@@ -321,6 +322,15 @@ static int quick_key_down(BpButton btn) {
     return ((bits[pad / bpl] >> (pad % bpl)) & 1UL) || ((bits[kbd / bpl] >> (kbd % bpl)) & 1UL);
 }
 
+/* Dimmed, blanked or locked: the brightness key must do nothing, like every other key. The lever is read
+ * live because an app started while it is already on never gets a change event for it. */
+static int quick_key_blocked(void) {
+    if (g_hold_active || bp_is_screen_off() || bp_dim_is_active()) return 1;
+    int lever = g_fn_state;
+    (void)read_fn_gpio(&lever);
+    return lever && bp_fn_action_holds(g_in_cfg.fn_action);
+}
+
 static int bl_at_end(int raw) {
     return raw <= bp_bl_level_value(0) || raw >= bp_bl_level_value(BP_BL_LEVELS - 1);
 }
@@ -329,7 +339,7 @@ int bp_quick_key_repeat(void) {
     if (g_rep_btn == BP_BTN_COUNT) return -1;
     uint32_t now = bp_now_ms();
     int32_t late = (int32_t)(now - g_rep_next_ms);
-    if (late > BL_REPEAT_STALE_MS || g_hold_active || !quick_key_down(g_rep_btn)) {
+    if (late > BL_REPEAT_STALE_MS || quick_key_blocked() || !quick_key_down(g_rep_btn)) {
         g_rep_btn = BP_BTN_COUNT;
         return -1;
     }
@@ -353,6 +363,10 @@ int bp_quick_key_brightness(BpButton btn) {
     }
     cfg = g_in_cfg;
     if ((btn == BP_BTN_F1 ? cfg.f1_action : cfg.f2_action) != BP_QK_BRIGHTNESS_CYCLE) return 0;
+    if (quick_key_blocked()) {
+        g_rep_btn = BP_BTN_COUNT;
+        return 1;   /* swallowed, so no app acts on it either */
+    }
     int raw = bp_disp_cycle_brightness();
     g_rep_btn = bl_at_end(raw) ? BP_BTN_COUNT : btn;
     g_rep_next_ms = bp_now_ms() + BL_REPEAT_DELAY_MS;

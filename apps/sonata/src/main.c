@@ -563,6 +563,12 @@ int main(int argc, char **argv) {
         }
 
         engine_snapshot(&sn);
+        {
+            EngineAudioInfo fi;
+            engine_get_audio_info(&fi);
+            platform_cpu_audio_floor(sn.valid && !sn.paused && !sn.ended
+                                         ? os_cpu_floor_khz(fi.os_out_mode, fi.os_filter, fi.os_factor) : 0);
+        }
         sleep_tick(now);
         seek_commit_if_due(now);
         { static Uint32 last_diag; char dl[200], cs[96];

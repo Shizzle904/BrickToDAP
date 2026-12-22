@@ -817,6 +817,20 @@ int bi_powertuner_send_cmd(const char *cmd) {
     return bi_send_ctl_cmd(p, cmd);
 }
 
+void bi_powertuner_audio_floor(int khz, int cores) {
+    static int      s_khz = 0, s_cores = 0;
+    static uint64_t s_sent_ms = 0;
+    if (khz <= 0) khz = cores = 0;
+    uint64_t now = now_ms_monotonic();
+    if (khz == s_khz && cores == s_cores && (khz == 0 || now - s_sent_ms < 5000u)) return;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "audio_floor %d %d %d", khz, cores, (int)getpid());
+    if (bi_powertuner_send_cmd(cmd) != 0) return;
+    s_khz = khz;
+    s_cores = cores;
+    s_sent_ms = now;
+}
+
 static int json_uint(const char *json, const char *key, int *out) {
     const char *p = strstr(json, key);
     if (!p) return -1;

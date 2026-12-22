@@ -5825,6 +5825,14 @@ static void hw_cb_set_os_cfg(OsOutMode om, OsFilter fl, OsMult m, int hr) {
     sound_sync();
 }
 
+/* DSD and 8x PCM cannot keep up at the low system presets: ask for the clock they need while they play */
+static void hold_audio_cpu(const EngineSnap *s) {
+    EngineAudioInfo ai;
+    engine_get_audio_info(&ai);
+    platform_cpu_audio_floor(s->valid && !s->paused && !s->ended
+                                 ? os_cpu_floor_khz(ai.os_out_mode, ai.os_filter, ai.os_factor) : 0);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -5993,6 +6001,7 @@ int main(int argc, char **argv) {
             audio_reopen_watchdog(now);
             EngineSnap sn_bg;
             engine_snapshot(&sn_bg);
+            hold_audio_cpu(&sn_bg);
             sleep_timer_tick(&sn_bg, now);
             dl_get_stats(&g_dl_stats);
             if (sn_bg.ended && !g_dl_stats.has_active && g_dl_stats.queued_jobs == 0) {
@@ -6353,6 +6362,7 @@ int main(int argc, char **argv) {
 
         EngineSnap sn;
         engine_snapshot(&sn);
+        hold_audio_cpu(&sn);
         publish_player_state((uint64_t)now, 0);
         sleep_timer_tick(&sn, now);
         Uint32 save_iv = platform_is_screen_off() ? 300000u : 30000u;

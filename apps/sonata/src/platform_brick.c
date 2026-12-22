@@ -8,6 +8,7 @@
 #include "platform.h"
 #include "i18n.h"
 #include "brick_platform.h"
+#include "brick_ipc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -131,19 +132,28 @@ static int step_khz(int step_idx) {
     return atoi(lbl) * 1000;
 }
 
+static int cpu_mode_khz(CpuMode m) {
+    switch (m) {
+    case CPU_MODE_ULTRA_LOW: return 600000;
+    case CPU_MODE_LOW:       return 816000;
+    case CPU_MODE_BALANCED:  return 1200000;
+    case CPU_MODE_PERF:      return 2000000;
+    default:                 return 0;
+    }
+}
+
+/* A CPU mode the user picked on purpose stays the upper limit */
+void platform_cpu_audio_floor(int need_khz) {
+    int cap = cpu_mode_khz(g_cpu_mode);
+    if (cap > 0 && need_khz > cap) need_khz = cap;
+    bi_powertuner_audio_floor(need_khz, 4);
+}
+
 static void apply_cpu_and_uv(void) {
     ensure_bp();
     if (!g_in_fg || bp_is_screen_off()) return;
 
-    int target_khz = 0;
-    switch (g_cpu_mode) {
-    case CPU_MODE_ULTRA_LOW: target_khz = 600000;  break;
-    case CPU_MODE_LOW:       target_khz = 816000;  break;
-    case CPU_MODE_BALANCED:  target_khz = 1200000; break;
-    case CPU_MODE_PERF:      target_khz = 2000000; break;
-    case CPU_MODE_DEFAULT:
-    default:                 target_khz = 0;       break;
-    }
+    int target_khz = cpu_mode_khz(g_cpu_mode);
 
     if (target_khz == 0) {
         /* "System Default" means: leave the system-wide preset chosen in SettingsUI alone */

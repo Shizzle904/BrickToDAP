@@ -3,6 +3,7 @@
 
 #include "platform_brick.h"
 #include "brick_ui.h"
+#include "brick_ipc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -114,17 +115,29 @@ static BpTunePreset cpu_mode_to_tune(CpuMode m) {
     }
 }
 
+/* 0 = follow the system-wide preset */
+static int cpu_mode_khz(CpuMode m, int *cores) {
+    *cores = 4;
+    switch (m) {
+    case CPU_MODE_ULTRA_LOW: *cores = 2; return 600000;
+    case CPU_MODE_LOW:       *cores = 2; return 1200000;
+    case CPU_MODE_BALANCED:  return 1608000;
+    case CPU_MODE_PERF:      return 2000000;
+    default:                 return 0;
+    }
+}
+
+/* A CPU mode the user picked on purpose stays the upper limit */
+void platform_cpu_audio_floor(int need_khz) {
+    int cores, cap = cpu_mode_khz(g_cpu_mode, &cores);
+    if (cap > 0 && need_khz > cap) need_khz = cap;
+    bi_powertuner_audio_floor(need_khz, cores);
+}
+
 /* Returns 1 when the running powertuner_daemon took the request */
 static int route_cpu_mode_to_daemon(void) {
     if (!pt_daemon_alive()) return 0;
-    int khz = 0, cores = 4;
-    switch (g_cpu_mode) {
-    case CPU_MODE_ULTRA_LOW: khz = 600000;  cores = 2; break;
-    case CPU_MODE_LOW:       khz = 1200000; cores = 2; break;
-    case CPU_MODE_BALANCED:  khz = 1608000; cores = 4; break;
-    case CPU_MODE_PERF:      khz = 2000000; cores = 4; break;
-    default:                 break; /* Follow the system-wide preset */
-    }
+    int cores, khz = cpu_mode_khz(g_cpu_mode, &cores);
     pt_request_app_tune(khz, cores, (int)g_cpu_uv);
     return 1;
 }
@@ -151,6 +164,7 @@ int platform_init(void) {
 void platform_shutdown(void) {
     if (!g_inited) return;
     g_inited = 0;
+    platform_cpu_audio_floor(0);
     if (pt_daemon_alive()) pt_request_app_tune(0, 0, 0);
     clear_dir_repeat();
     if (g_keep_awake) {

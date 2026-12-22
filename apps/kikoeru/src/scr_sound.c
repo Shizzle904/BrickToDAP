@@ -229,8 +229,9 @@ static void build_stage(int stage, int row, BuChainView *v) {
             add_item(v, R_OS_HEADROOM, TR("ISP 防削波裕量", "ISP Headroom"), off || bt);
         }
         int by_out = row == 0 || off;
+        const char *notice = bt ? NULL : os_mult_notice(out, (OsMult)e->os_mult, zh);
         help(v, by_out ? (zh ? om->spec_zh : om->spec_en) : (zh ? fm->spec_zh : fm->spec_en), "");
-        snprintf(v->help, sizeof(v->help), "%s%s",
+        snprintf(v->help, sizeof(v->help), "%s%s%s%s", notice ? notice : "", notice ? "\n" : "",
                  bt ? TR("蓝牙输出时不做超采样。\n", "Not used on Bluetooth output.\n")
                     : scr_hw_os_underpowered(out, (OsFilter)e->os_filter)
                           ? TR("⚠ 当前 CPU 或息屏省电档位偏低，可能掉帧，可在菜单的电源页调整。\n",
@@ -406,6 +407,8 @@ static int set_simple(int id, int val) {
     default:            return 0;
     }
     pin((SndItem)row_item(id), &c);
+    const char *notice = id == R_OS_MULT ? os_mult_notice((OsOutMode)c.os_out, (OsMult)val, ui_lang_is_zh()) : NULL;
+    if (notice) g_h.toast(notice);
     return 1;
 }
 
