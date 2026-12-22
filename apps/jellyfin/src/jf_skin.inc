@@ -100,7 +100,7 @@ static void jf_badge(const JfItem *it, int right, int y) {
     char txt[24] = "";
     BuColor bg = COL_BADGE, fg = COL_GREEN;
     if (it->played) { snprintf(txt, sizeof(txt), "%s", bu_tr("已看", "Seen")); bg = COL_ACCENT; fg = COL_BG; }
-    else if (it->unplayed_count > 0) { snprintf(txt, sizeof(txt), "%d", it->unplayed_count); bg = COL_PURPLE; fg = COL_WHITE; }
+    else if (it->unplayed_count > 0) { snprintf(txt, sizeof(txt), "%d", it->unplayed_count); bg = COL_PURPLE; fg = COL_BG; }
     else if (dl_has_local_video(it->id)) snprintf(txt, sizeof(txt), "%s", bu_tr("已下", "DL"));
     if (!txt[0]) return;
     int w = bu_text_width(BU_FONT_XS, txt) + 16;
