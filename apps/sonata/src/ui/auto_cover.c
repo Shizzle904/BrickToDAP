@@ -198,18 +198,103 @@ static void clip_to(Ctx *g, double x, double y, double w, double h) {
     g->cx0 = x; g->cy0 = y; g->cx1 = x + w; g->cy1 = y + h;
 }
 
+/* ---------- filling by runs ----------
+ * A row of samples can only change colour where an outline crosses it. The crossings are worked out
+ * first; samples next to one are tested one by one, everything in between is filled in one go. The
+ * picture is the same as when every sample is tested. */
+typedef struct {
+    double y;
+    double at[16];              /* crossings, unordered */
+    int n;
+    int unsure;                 /* an outline runs along the row: test every sample */
+} Row;
+
+/* Outline a*u + b*v = k in the coordinates of s. */
+static void cross_line(Row *w, const Shape *s, double a, double b, double k) {
+    double slope = (a * s->c - b * s->s) / s->r, rest = k - (w->y - s->y) * (a * s->s + b * s->c) / s->r;
+    if (fabs(slope) > 1e-9) w->at[w->n++] = s->x + rest / slope;
+    else if (fabs(rest) < 1e-6) w->unsure = 1;
+}
+
+static void cross_circle(Row *w, double x, double y, double r) {
+    double h = r * r - (w->y - y) * (w->y - y);
+    if (h > 0) { h = sqrt(h); w->at[w->n++] = x - h; w->at[w->n++] = x + h; }
+    else w->at[w->n++] = x;     /* may still touch it */
+}
+
+/* Circle around (u, v) in the coordinates of s. */
+static void cross_disc(Row *w, const Shape *s, double u, double v, double r) {
+    cross_circle(w, s->x + (u * s->c - v * s->s) * s->r, s->y + (u * s->s + v * s->c) * s->r, r * s->r);
+}
+
+static void cross_shape(Row *w, const Shape *s) {
+    double hw = s->hw, hh = s->hh;
+    switch (s->kind) {
+    case CIRCLE:  cross_disc(w, s, 0, 0, 1); return;
+    case HALF:    cross_line(w, s, 0, 1, 0); cross_disc(w, s, 0, 0, 1); return;
+    case QUARTER: cross_line(w, s, 1, 0, -1); cross_line(w, s, 0, 1, -1); cross_disc(w, s, -1, -1, 2); return;
+    case TRI:     cross_line(w, s, 1, 0, -1); cross_line(w, s, 0, 1, 1); cross_line(w, s, -1, 1, 0); return;
+    case RING:    cross_disc(w, s, 0, 0, 1); cross_disc(w, s, 0, 0, 0.52); return;
+    case LEAF:    cross_disc(w, s, -1, 1, 2); cross_disc(w, s, 1, -1, 2); return;
+    case SQUARE:  hw = hh = 0.86; break;
+    case BAR:     hw = 1.0; hh = 0.17; break;
+    default:      break;
+    }
+    cross_line(w, s, 1, 0, -hw); cross_line(w, s, 1, 0, hw);
+    cross_line(w, s, 0, 1, -hh); cross_line(w, s, 0, 1, hh);
+}
+
+typedef int (*Probe)(const void *arg, double x, double y);     /* colour, or -1 to leave the sample alone */
+
+static void fill_row(Ctx *g, int j, int x0, int x1, const Row *w, Probe probe, const void *arg) {
+    uint8_t *row = g->ix + (size_t)j * g->n;
+    int at[16], n = 0, i = x0;
+    for (int k = 0; k < w->n && !w->unsure; k++) {
+        double p = floor(w->at[k] * g->n);
+        if (!(p >= x0 - 2 && p <= x1 + 2)) continue;
+        int q = n++;
+        while (q > 0 && at[q - 1] > (int)p) { at[q] = at[q - 1]; q--; }
+        at[q] = (int)p;
+    }
+    for (int k = 0; k <= n; k++) {
+        int calm = k < n ? at[k] - 1 : x1, busy = k < n ? at[k] + 2 : x1;
+        if (calm > x1) calm = x1;
+        if (busy > x1) busy = x1;
+        if (w->unsure) calm = i;
+        if (calm > i) {
+            int c = probe(arg, ((i + calm) / 2 + 0.5) / g->n, w->y);
+            if (c >= 0) memset(row + i, c, (size_t)(calm - i));
+            i = calm;
+        }
+        for (; i < busy; i++) {
+            int c = probe(arg, (i + 0.5) / g->n, w->y);
+            if (c >= 0) row[i] = (uint8_t)c;
+        }
+    }
+}
+
+typedef struct { const Shape *s, *also; int col; } Paint;
+
+static int probe_paint(const void *arg, double x, double y) {
+    const Paint *p = arg;
+    return inside(p->s, x, y) && (!p->also || inside(p->also, x, y)) ? p->col : -1;
+}
+
 /* Paint s, only where it also covers `also` when that is given. */
 static void paint(Ctx *g, const Shape *s, const Shape *also, int col) {
-    double ext = s->kind == BOX ? sqrt(s->hw * s->hw + s->hh * s->hh) : s->r * 1.41422;
-    int x0 = edge(g, fmax(g->cx0, s->x - ext)), x1 = edge(g, fmin(g->cx1, s->x + ext));
-    int y0 = edge(g, fmax(g->cy0, s->y - ext)), y1 = edge(g, fmin(g->cy1, s->y + ext));
+    double bx0 = g->cx0, by0 = g->cy0, bx1 = g->cx1, by1 = g->cy1;
+    for (const Shape *q = s; q; q = q == s ? also : NULL) {
+        double ext = q->kind == BOX ? sqrt(q->hw * q->hw + q->hh * q->hh) : q->r * 1.41422;
+        bx0 = fmax(bx0, q->x - ext); bx1 = fmin(bx1, q->x + ext);
+        by0 = fmax(by0, q->y - ext); by1 = fmin(by1, q->y + ext);
+    }
+    int x0 = edge(g, bx0), x1 = edge(g, bx1), y0 = edge(g, by0), y1 = edge(g, by1);
+    Paint p = { s, also, col };
     for (int j = y0; j < y1; j++) {
-        double y = (j + 0.5) / g->n;
-        uint8_t *row = g->ix + (size_t)j * g->n;
-        for (int i = x0; i < x1; i++) {
-            double x = (i + 0.5) / g->n;
-            if (inside(s, x, y) && (!also || inside(also, x, y))) row[i] = (uint8_t)col;
-        }
+        Row w = { .y = (j + 0.5) / g->n };
+        cross_shape(&w, s);
+        if (also) cross_shape(&w, also);
+        fill_row(g, j, x0, x1, &w, probe_paint, &p);
     }
 }
 
@@ -360,6 +445,16 @@ static void draw_diamond(Ctx *g, int lv) {
 #undef AT_Y
 }
 
+static const double FLOW_BAND[4] = { 0.045, 0.15, 0.27, 0.33 };
+typedef struct { double x, y, s; int col[4]; } Arc;
+
+static int probe_arc(const void *arg, double x, double y) {
+    const Arc *a = arg;
+    double dx = x - a->x, dy = y - a->y, d = fabs(sqrt(dx * dx + dy * dy) - a->s / 2) / a->s;
+    for (int i = 0; i < 4; i++) if (d <= FLOW_BAND[i]) return a->col[i];
+    return -1;
+}
+
 static void draw_flow(Ctx *g, int lv) {
     int n = 2 + lv, c1 = pick(g, 0, -1, -1), c2 = pick(g, 0, c1, -1), c3 = pick(g, 0, c1, c2);
     double s = 1.0 / n;
@@ -369,11 +464,12 @@ static void draw_flow(Ctx *g, int lv) {
         int x0 = edge(g, x * s), x1 = edge(g, (x + 1) * s), y0 = edge(g, y * s), y1 = edge(g, (y + 1) * s);
         for (int e = 0; e < 2; e++) {               /* two arcs around opposite corners, the second on top */
             int w = e ^ swap;
-            double X = (x + (slash ? w : 1 - w)) * s, Y = (y + w) * s;
-            for (int j = y0; j < y1; j++) for (int i = x0; i < x1; i++) {
-                double dx = (i + 0.5) / g->n - X, dy = (j + 0.5) / g->n - Y;
-                double d = fabs(sqrt(dx * dx + dy * dy) - s / 2) / s;
-                if (d <= 0.33) g->ix[(size_t)j * g->n + i] = (uint8_t)(d <= 0.045 ? c3 : d <= 0.15 ? c2 : d <= 0.27 ? c1 : 0);
+            Arc a = { (x + (slash ? w : 1 - w)) * s, (y + w) * s, s, { c3, c2, c1, 0 } };
+            for (int j = y0; j < y1; j++) {
+                Row r = { .y = (j + 0.5) / g->n };
+                for (int k = 0; k < 8; k++)
+                    cross_circle(&r, a.x, a.y, s / 2 + (k & 1 ? s : -s) * FLOW_BAND[k / 2]);
+                fill_row(g, j, x0, x1, &r, probe_arc, &a);
             }
         }
     }
@@ -423,6 +519,7 @@ uint8_t *auto_cover_render(const char *title, int size) {
     static void (*const DRAW[AUTO_COVER_STYLES])(Ctx *, int) = {
         draw_collage, draw_overlap, draw_blocks, draw_diamond, draw_flow, draw_tilt
     };
+    static const uint8_t FLAT[5][4] = { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 }, { 4, 4, 4, 4 } };
     if (size <= 0 || size > 1024) return NULL;
     int ss = size <= 256 ? 4 : 3, letters;
     char key[KEY_MAX];
@@ -449,6 +546,15 @@ uint8_t *auto_cover_render(const char *title, int size) {
 
     unsigned area = (unsigned)(ss * ss);
     for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+        uint8_t *o = px + ((size_t)y * size + x) * 4;
+        const uint8_t *s0 = g.ix + (size_t)(y * ss) * g.n + x * ss;
+        int flat = 1;
+        for (int j = 0; j < ss && flat; j++) flat = !memcmp(s0 + (size_t)j * g.n, FLAT[s0[0]], (size_t)ss);
+        if (flat) {                 /* most pixels lie inside one colour */
+            uint32_t c = g.pal[s0[0]];
+            o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c; o[3] = 255;
+            continue;
+        }
         unsigned r = area / 2, gr = area / 2, b = area / 2;
         for (int j = 0; j < ss; j++) {
             const uint8_t *s = g.ix + (size_t)(y * ss + j) * g.n + x * ss;
@@ -457,7 +563,6 @@ uint8_t *auto_cover_render(const char *title, int size) {
                 r += c >> 16; gr += (c >> 8) & 255; b += c & 255;
             }
         }
-        uint8_t *o = px + ((size_t)y * size + x) * 4;
         o[0] = (uint8_t)(r / area); o[1] = (uint8_t)(gr / area); o[2] = (uint8_t)(b / area); o[3] = 255;
     }
     free(g.ix);

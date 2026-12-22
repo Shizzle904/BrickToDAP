@@ -321,6 +321,7 @@ void     update_now_art(int song);
 void     art_loader_refresh_now(void);   /* re-request now-playing art (skin changed corner style) */
 uint32_t th_color(int song);
 int      art_missing(int song);                                /* no artwork: th_tex holds a generated cover */
+int      art_generated_cover(const char *title, int size, Img *im); /* 0 = ok; cached on disk; any thread */
 void     art_album_title(int song, char *out, size_t n);       /* title the generated cover is made from */
 
 /* app/cover_export.c: now-playing cover -> /tmp/vibe_cover.rgba for the desktop shell */
