@@ -142,6 +142,9 @@ host-tests:
 	@echo "[HOST_CC] tests/test_dac.c -> $(OUT_DIR)/tests/test_dac"
 	@$(HOST_CC) $(HOST_CFLAGS) -O3 -ffast-math -Iapps/dac/src tests/test_dac.c apps/dac/src/asrc.c -o $(OUT_DIR)/tests/test_dac -lm
 	@$(OUT_DIR)/tests/test_dac
+	@echo "[HOST_CC] tests/test_dac_remote.c -> $(OUT_DIR)/tests/test_dac_remote"
+	@$(HOST_CC) $(HOST_CFLAGS) -Iapps/dac/src -Ilibs/brick_platform/include '-DREMOTE_DEV="/tmp/test_dac_remote.fifo"' tests/test_dac_remote.c apps/dac/src/remote.c -o $(OUT_DIR)/tests/test_dac_remote
+	@$(OUT_DIR)/tests/test_dac_remote
 	@echo "[HOST_CC] tests/test_eq_override.c -> $(OUT_DIR)/tests/test_eq_override"
 	@$(HOST_CC) $(HOST_CFLAGS) -Idaemons/usbaudio/src -Ilibs/brick_audio/include -Ilibs/brick_ipc/include \
 		tests/test_eq_override.c libs/brick_ipc/src/*.c \

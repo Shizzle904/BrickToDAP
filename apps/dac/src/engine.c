@@ -28,7 +28,7 @@ static struct {
     pthread_t       thr;
     int             running, quit;
     /* requests */
-    int             rate, bits, fmt_rev;
+    int             mode, rate, bits, fmt_rev;
     BiSoundCfg      snd;
     int             snd_rev, reload;
     int             muted, metering;
@@ -39,7 +39,7 @@ static struct {
 
 /* Everything below is used by the audio thread only. */
 static snd_pcm_t *s_cap, *s_out;
-static int        s_in_rate, s_in_bits;
+static int        s_mode, s_in_rate, s_in_bits;
 static BiAudioRoute s_route;
 static int        s_card;
 static int        s_out_rate, s_out_bits;   /* 16 or 32 bit samples on the ALSA side */
@@ -402,7 +402,7 @@ static void *audio_thread(void *arg) {
         snd_rev = g.snd_rev;
         g.reload = 0;
         s_snd = g.snd;
-        if (new_fmt) { s_in_rate = g.rate; s_in_bits = g.bits; }
+        if (new_fmt) { s_mode = g.mode; s_in_rate = g.rate; s_in_bits = g.bits; }
         pthread_mutex_unlock(&g.mu);
         if (quit) break;
 
@@ -414,9 +414,9 @@ static void *audio_thread(void *arg) {
             usb_state(DAC_USB_STARTING, 0);
             pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });   /* the script inherits it */
             char a[48];
-            snprintf(a, sizeof(a), "on %d %d", s_in_rate, s_in_bits / 8);
+            snprintf(a, sizeof(a), "on %s %d %d", s_mode == DAC_MODE_KEYS ? "keys" : s_mode == DAC_MODE_BOTH ? "both" : "dac", s_in_rate, s_in_bits / 8);
             int rc = gadget(a);
-            if (rc == 0 && capture_open() != 0) rc = 98;
+            if (rc == 0 && s_mode != DAC_MODE_KEYS && capture_open() != 0) rc = 98;
             usb_state(rc ? DAC_USB_FAILED : DAC_USB_READY, rc);
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
             sound_apply(1);
@@ -495,9 +495,10 @@ static void *audio_thread(void *arg) {
 
 /* ---------------- interface ---------------- */
 
-int engine_start(int rate, int bits) {
+int engine_start(DacMode mode, int rate, int bits) {
     if (g.running) return 0;
     g.quit = 0;
+    g.mode = mode;
     g.rate = rate;
     g.bits = bits;
     memset(&g.st, 0, sizeof(g.st));
@@ -514,9 +515,9 @@ void engine_stop(void) {
     g.running = 0;
 }
 
-void engine_set_format(int rate, int bits) {
+void engine_set_format(DacMode mode, int rate, int bits) {
     pthread_mutex_lock(&g.mu);
-    if (rate != g.rate || bits != g.bits) { g.rate = rate; g.bits = bits; g.fmt_rev++; }
+    if ((int)mode != g.mode || rate != g.rate || bits != g.bits) { g.mode = mode; g.rate = rate; g.bits = bits; g.fmt_rev++; }
     pthread_mutex_unlock(&g.mu);
 }
 

@@ -121,7 +121,7 @@ static void fresh(void) { peak = 0; jump = 0; }
 static int filter_test(BiSoundCfg *c, int filter) {
     c->os_out = 1; c->os_mult = 2; c->os_filter = filter;
     engine_set_sound(c);
-    assert(engine_start(44100, 24) == 0);
+    assert(engine_start(DAC_MODE_SOUND, 44100, 24) == 0);
     run(0.5);
     pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);
     run(5);
@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
     engine_set_sound(&c);
     engine_set_metering(1);
     if (argc > 1 && argv[1][0] == 'f') return filter_test(&c, atoi(argv[1] + 1));   /* f0 .. f10 */
-    assert(engine_start(96000, 24) == 0);
+    assert(engine_start(DAC_MODE_SOUND, 96000, 24) == 0);
     run(0.5);
     assert(st.usb == DAC_USB_READY && !st.receiving && usb_opens == 1);
 
@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
     engine_vu(&l, &r);
     assert(l == 0.f);
 
-    engine_set_format(44100, 16);
+    engine_set_format(DAC_MODE_SOUND, 44100, 16);
     run(0.6);
     assert(st.usb == DAC_USB_READY && st.in_rate == 44100 && st.in_bits == 16 && usb_opens == 2 && out_closes > closes);
     pthread_mutex_lock(&mu); pc_since = now(); pc_playing = 1; pthread_mutex_unlock(&mu);

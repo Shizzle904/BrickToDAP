@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
-/* DAC mode: the handheld is a USB sound card for a computer, played through our own sound chain. */
+/* DAC mode: the handheld is a USB sound card for a computer, played through our own sound chain,
+ * and optionally a media remote / keyboard for it. */
 #include "engine.h"
 #include "panel.h"
+#include "remote.h"
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "brick_ui.h"
@@ -21,7 +23,7 @@ static const int k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
 static const int k_bits[] = { 16, 24, 32 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-static DacCfg    s_cfg = { 0, 96000, 24 };
+static DacCfg    s_cfg = { DAC_MODE_SOUND, 96000, 24, REMOTE_MEDIA };
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 
@@ -175,6 +177,23 @@ static void draw_playing(void) {
                      BU_ALIGN_LEFT, bu_theme_color(BU_COL_DANGER));
 }
 
+static void draw_remote(void) {
+    BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    int n;
+    const RemoteHelp *h = remote_help((RemoteLayout)s_cfg.keys, &n);
+    bu_draw_text(BU_FONT_XL, bu_tr("正在控制电脑", "Controlling the computer"), 48, 96, 928, BU_ALIGN_LEFT, text);
+    bu_draw_text(BU_FONT_S, s_cfg.keys == REMOTE_KEYBOARD ? bu_tr("键盘布局 · 在菜单里切换", "Keyboard layout; change it in the menu")
+                                                          : bu_tr("媒体布局 · 在菜单里切换", "Media layout; change it in the menu"),
+                 48, 150, 928, BU_ALIGN_LEFT, sub);
+    for (int i = 0; i < n; i++) {
+        int x = i < (n + 1) / 2 ? 48 : 524, y = 204 + i % ((n + 1) / 2) * 96;
+        bu_fill_round_rect(x, y, 452, 80, 14, bu_theme_color(BU_COL_CARD));
+        bu_draw_round_outline(x, y, 452, 80, 14, 1, bu_theme_color(BU_COL_CARD_BORDER));
+        bu_draw_text_vcenter(BU_FONT_M, h[i].btn, x + 24, y, 80, 130, BU_ALIGN_LEFT, accent);
+        bu_draw_text_vcenter(BU_FONT_M, bu_tr(h[i].zh, h[i].en), x + 160, y, 80, 272, BU_ALIGN_LEFT, text);
+    }
+}
+
 static void draw_waiting(void) {
     BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
     BuColor key = bu_theme_color(BU_COL_PROG_TRACK);
@@ -215,19 +234,26 @@ static void draw_waiting(void) {
         { bu_tr("在电脑上选择「BrickToDAP DAC」", "Choose \"BrickToDAP DAC\""), bu_tr("使用 Voicemeeter 时，可用独占模式", "In the computer's sound settings") },
         { bu_tr("开始播放", "Play something"), bu_tr("声音会经过音效再输出", "It goes through the sound chain first") },
     };
+    const char *const key_step[3][2] = {
+        { step[0][0], bu_tr("电脑会把掌机当成键盘", "The computer sees a keyboard") },
+        { bu_tr("按键直接控制电脑", "Buttons control the computer"), bu_tr("播放、切歌、音量或方向键", "Playback, tracks, volume or arrows") },
+        { NULL, NULL },
+    };
     for (int i = 0; i < 3; i++) {
+        const char *const *st = s_cfg.mode == DAC_MODE_KEYS ? key_step[i] : step[i];
+        if (!st[0]) break;
         int y = 290 + i * 92;
         char n[2] = { (char)('1' + i), 0 };
         bu_draw_ring(506, y + 32, 22, 2, accent);
         bu_draw_text_vcenter(BU_FONT_S, n, 484, y + 10, 44, 44, BU_ALIGN_CENTER, accent);
-        bu_draw_text(BU_FONT_M, step[i][0], 546, y, 450, BU_ALIGN_LEFT, text);
-        bu_draw_text(BU_FONT_XS, step[i][1], 546, y + 36, 450, BU_ALIGN_LEFT, sub);
+        bu_draw_text(BU_FONT_M, st[0], 546, y, 450, BU_ALIGN_LEFT, text);
+        bu_draw_text(BU_FONT_XS, st[1], 546, y + 36, 450, BU_ALIGN_LEFT, sub);
     }
 }
 
 /* ---------------- menu ---------------- */
 
-enum { M_MODE = 1, M_RATE, M_BITS, M_SOUND, M_EXIT };
+enum { M_MODE = 1, M_RATE, M_BITS, M_KEYS, M_MUTE, M_ROUTE, M_SOUND, M_EXIT };
 static BuMenu s_menu;
 
 static int index_of(const int *a, int n, int v) {
@@ -243,8 +269,12 @@ static void menu_open(void) {
     bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, 3, s_cfg.mode);
     bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
     bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
-    bu_menu_add_item(&s_menu, M_SOUND, 0, bu_tr("音效", "Sound"), "MENU+START");
-    bu_menu_add_item(&s_menu, M_EXIT, 0, bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
+    const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
+    bu_menu_add_choice(&s_menu, M_KEYS, 0, bu_tr("按键布局", "Buttons"), keys, REMOTE_LAYOUTS, s_cfg.keys);
+    bu_menu_add_item(&s_menu, M_MUTE, 1, bu_tr("掌机静音", "Mute Handheld"), s_st.muted ? bu_tr("开", "On") : bu_tr("关", "Off"));
+    bu_menu_add_item(&s_menu, M_ROUTE, 1, bu_tr("切换输出", "Switch Output"), "");
+    bu_menu_add_item(&s_menu, M_SOUND, 1, bu_tr("音效", "Sound"), "MENU+START");
+    bu_menu_add_item(&s_menu, M_EXIT, 1, bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
     s_menu.open = 1;
     s_menu.open_ms = bp_now_ms();
 }
@@ -253,9 +283,12 @@ static void menu_open(void) {
 static int menu_input(const BpInputEvent *ev) {
     int id = -1;
     bu_menu_handle_input(&s_menu, ev, &id);
-    if (id == M_MODE && bu_menu_get_item_choice(&s_menu, M_MODE) != 0) {
-        bu_menu_set_item_choice(&s_menu, M_MODE, 0);
-        bu_toast_show(bu_tr("按键控制电脑还在开发中", "Controlling the computer is not ready yet"), BU_TOAST_INFO, 2000);
+    if (id == M_MUTE) {
+        engine_set_muted(!s_st.muted);
+        s_menu.open = 0;
+    } else if (id == M_ROUTE) {
+        panel_next_route();
+        s_menu.open = 0;
     } else if (id == M_SOUND) {
         s_menu.open = 0;
         panel_open();
@@ -266,11 +299,14 @@ static int menu_input(const BpInputEvent *ev) {
     /* The computer sees a reconnect for every change, so apply it once, when the menu closes. */
     if (!s_menu.open) {
         int rate = k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)], bits = k_bits[bu_menu_get_item_choice(&s_menu, M_BITS)];
-        if (rate != s_cfg.rate || bits != s_cfg.bits) {
-            s_cfg.rate = rate;
-            s_cfg.bits = bits;
+        int mode = bu_menu_get_item_choice(&s_menu, M_MODE), keys = bu_menu_get_item_choice(&s_menu, M_KEYS);
+        DacCfg next = { mode, rate, bits, keys };
+        if (memcmp(&next, &s_cfg, sizeof(next)) != 0) {
+            if (s_cfg.mode == DAC_MODE_KEYS && mode != DAC_MODE_KEYS) bi_player_preempt_others(BI_PLAYER_NONE);
+            s_cfg = next;
             panel_save(&s_cfg);
-            engine_set_format(rate, bits);
+            remote_release();
+            engine_set_format((DacMode)mode, rate, bits);
         }
     }
     return 0;
@@ -306,12 +342,14 @@ int main(void) {
     if (bu_gfx_init("BrickToDAP DAC") != 0) { bp_shutdown(); return 1; }
     bu_gfx_set_frosted_modals(1);
 
-    bi_player_preempt_others(BI_PLAYER_NONE);
     bp_keep_awake_acquire("dac");
     panel_init(&s_cfg);
+    if (s_cfg.mode < 0 || s_cfg.mode >= DAC_MODE_COUNT) s_cfg.mode = DAC_MODE_SOUND;
+    if (s_cfg.keys < 0 || s_cfg.keys >= REMOTE_LAYOUTS) s_cfg.keys = REMOTE_MEDIA;
+    if (s_cfg.mode != DAC_MODE_KEYS) bi_player_preempt_others(BI_PLAYER_NONE);
     s_cfg.rate = k_rates[index_of(k_rates, COUNT(k_rates), s_cfg.rate)];
     s_cfg.bits = k_bits[index_of(k_bits, COUNT(k_bits), s_cfg.bits)];
-    engine_start(s_cfg.rate, s_cfg.bits);
+    engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits);
 
     BpSysStatus sys;
     bp_poll_sys_status(&sys);
@@ -323,7 +361,10 @@ int main(void) {
         BpInputEvent evs[16];
         int visible = !bp_is_screen_off() && !bp_dim_is_active();
         int popup = panel_is_open() || s_menu.open || power.open || leave.open;
-        int meters = visible && !popup && s_st.connected;
+        int meters = visible && !popup && s_st.connected && s_cfg.mode != DAC_MODE_KEYS;
+        int remote = s_cfg.mode != DAC_MODE_SOUND && s_st.connected && !popup && !bp_is_screen_off();
+        if (remote) remote_tick();
+        else remote_release();
         engine_set_metering(meters && s_st.receiving);
         int timeout = bp_is_screen_off() ? 500 : dirty ? 1 : meters && s_st.receiving ? 33 : popup || held >= 0 ? 28 : 100;
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
@@ -374,6 +415,7 @@ int main(void) {
                 continue;
             }
             if (bp_is_screen_off()) continue;
+            int was_dirty = dirty;
             dirty = 1;
             if (ev->kind == BP_EV_DIR_PRESS) { held = (int)ev->btn; repeat_at = now + 340u; }
             else if (ev->kind == BP_EV_DIR_RELEASE && held == (int)ev->btn) held = -1;
@@ -387,7 +429,7 @@ int main(void) {
                     bu_screen_off();
                     (void)bp_system_deep_sleep();
                     bp_keep_awake_acquire("dac");
-                    engine_start(s_cfg.rate, s_cfg.bits);
+                    engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits);
                 }
             } else if (leave.open) {
                 if (bu_modal_handle_input(&leave, ev) == BU_MODAL_RES_PRIMARY) running = 0;
@@ -397,10 +439,13 @@ int main(void) {
                 if (menu_input(ev)) running = 0;
             } else if (ev->kind == BP_EV_MENU_START) {
                 panel_open();
+            } else if (remote && remote_input((RemoteLayout)s_cfg.keys, ev)) {
+                dirty = was_dirty;      /* nothing on screen changes */
             } else if (ev->kind == BP_EV_PRESS) {
                 if (ev->btn == BP_BTN_MENU) menu_open();
+                else if (remote) continue;
                 else if (ev->btn == BP_BTN_Y) panel_next_route();
-                else if (ev->btn == BP_BTN_A && s_st.usb == DAC_USB_FAILED) { engine_stop(); engine_start(s_cfg.rate, s_cfg.bits); }
+                else if (ev->btn == BP_BTN_A && s_st.usb == DAC_USB_FAILED) { engine_stop(); engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits); }
                 else if (ev->btn == BP_BTN_A) engine_set_muted(!s_st.muted);
                 else if (ev->btn == BP_BTN_B) {
                     if (!s_st.receiving) running = 0;
@@ -433,15 +478,23 @@ int main(void) {
         int playing = s_st.usb == DAC_USB_READY && s_st.connected;
         BuHintItem h[6];
         int nh = 0;
-        if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
+        int control = playing && s_cfg.mode != DAC_MODE_SOUND;
+        if (control && s_cfg.mode == DAC_MODE_BOTH) {
+            int kb = s_cfg.keys == REMOTE_KEYBOARD;
+            h[nh++] = (BuHintItem){ "A", kb ? bu_tr("回车", "Enter") : bu_tr("播放/暂停", "Play") };
+            h[nh++] = (BuHintItem){ "L1/R1", kb ? bu_tr("翻页", "Page") : bu_tr("切歌", "Track") };
+            if (!kb) h[nh++] = (BuHintItem){ "↑/↓", bu_tr("电脑音量", "PC Volume") };
+        } else if (control) {}
+        else if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
         else if (s_st.usb == DAC_USB_FAILED) h[nh++] = (BuHintItem){ "A", bu_tr("重试", "Retry") };
-        h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
-        h[nh++] = (BuHintItem){ "MENU+START", bu_tr("音效", "Sound") };
-        h[nh++] = (BuHintItem){ "MENU", bu_tr("菜单", "Menu") };
-        h[nh++] = (BuHintItem){ "B", bu_tr("退出", "Leave") };
+        if (!control && s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
+        if (s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "MENU+START", bu_tr("音效", "Sound") };
+        if (!control) h[nh++] = (BuHintItem){ "MENU", bu_tr("菜单", "Menu") };
+        h[nh++] = control ? (BuHintItem){ "MENU", bu_tr("菜单 / 退出", "Menu / Leave") } : (BuHintItem){ "B", bu_tr("退出", "Leave") };
         bu_draw_bottombar(h, nh);
         (void)bu_anim_take_pending();
-        if (playing) draw_playing();
+        if (playing && s_cfg.mode == DAC_MODE_KEYS) draw_remote();
+        else if (playing) draw_playing();
         else draw_waiting();
         panel_draw();
         if (s_menu.open) bu_menu_render(&s_menu, now);
@@ -454,6 +507,7 @@ int main(void) {
 
     if (!bp_is_screen_off()) farewell(bu_tr("正在断开电脑…", "Disconnecting..."));
     bi_powertuner_audio_floor(0, 0);
+    remote_release();
     engine_stop();
     panel_shutdown();
     bp_keep_awake_release("dac");

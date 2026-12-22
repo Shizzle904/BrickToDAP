@@ -14,7 +14,7 @@ CFLAGS := $(BASE_CFLAGS) \
 	-I$(ROOT_DIR)/libs/brick_ipc/include
 
 LIB_FILES := $(addprefix $(OUT_DIR)/lib/lib,brick_audio.a brick_ui.a brick_platform.a brick_ipc.a)
-OBJS := $(addprefix $(OBJ_DIR)/,main.o panel.o engine.o asrc.o snd_ovr.o)
+OBJS := $(addprefix $(OBJ_DIR)/,main.o panel.o engine.o remote.o asrc.o snd_ovr.o)
 
 .PHONY: all package
 
@@ -39,6 +39,6 @@ package: $(APP_BIN)
 	@rm -rf $(DIST_DIR)
 	@mkdir -p $(DIST_DIR)
 	@cp $(APP_BIN) $(MOD_DIR)/pkg/launch.sh $(MOD_DIR)/pkg/dac.sh $(MOD_DIR)/pkg/config.json \
-		$(MOD_DIR)/pkg/icon.png $(MOD_DIR)/pkg/usb_f_uac2.ko $(DIST_DIR)/
+		$(MOD_DIR)/pkg/icon.png $(MOD_DIR)/pkg/usb_f_uac2.ko $(MOD_DIR)/pkg/usb_f_brick_keys.ko $(DIST_DIR)/
 	@chmod 0755 $(DIST_DIR)/brick_dac $(DIST_DIR)/launch.sh $(DIST_DIR)/dac.sh
 	@echo "[PKG] Staged $(DIST_DIR)"

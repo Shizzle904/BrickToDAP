@@ -65,6 +65,7 @@ void panel_init(DacCfg *cfg) {
             sscanf(line, "mode=%d", &cfg->mode);
             sscanf(line, "rate=%d", &cfg->rate);
             sscanf(line, "bits=%d", &cfg->bits);
+            sscanf(line, "keys=%d", &cfg->keys);
         }
         fclose(f);
     }
@@ -79,7 +80,7 @@ void panel_init(DacCfg *cfg) {
 void panel_save(const DacCfg *c) {
     char b[1200], o[1024];
     if (snd_ovr_format(&s_ovr, o, sizeof(o)) < 0) o[0] = 0;
-    int n = snprintf(b, sizeof(b), "mode=%d\nrate=%d\nbits=%d\n%s", c->mode, c->rate, c->bits, o);
+    int n = snprintf(b, sizeof(b), "mode=%d\nrate=%d\nbits=%d\nkeys=%d\n%s", c->mode, c->rate, c->bits, c->keys, o);
     bi_write_file_atomic(CFG_FILE, b, (size_t)n);
     s_dirty = 0;
 }

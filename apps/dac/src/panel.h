@@ -4,7 +4,7 @@
 #include "bi_sound.h"
 #include "brick_platform.h"
 
-typedef struct { int mode, rate, bits; } DacCfg;
+typedef struct { int mode, rate, bits, keys; } DacCfg;    /* DacMode, RemoteLayout */
 
 void panel_init(DacCfg *cfg);            /* loads dac.cfg and hands the sound settings to the engine */
 void panel_save(const DacCfg *cfg);

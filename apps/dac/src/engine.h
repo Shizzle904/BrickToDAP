@@ -3,6 +3,9 @@
 #include "bi_sound.h"
 #include "brick_ipc.h"
 
+/* What the computer sees: a sound card, both, or only a keyboard. */
+typedef enum { DAC_MODE_SOUND, DAC_MODE_BOTH, DAC_MODE_KEYS, DAC_MODE_COUNT } DacMode;
+
 typedef enum { DAC_USB_STARTING, DAC_USB_READY, DAC_USB_FAILED } DacUsb;
 
 typedef struct {
@@ -20,9 +23,9 @@ typedef struct {
     double       ppm, queued_ms;
 } DacStatus;
 
-int  engine_start(int rate, int bits);               /* takes over the USB port in the background */
+int  engine_start(DacMode mode, int rate, int bits);               /* takes over the USB port in the background */
 void engine_stop(void);                              /* gives it back; takes about a second */
-void engine_set_format(int rate, int bits);          /* what the computer is offered */
+void engine_set_format(DacMode mode, int rate, int bits);          /* what the computer is offered */
 void engine_set_sound(const BiSoundCfg *c);
 void engine_reload_output(void);
 void engine_set_muted(int on);

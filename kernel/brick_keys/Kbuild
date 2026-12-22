@@ -1,0 +1,1 @@
+obj-m := usb_f_brick_keys.o
