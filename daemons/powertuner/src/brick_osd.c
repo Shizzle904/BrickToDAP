@@ -5,12 +5,13 @@
  * keymon keeps handling the keys and the levels; it only hands each pop-up over as a JSON
  * file. While this daemon runs, trimui_osdd is frozen with SIGSTOP and resumed on exit, so
  * the stock OSD (including its MENU+SELECT panel) comes back by stopping this daemon.
+ * It also draws the app-launch transition (osd_splash_ctl.c), asked for in the same folder.
  * Idle cost: one blocking poll on an inotify descriptor.
  */
 #define _DEFAULT_SOURCE
 
 #include "brick_ui.h"
-#include "disp_layer.h"
+#include "osd_internal.h"
 #include "osd_toast.h"
 
 #include <SDL.h>
@@ -33,24 +34,18 @@
 #include <time.h>
 #include <unistd.h>
 
-#define OSD_DIR    "/tmp/trimui_osd"
 #define TOAST_NAME "osd_toast_msg"
 #define TOAST_PATH OSD_DIR "/" TOAST_NAME
 #define PID_PATH   "/tmp/brick_osd.pid"
 #define STOCK_OSD  "trimui_osdd"
 
-#define SCREEN_W 1024
-#define SCREEN_H 768
 #define PANEL_H  72
 #define PANEL_MAX_W 960
 
-/* The stock OSD's toast layer (free while it is frozen), with our own buffers behind it:
- * SDL uses the first 6 MB of fb0, trimui_osdd 6..22 MB, powertuner 32..40 MB. */
+/* The stock OSD's toast layer (free while it is frozen), with our own buffers behind it */
 #define OV_CHAN       3u
 #define OV_LAYER      0u
 #define OV_ZORDER     12u
-#define OV_BASE_OFF   0x2800000u                  /* 40 MB */
-#define OV_SLOT_BYTES 0x100000u                   /* 1 MB >= PANEL_MAX_W * PANEL_H * 4 */
 
 static volatile sig_atomic_t g_quit;
 static volatile sig_atomic_t g_stock_pid;
@@ -85,7 +80,7 @@ static int find_pid(const char *name) {
 }
 
 /* Called again for every pop-up: something else (e.g. a wake-up script) may have resumed it. */
-static void freeze_stock_osd(void) {
+void freeze_stock_osd(void) {
     int pid = (int)g_stock_pid;
     if (pid <= 0 || !comm_is(pid, STOCK_OSD)) pid = find_pid(STOCK_OSD);
     g_stock_pid = pid;
@@ -102,6 +97,7 @@ static void on_quit(int sig) {
 }
 
 static void on_crash(int sig) {
+    splash_crash();                     /* a stuck cover would hide every app */
     resume_stock_osd();                 /* never leave the device without any OSD */
     signal(sig, SIG_DFL);
     raise(sig);
@@ -110,11 +106,13 @@ static void on_crash(int sig) {
 /* ---------------- Display layer ---------------- */
 
 static int       g_disp_fd = -1;
+uint64_t         g_fb_phys;
+uint32_t         g_fb_len;
 static uint64_t  g_phys;
 static uint8_t  *g_slots;
 static int       g_flip;
 
-static int ov_init(void) {
+int ov_init(void) {
     if (g_slots) return 0;
     int fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
     if (fb < 0) return -1;
@@ -134,54 +132,42 @@ static int ov_init(void) {
         return -1;
     }
     g_slots = mp;
-    g_phys = (uint64_t)fi.smem_start + OV_BASE_OFF;
+    g_fb_phys = (uint64_t)fi.smem_start;
+    g_fb_len = fi.smem_len;
+    g_phys = g_fb_phys + OV_BASE_OFF;
     return 0;
 }
 
-static int ov_set(SunxiDispLayerCfg *cfg) {
-    cfg->channel = OV_CHAN;
-    cfg->layer_id = OV_LAYER;
+int layer_set(SunxiDispLayerCfg *cfg) {
     unsigned long args[4] = { 0UL, (unsigned long)cfg, 1UL, 0UL };
     return ioctl(g_disp_fd, SUNXI_DISP_LAYER_SET_CONFIG, args);
 }
 
-static void ov_get(SunxiDispLayerCfg *cfg) {
+int layer_get(SunxiDispLayerCfg *cfg, uint32_t chan, uint32_t layer) {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->channel = OV_CHAN;
-    cfg->layer_id = OV_LAYER;
+    cfg->channel = chan;
+    cfg->layer_id = layer;
     unsigned long args[4] = { 0UL, (unsigned long)cfg, 1UL, 0UL };
-    (void)ioctl(g_disp_fd, SUNXI_DISP_LAYER_GET_CONFIG, args);
+    int rc = ioctl(g_disp_fd, SUNXI_DISP_LAYER_GET_CONFIG, args);
+    cfg->channel = chan;
+    cfg->layer_id = layer;
+    return rc;
 }
 
-static void ov_hide(void) {
-    if (!g_slots) return;
+/* Show w x h ARGB pixels stored at phys, unscaled */
+int layer_show(uint32_t chan, uint32_t layer, uint32_t zorder, uint64_t phys,
+               int w, int h, int x, int y, int alpha) {
     SunxiDispLayerCfg cfg;
-    ov_get(&cfg);
-    cfg.enable = 0;
-    cfg.alpha_mode = 0;
-    cfg.alpha_value = 0;
-    cfg.zorder = OV_ZORDER;
-    (void)ov_set(&cfg);
-}
-
-static void ov_show(const uint32_t *px, int w, int h, int x, int y) {
-    if (ov_init() != 0) return;
-    int slot = g_flip;
-    g_flip ^= 1;
-    memcpy(g_slots + (size_t)slot * OV_SLOT_BYTES, px, (size_t)w * (size_t)h * 4u);
-    __sync_synchronize();
-
-    SunxiDispLayerCfg cfg;
-    ov_get(&cfg);
+    (void)layer_get(&cfg, chan, layer);
     cfg.mode = 0;
-    cfg.zorder = OV_ZORDER;
+    cfg.zorder = (uint8_t)zorder;
     cfg.alpha_mode = 2;                             /* pixel alpha x global alpha */
-    cfg.alpha_value = 255;
+    cfg.alpha_value = (uint8_t)alpha;
     cfg.win_x = x;
     cfg.win_y = y;
     cfg.win_w = (uint32_t)w;
     cfg.win_h = (uint32_t)h;
-    cfg.fb_addr[0] = g_phys + (uint64_t)slot * OV_SLOT_BYTES;
+    cfg.fb_addr[0] = phys;
     cfg.fb_addr[1] = cfg.fb_addr[2] = 0;
     for (int i = 0; i < 3; i++) {
         cfg.fb_size[i].w = (uint32_t)w;
@@ -193,7 +179,30 @@ static void ov_show(const uint32_t *px, int w, int h, int x, int y) {
     cfg.crop_w = (int64_t)w << 32;
     cfg.crop_h = (int64_t)h << 32;
     cfg.enable = 1;
-    if (ov_set(&cfg) != 0) fprintf(stderr, "[brick_osd] layer config failed: %s\n", strerror(errno));
+    int rc = layer_set(&cfg);
+    if (rc != 0) fprintf(stderr, "[brick_osd] layer %u config failed: %s\n", chan, strerror(errno));
+    return rc;
+}
+
+static void ov_hide(void) {
+    if (!g_slots) return;
+    SunxiDispLayerCfg cfg;
+    (void)layer_get(&cfg, OV_CHAN, OV_LAYER);
+    cfg.enable = 0;
+    cfg.alpha_mode = 0;
+    cfg.alpha_value = 0;
+    cfg.zorder = OV_ZORDER;
+    (void)layer_set(&cfg);
+}
+
+static void ov_show(const uint32_t *px, int w, int h, int x, int y) {
+    if (ov_init() != 0) return;
+    int slot = g_flip;
+    g_flip ^= 1;
+    memcpy(g_slots + (size_t)slot * OV_SLOT_BYTES, px, (size_t)w * (size_t)h * 4u);
+    __sync_synchronize();
+
+    (void)layer_show(OV_CHAN, OV_LAYER, OV_ZORDER, g_phys + (uint64_t)slot * OV_SLOT_BYTES, w, h, x, y, 255);
 }
 
 /* ---------------- Drawing (straight-alpha ARGB8888) ---------------- */
@@ -306,12 +315,7 @@ static void icon_battery(float x, float y, BuColor frame, BuColor fill, int pct,
 static TTF_Font *g_font;
 static char g_font_theme[BU_PATH_MAX];
 
-static TTF_Font *osd_font(void) {
-    const char *want = bu_theme_get_active()->typo.font_primary;
-    if (g_font && strcmp(want, g_font_theme) == 0) return g_font;
-    if (!TTF_WasInit() && TTF_Init() != 0) return NULL;
-    if (g_font) TTF_CloseFont(g_font);
-    g_font = want[0] ? TTF_OpenFont(want, 26) : NULL;
+TTF_Font *osd_open_font(const char *want, int px) {
     static const char *const PATHS[] = {
         "/mnt/SDCARD/System/bricktodap/fonts/font.otf",
         "/mnt/SDCARD/System/fonts/font.otf",
@@ -319,7 +323,17 @@ static TTF_Font *osd_font(void) {
         "/usr/trimui/res/regular.ttf",
         "/usr/trimui/osd/regular.ttf",
     };
-    for (size_t i = 0; !g_font && i < sizeof(PATHS) / sizeof(PATHS[0]); i++) g_font = TTF_OpenFont(PATHS[i], 26);
+    if (!TTF_WasInit() && TTF_Init() != 0) return NULL;
+    TTF_Font *f = want[0] ? TTF_OpenFont(want, px) : NULL;
+    for (size_t i = 0; !f && i < sizeof(PATHS) / sizeof(PATHS[0]); i++) f = TTF_OpenFont(PATHS[i], px);
+    return f;
+}
+
+static TTF_Font *osd_font(void) {
+    const char *want = bu_theme_get_active()->typo.font_primary;
+    if (g_font && strcmp(want, g_font_theme) == 0) return g_font;
+    if (g_font) TTF_CloseFont(g_font);
+    g_font = osd_open_font(want, 26);
     snprintf(g_font_theme, sizeof(g_font_theme), "%s", want);
     return g_font;
 }
@@ -419,7 +433,7 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
 
 /* ---------------- Main loop ---------------- */
 
-static uint64_t now_ms(void) {
+uint64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
@@ -488,6 +502,7 @@ int main(int argc, char **argv) {
     unlink(TOAST_PATH);
     freeze_stock_osd();
     ov_hide();                              /* drop whatever it left on the shared layer */
+    splash_init();
 
     uint64_t hide_at = 0;
     while (!g_quit) {
@@ -501,19 +516,23 @@ int main(int argc, char **argv) {
                 timeout = (int)(hide_at - now);
             }
         }
+        int sp = splash_tick();
+        if (sp >= 0 && (timeout < 0 || sp < timeout)) timeout = sp;
         struct pollfd p = { ino, POLLIN, 0 };
         if (poll(&p, 1, timeout) <= 0) continue;
 
         char ev[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
-        int mine = 0;
+        int mine = 0, splash = 0;
         ssize_t n;
         while ((n = read(ino, ev, sizeof(ev))) > 0) {
             for (char *q = ev; q < ev + n;) {
                 const struct inotify_event *ie = (const struct inotify_event *)(const void *)q;
                 if (ie->len && strcmp(ie->name, TOAST_NAME) == 0) mine = 1;
+                if (ie->len && strcmp(ie->name, SP_NAME) == 0) splash = 1;
                 q += sizeof(*ie) + ie->len;
             }
         }
+        if (splash) splash_take();
         OsdToast t;
         if (!mine || take_toast(&t) != 0) continue;
         freeze_stock_osd();
@@ -524,6 +543,7 @@ int main(int argc, char **argv) {
     }
 
     ov_hide();
+    splash_end();
     unlink("/tmp/show_osdd");               /* don't pop the stock panel on resume */
     unlink(OSD_DIR "/osdd_show_up");
     resume_stock_osd();

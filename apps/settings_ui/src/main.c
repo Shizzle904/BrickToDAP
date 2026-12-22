@@ -271,6 +271,7 @@ int main(int argc, char **argv) {
         if (bu_anim_take_pending()) dirty = 1; /* Keep drawing until open/slide animations settle */
     }
 
+    if (!quit_sys_action) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     if (pages[cur_page]->on_leave) pages[cur_page]->on_leave();
     for (int i = 0; i < SU_PAGE_COUNT; i++) pages[i]->shutdown();
     bu_gfx_shutdown();

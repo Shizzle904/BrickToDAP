@@ -503,11 +503,13 @@ int ui_init(void) {
     }
 
     g_ui_inited = 1;
+    bi_splash_arm_ready();
     return 0;
 }
 
 void ui_shutdown(void) {
     if (!g_ui_inited) return;
+    bi_splash_wait();
     g_ui_inited = 0;
 
     tc_clear();
@@ -558,7 +560,9 @@ void ui_clear(SDL_Color bg) {
 }
 
 void ui_present(void) {
-    if (ren) SDL_RenderPresent(ren);
+    if (!ren) return;
+    SDL_RenderPresent(ren);
+    bi_splash_frame_done();
 }
 
 /* ============================ UTF-8 & Text Rendering ============================ */

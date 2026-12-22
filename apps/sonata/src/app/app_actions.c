@@ -75,6 +75,7 @@ void set_bluealsa_bg_yield(int enable) {
 static int g_bg_yielded_dmix = 0;
 
 void enter_bg(void) {
+    bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);   /* fades in while the audio is handed over */
     close_all_modals_safe();
     g_poweroff_modal = 0;
     __atomic_store_n(&bg, 1, __ATOMIC_RELEASE);
@@ -97,6 +98,7 @@ void enter_bg(void) {
     gfx_shutdown();
     artwork_cache_clear();
     unlink(UI_PATH);                       /* tells launch.sh to hand the screen back to the OS */
+    (void)bi_send_ctl_cmd(WAKE_PATH, "bg");  /* ... now rather than at its next poll */
 }
 
 void leave_bg(void) {
@@ -220,10 +222,11 @@ void usb_toggle_poll(Uint32 now) {
 
 /* ============================ library scan & playback actions ============================ */
 void scan_cb(int n) {
-    static Uint32 last_ms = 0;
+    static Uint32 last_ms = 0, first_ms = 0;
     Uint32 now = SDL_GetTicks();
     if (last_ms && now - last_ms < 120u) return;
     last_ms = now | 1;
+    if (!first_ms) first_ms = last_ms;
     SDL_PumpEvents();
     SDL_SetRenderDrawColor(ren, 18, 18, 22, 255);
     SDL_RenderClear(ren);
@@ -231,6 +234,8 @@ void scan_cb(int n) {
     snprintf(b, sizeof b, TR("正在扫描曲库... %d", "Scanning library... %d"), n);
     draw_text(F_L, b, W / 2, H / 2 - S(20), 0, 1, WHITE);
     SDL_RenderPresent(ren);
+    /* A cached library loads behind the launch transition; only a real scan is worth showing */
+    if (now - first_ms > 1200u) bi_splash_frame_done();
 }
 
 void rescan_library(void) {
@@ -663,6 +668,7 @@ void sonata_launch_settings_ui(const char *page) {
     char page_arg[48];
     snprintf(page_arg, sizeof(page_arg), "--page=%s", safe_page);
 
+    bi_splash_cover(TR("设", "S"), TR("系统设置", "System Settings"), BI_SPLASH_HOLD_APP);
     close_all_modals_safe();
     g_poweroff_modal = 0;
     __atomic_store_n(&g_child_ui_active, 1, __ATOMIC_RELEASE);

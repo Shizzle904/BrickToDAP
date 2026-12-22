@@ -44,6 +44,7 @@ static inline const char *bt_codec_label(const BiBtCodecPreset *p) {
 #define KIKOERU_PID_PATH   "/tmp/kikoeru.pid"
 #define KIKOERU_UI_PATH    "/tmp/kikoeru.ui"
 #define KIKOERU_CTL_PATH   "/tmp/kikoeru.ctl"
+#define KIKOERU_WAKE_PATH  "/tmp/kikoeru.wake"
 #define KIKOERU_STATE_PATH "/tmp/kikoeru_state.json"
 
 typedef enum {
@@ -2673,6 +2674,7 @@ static void audio_reopen_watchdog(Uint32 now) {
 
 static void enter_bg(void) {
     if (g_bg) return;
+    bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);   /* fades in while the audio is handed over */
     resume_capture_current(1);
     scr_sound_close();
     set_dim_mode_with_eq(0);
@@ -2699,6 +2701,7 @@ static void enter_bg(void) {
     cover_release_sdl_textures();
     ui_shutdown();
     unlink(KIKOERU_UI_PATH);
+    (void)bi_send_ctl_cmd(KIKOERU_WAKE_PATH, "bg");   /* launch.sh polls once a second otherwise */
     publish_player_state((uint64_t)bp_now_ms(), 1);
 }
 
@@ -2738,6 +2741,7 @@ static void launch_settings_ui(const char *page) {
     char arg_page[64];
     snprintf(arg_page, sizeof(arg_page), "--page=%s", (page && page[0]) ? page : "equalizer");
 
+    bi_splash_cover(TR("设", "S"), TR("系统设置", "System Settings"), BI_SPLASH_HOLD_APP);
     platform_fg_leave();
     cover_release_sdl_textures();
     ui_shutdown();
@@ -6586,6 +6590,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (!g_bg && !g_want_poweroff) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     EngineAudioInfo exit_ai;
     engine_get_audio_info(&exit_ai);
     int exit_was_bt = (exit_ai.out_route == ENGINE_ROUTE_BT);
@@ -6620,6 +6625,7 @@ int main(int argc, char **argv) {
     free(g_queue);
 
     ui_final_shutdown();
+    (void)bi_send_ctl_cmd(KIKOERU_WAKE_PATH, "quit");
     if (g_want_poweroff) {
         platform_system_poweroff();
     }

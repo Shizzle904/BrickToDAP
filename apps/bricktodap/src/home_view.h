@@ -57,6 +57,12 @@ void home_view_shutdown(void);
 /* Display name of a card (localised for built-ins, label for apps) */
 const char *home_view_card_title(const HvCard *c);
 
+/* Letter drawn on a card's icon */
+void home_view_card_glyph(const HvCard *c, char out[8]);
+
+/* Where card i is drawn while selected, for the launch transition */
+void home_view_card_frame(uint32_t now_ms, int i, BiSplashFrom *out);
+
 /* Directional navigation inside the active layout; returns the new selection */
 int  home_view_nav(int sel, BpButton dir);
 

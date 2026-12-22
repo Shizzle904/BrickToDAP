@@ -6,6 +6,7 @@ This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 ## 未发布
 
 ### Added
+- 打开、退出和进出系统设置时有过渡画面（由 `brick_osd` 绘制）。退到后台后立即交还屏幕，不再等 `launch.sh` 每秒一次的检查；等待期间也不再每秒启动新进程。
 - **音效面板（MENU+START）**：胆味、串扰馈送、超采样、均衡器、输出五页，布局与 Sonata 相同。默认跟随全局音效；在这里改过的单项只对 Kikoeru 生效并高亮，可逐项或一次全部还原为全局。crossfeed 首次启动时在本应用内固定为关闭（音声多为双耳录音）。
 - 新接入 Glow H2 胆味、crossfeed、蓝牙响度补偿和仅本应用生效的 EQ。独立 EQ 需要同时更新 usbaudio 组件的 `libasound_module_pcm_usbeq.so`，旧插件下面板会提示。
 

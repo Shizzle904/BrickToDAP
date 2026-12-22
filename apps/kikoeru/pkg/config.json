@@ -4,5 +4,6 @@
   "icon": "icon.png",
   "iconsel": "icon.png",
   "launch": "launch.sh",
+  "brick_splash": true,
   "description": "Kikoeru LAN audio player for Trimui Brick"
 }

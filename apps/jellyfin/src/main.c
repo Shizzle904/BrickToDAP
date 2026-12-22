@@ -1990,6 +1990,7 @@ static void launch_settings_ui(const char *page) {
         return;
     }
 
+    bi_splash_cover(bu_tr("设", "S"), bu_tr("系统设置", "System Settings"), BI_SPLASH_HOLD_APP);
     int was_playing = (g_scr == SCR_PLAYER);
     int was_paused = 0;
     if (was_playing) {
@@ -4511,6 +4512,7 @@ int main(void) {
         bu_gfx_present();
     }
 
+    if (!do_poweroff) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     if (g_scr == SCR_PLAYER) stop_video_and_exit(0);
     http_set_abort(1);
     reporter_shutdown();

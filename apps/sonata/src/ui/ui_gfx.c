@@ -1093,6 +1093,7 @@ int gfx_init(void) {
     round_gfx_prewarm();
     vis_lut_init();
     grid_layout();
+    bi_splash_arm_ready();
     return 0;
 }
 
@@ -1109,6 +1110,7 @@ void gfx_reload_fonts(void) {
 }
 
 void gfx_shutdown(void) {
+    if (win) bi_splash_wait();
     tc_clear();
     round_cache_clear();
     art_loader_gfx_shutdown();

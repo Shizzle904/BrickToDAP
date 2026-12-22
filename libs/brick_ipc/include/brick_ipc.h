@@ -333,6 +333,32 @@ int bi_common_route_set(int manual_override, BiAudioRoute manual_route);
 int bi_settings_ui_launch_path(char *out_path, size_t out_sz);
 int bi_settings_ui_available(void);
 
+/* =========================================================================
+ * App-launch transition (drawn by brick_osd over the gap between two windows)
+ * =========================================================================
+ * Desktop: bi_splash_set_face + bi_splash_open before closing its window, bi_splash_arm_close
+ * before the first frame after it is back. Apps: bi_splash_cover as soon as they decide to give
+ * the screen up. bu_gfx_* (and the apps' own equivalents) do the rest: arm_ready after creating
+ * a window, frame_done after each present, wait before destroying the window. */
+
+typedef struct {
+    int x, y, w, h, radius;            /* the card or list row on the desktop */
+    int icon_x, icon_y, icon_size;     /* its icon, size 0 = none */
+} BiSplashFrom;
+
+void bi_splash_set_face(const char *glyph, const char *title); /* inherited by child processes */
+void bi_splash_open(const BiSplashFrom *from, const char *glyph, const char *title, int hold_ms);
+void bi_splash_cover(const char *glyph, const char *title, int hold_ms); /* NULL title = inherited face */
+void bi_splash_wait(void);             /* until the window may go; at most 450 ms, once */
+void bi_splash_arm_ready(void);
+void bi_splash_arm_close(const BiSplashFrom *to);
+void bi_splash_frame_done(void);       /* a no-op unless armed */
+int  bi_splash_is_active(void);
+
+#define BI_SPLASH_HOLD_APP    8000     /* apps that report their first frame */
+#define BI_SPLASH_HOLD_OTHER   900     /* anything else: just hide the start */
+#define BI_SPLASH_HOLD_RETURN 3000
+
 #ifdef __cplusplus
 }
 #endif
