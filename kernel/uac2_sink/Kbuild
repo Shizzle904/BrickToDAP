@@ -1,0 +1,3 @@
+# One self-contained module: the UAC2 sink plus the shared PCM side
+obj-m := usb_f_uac2.o
+usb_f_uac2-y := f_uac2_sink.o u_audio.o
