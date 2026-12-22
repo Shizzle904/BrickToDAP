@@ -82,6 +82,7 @@ enum {
     UI_SKIN_PETAL,
     UI_SKIN_COUNT
 };
+const BuTheme *ui_theme(void);          /* desktop theme with the palette override applied */
 int           ui_skin(void);               /* resolved: override, else the desktop skin */
 const char   *ui_skin_name(int sk);
 int           ui_skin_opt_count(void);     /* 0 = follow desktop, 1 = classic, 2.. = skins */

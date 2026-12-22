@@ -65,6 +65,7 @@ void press(int bt) {
     }
     if (g_poweroff_modal) { poweroff_modal_press(bt); return; }
     if (platform_is_dim_mode()) {
+        sonata_dim_poke();
         if (bt == BT_SELECT || bt == BT_B || bt == BT_MENU || bt == BT_START) {
             g_dim_last_a_ms = 0;
             set_dim_mode_with_eq(0);
@@ -78,7 +79,7 @@ void press(int bt) {
                 ui_toast(s.paused ? TR("已暂停", "Paused") : TR("继续播放", "Playing"));
             } else {
                 g_dim_last_a_ms = now;
-                ui_toast(TR("再按一次 A 暂停/继续 (SELECT/B 退出暗屏)", "Press A again to pause/play (SELECT/B exit dim)"));
+                if (scr != SCR_NOW) ui_toast(TR("再按一次 A 暂停/继续 (SELECT/B 退出暗屏)", "Press A again to pause/play (SELECT/B exit dim)"));
             }
         }
         return;
@@ -91,7 +92,8 @@ void press(int bt) {
     if (bt == BT_SELECT) {
         g_dim_last_a_ms = 0;
         set_dim_mode_with_eq(1);
-        ui_toast(TR("已进入暗屏模式 (双击 A 暂停 / SELECT 或 B 退出)", "Dim Mode On (2xA Pause / SELECT or B Exit)"));
+        sonata_dim_poke();
+        if (scr != SCR_NOW) ui_toast(TR("已进入暗屏模式 (双击 A 暂停 / SELECT 或 B 退出)", "Dim Mode On (2xA Pause / SELECT or B Exit)"));
         return;
     }
     if (scr >= 0 && scr < SCR_COUNT && g_screens[scr] && g_screens[scr]->on_press) {

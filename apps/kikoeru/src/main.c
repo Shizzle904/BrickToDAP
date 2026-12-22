@@ -10,6 +10,7 @@
 #include "brick_ipc.h"
 #include "brick_file.h"
 #include "brick_ui.h"
+#include "bu_dim.h"
 #include "brick_audio.h"
 #include "ui_opt_popup.h"
 #include "scr_hw.h"
@@ -3400,6 +3401,8 @@ static void handle_dir(int bt) {
     }
 }
 
+static void dim_poke(void);
+
 static void handle_press(int bt) {
     if (bt == BT_FN) {
         BpInputConfig icfg;
@@ -3432,13 +3435,16 @@ static void handle_press(int bt) {
         g_dim_last_a_ms = 0;
         int on = !platform_is_dim_mode();
         set_dim_mode_with_eq(on);
-        show_toast(on ? TR("暗屏模式已开启 (SELECT/B 退出)", "Dim Mode ON (SELECT/B Exit)")
-                      : TR("暗屏模式已关闭", "Dim Mode OFF"));
+        if (on) dim_poke();
+        if (!on || g_scr != SCR_NOW)
+            show_toast(on ? TR("暗屏模式已开启 (SELECT/B 退出)", "Dim Mode ON (SELECT/B Exit)")
+                          : TR("暗屏模式已关闭", "Dim Mode OFF"));
         return;
     }
     if (platform_is_screen_off()) return;
 
     if (platform_is_dim_mode()) {
+        dim_poke();
         if (bt == BT_B || bt == BT_MENU) {
             g_dim_last_a_ms = 0;
             set_dim_mode_with_eq(0);
@@ -3457,7 +3463,7 @@ static void handle_press(int bt) {
                 show_toast(sn.paused ? "已暂停" : "继续播放");
             } else {
                 g_dim_last_a_ms = now;
-                show_toast("再按一次 A 暂停/继续");
+                if (g_scr != SCR_NOW) show_toast("再按一次 A 暂停/继续");
             }
         }
         return;
@@ -4940,180 +4946,88 @@ static void draw_lyric_block(int bx, int by, int bw, int bh,
     }
 }
 
-static void draw_lyric_multi(int bx, int by, int bw, int bh, const EngineSnap *sn) {
-    SDL_Color c_empty = { 120, 128, 144, 255 };
-    if (g_api_busy_lrc) {
-        ui_draw_text(F_S, "正在加载字幕...", bx + bw / 2, by + bh / 2 - 14, bw, ALIGN_CENTER, c_empty);
-        return;
-    }
-    if (g_now_lrc.count <= 0) {
-        ui_draw_text(F_S, "当前音轨无字幕", bx + bw / 2, by + bh / 2 - 14, bw, ALIGN_CENTER, c_empty);
-        return;
-    }
+/* ---------------- Dim page: the shared static theme silhouette (bu_dim) ---------------- */
 
-    double disp_el = g_seek_pending ? g_seek_target : sn->elapsed;
-    int ms = (int)(disp_el * 1000.0) + g_lrc_offset_ms;
-    int li = find_lrc_index(&g_now_lrc, ms);
-    int cur_idx = (li >= 0) ? li : 0;
+static Uint32   g_dim_hint_until = 0;
+static uint32_t g_dim_drawn_sig = 0;
 
-    static const int OFFSETS[6] = { -2, -1, 0, 1, 2, 3 };
-    static const SDL_Color COLS[6] = {
-        { 112, 118, 134, 255 }, /* -2 */
-        { 158, 165, 182, 255 }, /* -1 */
-        { 245, 248, 255, 255 }, /*  0 (current) */
-        { 158, 165, 182, 255 }, /* +1 */
-        { 112, 118, 134, 255 }, /* +2 */
-        {  84,  90, 106, 255 }  /* +3 */
-    };
-    /* Drop order when content exceeds panel height: +3 (slot 5), -2 (slot 0), +2 (slot 4) */
-    static const int DROP_ORDER[3] = { 5, 0, 4 };
+static void dim_poke(void) {
+    g_dim_hint_until = bp_now_ms() + BU_DIM_HINT_MS;
+    g_ui_dirty = 1;
+}
 
-    const char *texts[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
-    int fonts[6];
-    int maxhs[6];
-    int hs[6] = { 0, 0, 0, 0, 0, 0 };
-    int active[6] = { 0, 0, 0, 0, 0, 0 };
+static void dim_fill(void *ctx, int x, int y, int w, int h, int radius, BuColor c) {
+    (void)ctx;
+    ui_fill_round(x, y, w, h, radius, (SDL_Color){ c.r, c.g, c.b, c.a });
+}
 
-    int pad_x = 12;
-    int tw = bw - pad_x * 2;
-    int gap = 14;
+static void dim_text(void *ctx, int size, const char *s, int x, int y, int maxw, int lines,
+                     BuTextAlign align, BuColor c) {
+    static const int FONT[3] = { F_XS, F_S, F_M }, LINE_H[3] = { 34, 40, 48 };
+    SDL_Color col = { c.r, c.g, c.b, c.a };
+    (void)ctx;
+    if (lines > 1) ui_draw_text_wrap(FONT[size], s, x, y, maxw, lines * LINE_H[size], col);
+    else ui_draw_text(FONT[size], s, x, y, maxw, (int)align, col);
+}
 
-    for (int s = 0; s < 6; s++) {
-        int idx = cur_idx + OFFSETS[s];
-        if (idx < 0 || idx >= g_now_lrc.count) continue;
-        const char *txt = g_now_lrc.lines[idx].text;
-        if (!txt || !txt[0]) continue;
-        texts[s] = txt;
-        fonts[s] = (OFFSETS[s] == 0) ? F_L : F_S;
-        maxhs[s] = (OFFSETS[s] == 0) ? 156 : 72;
-        hs[s] = ui_measure_text_wrap(fonts[s], txt, tw, maxhs[s], COLS[s]);
-        if (hs[s] > 0) active[s] = 1;
+static void dim_model(BuDimModel *m, const PlatformStatus *st, const EngineSnap *sn) {
+    static char status[64];
+    Uint32 now = bp_now_ms();
+    memset(m, 0, sizeof(*m));
+    const BuTheme *th = ui_theme();
+    int sk = ui_skin();
+    m->layout = (sk == UI_SKIN_CLASSIC) ? BU_HOME_TURNTABLE : BU_HOME_TURNTABLE + (sk - UI_SKIN_TURNTABLE);
+    if (th) m->accent = th->colors[BU_COL_ACCENT];
+
+    if (st) {
+        int hh = 0, mm = 0;
+        if (sscanf(st->clock_str, "%d:%d", &hh, &mm) == 2) { m->hour = hh; m->minute = mm; }
+        m->bat_pct = st->bat_pct;
+        m->charging = st->charging;
     }
 
-    int usable_h = bh - 16;
-    for (int d = 0; d < 4; d++) {
-        int tot = 0, cnt = 0;
-        for (int s = 0; s < 6; s++) {
-            if (active[s]) {
-                tot += hs[s];
-                cnt++;
-            }
+    /* minutes only: a seconds countdown would repaint the panel every second */
+    status[0] = '\0';
+    if (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M && g_sleep_deadline_ms > now)
+        snprintf(status, sizeof(status), TR("定时 %u 分钟", "Sleep %u min"),
+                 (unsigned)((g_sleep_deadline_ms - now + 59999u) / 60000u));
+    else if (g_sleep_mode != SLEEP_OFF)
+        format_sleep_status(status, sizeof(status), now);
+    m->status = status;
+
+    int valid = sn && sn->valid;
+    if (valid && g_queue && sn->track_idx >= 0 && sn->track_idx < g_queue_n) m->title = g_queue[sn->track_idx].title;
+    else m->title = TR("未在播放", "Idle");
+    if (!valid) return;
+    m->artist = g_now_work.title;
+    m->elapsed = g_seek_pending ? g_seek_target : sn->elapsed;
+    m->duration = sn->dur;
+    m->paused = sn->paused;
+    if (g_now_lrc.count > 0) {
+        int li = find_lrc_index(&g_now_lrc, (int)(m->elapsed * 1000.0) + g_lrc_offset_ms);
+        if (li >= 0 && li < g_now_lrc.count) {
+            m->line = g_now_lrc.lines[li].text;
+            m->next_line = g_now_lrc.lines[li].trans;
         }
-        if (cnt > 1) tot += (cnt - 1) * gap;
-        if (tot <= usable_h || d == 3) break;
-        active[DROP_ORDER[d]] = 0;
+        if ((!m->next_line || !m->next_line[0]) && li + 1 >= 0 && li + 1 < g_now_lrc.count)
+            m->next_line = g_now_lrc.lines[li + 1].text;
     }
+    if (g_dim_hint_until > now)
+        m->hint = TR("双击 A 暂停  \xC2\xB7  SELECT / B 退出暗屏", "2xA Pause  \xC2\xB7  SELECT / B Exit");
+}
 
-    int tot = 0, cnt = 0;
-    for (int s = 0; s < 6; s++) {
-        if (active[s]) {
-            tot += hs[s];
-            cnt++;
-        }
-    }
-    if (cnt > 1) tot += (cnt - 1) * gap;
-
-    int y = by + (bh - tot) / 2;
-    if (y < by + 8) y = by + 8;
-
-    for (int s = 0; s < 6; s++) {
-        if (!active[s]) continue;
-        if (y + hs[s] > by + bh) break;
-        ui_draw_text_wrap_align(fonts[s], texts[s], bx + pad_x, y, tw, maxhs[s], ALIGN_CENTER, COLS[s]);
-        y += hs[s] + gap;
-    }
+static int dim_changed(const PlatformStatus *st, const EngineSnap *sn) {
+    BuDimModel m;
+    dim_model(&m, st, sn);
+    return bu_dim_signature(&m) != g_dim_drawn_sig;
 }
 
 static void draw_now_dim(const PlatformStatus *st, const EngineSnap *sn) {
-    SDL_Color accent = COL_ACCENT;
-    SDL_Texture *cov = cover_get_tex(g_now_work.id, 1, &accent);
-
-    int cov_sz = 340;
-    int cov_x = 46;
-    int cov_y = 64;
-
-    float vu_l = 0.0f, vu_r = 0.0f;
-    engine_get_vu(&vu_l, &vu_r);
-    int playing_now = (sn->valid && !sn->paused && !sn->buffering && !sn->ended);
-    float dim_avg_vu = playing_now ? 0.5f * (vu_l + vu_r) : 0.0f;
-    int dim_spread = 42 + (int)(24.0f * dim_avg_vu + 0.5f);
-    float dim_glow_int = playing_now ? 1.15f : 0.55f;
-    ui_draw_cover_glow(cov_x, cov_y, cov_sz, 16, dim_spread, accent,
-                       playing_now ? vu_l : 0.0f, playing_now ? vu_r : 0.0f, dim_glow_int);
-
-    if (cov) {
-        cover_draw(cov, g_now_work.id, cov_x, cov_y, cov_sz, cov_sz, 16, COVER_FILL, 255);
-    } else {
-        ui_draw_placeholder(cov_x, cov_y, cov_sz, 1);
-    }
-    ui_draw_cover_rim(cov_x, cov_y, cov_sz, 16, accent,
-                      playing_now ? vu_l : 0.0f, playing_now ? vu_r : 0.0f, dim_glow_int);
-
-    /* V4: Soft bedside clock, battery, track index & sleep timer below cover */
-    int cx = cov_x + cov_sz / 2;
-    SDL_Color c_clk = { 198, 206, 222, 255 };
-    SDL_Color c_sub = { 138, 146, 166, 255 };
-    if (st && st->clock_str[0]) {
-        ui_draw_text(F_XL, st->clock_str, cx, 434, 340, ALIGN_CENTER, c_clk);
-    }
-    char sub_info[64];
-    if (sn->valid && g_queue_n > 0) {
-        snprintf(sub_info, sizeof(sub_info), "第 %d/%d 轨  ·  电量 %d%%%s",
-                 sn->track_idx + 1, g_queue_n,
-                 (st && st->bat_pct >= 0) ? st->bat_pct : 0,
-                 (st && st->charging) ? "+" : "");
-    } else {
-        snprintf(sub_info, sizeof(sub_info), "电量 %d%%%s",
-                 (st && st->bat_pct >= 0) ? st->bat_pct : 0,
-                 (st && st->charging) ? "+" : "");
-    }
-    ui_draw_text(F_S, sub_info, cx, 494, 360, ALIGN_CENTER, c_sub);
-
-    if (g_sleep_mode != SLEEP_OFF) {
-        char slp[32], slp_lbl[64];
-        format_sleep_status(slp, sizeof(slp), bp_now_ms());
-        snprintf(slp_lbl, sizeof(slp_lbl), "睡眠定时 · %s", slp);
-        ui_draw_text(F_S, slp_lbl, cx, 536, 360, ALIGN_CENTER, COL_BLUE);
-    }
-
-    /* Right column: multi-line context lyrics */
-    draw_lyric_multi(428, 24, 568, 616, sn);
-
-    /* Bottom progress bar + exit hint */
-    double disp_el = g_seek_pending ? g_seek_target : sn->elapsed;
-    char t_cur[24], t_dur[24];
-    fmt_time(disp_el, t_cur, sizeof(t_cur));
-    fmt_time(sn->dur, t_dur, sizeof(t_dur));
-
-    SDL_Color c_time = { 170, 178, 194, 255 };
-    SDL_Color c_hint = {
-        (uint8_t)(accent.r * 75 / 100),
-        (uint8_t)(accent.g * 75 / 100),
-        (uint8_t)(accent.b * 75 / 100),
-        255
-    };
-    const char *state = sn->paused ? "已暂停 · 双击A继续 · SELECT/B退出"
-                      : (sn->buffering ? "缓冲中 · SELECT/B退出" : "暗屏专注 · 双击A暂停 · SELECT/B退出");
-    ui_draw_text(F_S, t_cur, 40, 668, 140, ALIGN_LEFT, c_time);
-    ui_draw_text(F_S, state, WIN_W / 2, 668, 520, ALIGN_CENTER, sn->paused ? c_time : c_hint);
-    ui_draw_text(F_S, sn->dur > 0 ? t_dur : "--:--", WIN_W - 40, 668, 140, ALIGN_RIGHT, c_time);
-
-    int bar_x = 40, bar_y = 714, bar_w = WIN_W - 80, bar_h = 12;
-    ui_fill_round(bar_x, bar_y, bar_w, bar_h, 6, g_st.card_border);
-    double frac = (sn->dur > 0.0) ? (disp_el / sn->dur) : 0.0;
-    if (frac < 0.0) frac = 0.0;
-    if (frac > 1.0) frac = 1.0;
-    int fw = (int)(bar_w * frac);
-    if (fw > 0) {
-        if (fw < 12) fw = 12;
-        ui_fill_round(bar_x, bar_y, fw, bar_h, 6, c_hint);
-    }
-
-    /* Full-screen dark dimming veil so even bright artwork is comfortable in a dark room */
-    int alpha = platform_dim_overlay_alpha();
-    if (alpha > 0) {
-        ui_fill(0, 0, WIN_W, WIN_H, (SDL_Color){ 0, 0, 0, (uint8_t)alpha });
-    }
+    static const BuDimCanvas CANVAS = { NULL, dim_fill, dim_text };
+    BuDimModel m;
+    dim_model(&m, st, sn);
+    g_dim_drawn_sig = bu_dim_signature(&m);
+    bu_dim_draw(&CANVAS, &m);
 }
 
 static void draw_vu_bars(int cx, int cy, float vu_l, float vu_r, SDL_Color col, int active) {
@@ -6979,7 +6893,8 @@ int main(int argc, char **argv) {
 
         static Uint32 last_anim_ms = 0;
         int kk_ms = 0;
-        if (!g_menu_open && !g_modal_open && !g_qpick_open && !opt_popup_is_open()) {
+        int dim_now = (g_scr == SCR_NOW && platform_is_dim_mode());
+        if (!dim_now && !g_menu_open && !g_modal_open && !g_qpick_open && !opt_popup_is_open()) {
             kk_ms = kk_frame_ms(g_scr, is_playing, low_power_dim);
             if (kk_ms > 0) {
                 /* timed from the start of the last frame, see KK_FPS30 / KK_FPS20 */
@@ -7005,6 +6920,15 @@ int main(int argc, char **argv) {
 
         { static int s_dim_seen; int d = platform_is_dim_mode();   /* brick_idle dims from outside */
           if (d != s_dim_seen) { s_dim_seen = d; g_ui_dirty = 1; } }
+
+        /* Dim page: repaint only when something on it (or a popup over it) changes */
+        if (dim_now) {
+            static int shown_overlay;
+            int overlay = (g_menu_open ? 1 : 0) | (g_modal_open ? 2 : 0) | (g_qpick_open ? 4 : 0) |
+                          (opt_popup_is_open() ? 8 : 0) | (now < g_toast_until ? 16 : 0);
+            g_ui_dirty = (overlay & 15) || overlay != shown_overlay || dim_changed(&pst, &sn);
+            if (g_ui_dirty) shown_overlay = overlay;
+        }
 
         if (g_ui_dirty) {
             g_ui_dirty = 0;

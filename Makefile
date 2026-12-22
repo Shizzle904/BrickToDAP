@@ -121,6 +121,12 @@ host-tests:
 		tests/test_ipc.c libs/brick_ipc/src/*.c \
 		-o $(OUT_DIR)/tests/test_ipc -lm -lpthread
 	@$(OUT_DIR)/tests/test_ipc
+	@echo "[HOST_CC] tests/test_dim.c -> $(OUT_DIR)/tests/test_dim"
+	@$(HOST_CC) -std=c11 -O1 -Wall -Wextra -D_GNU_SOURCE -DBRICK_UI_NO_SDL \
+		-Ilibs/brick_ui/include -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \
+		tests/test_dim.c libs/brick_ui/src/bu_dim.c libs/brick_ui/src/bu_theme.c libs/brick_ipc/src/*.c libs/brick_platform/src/*.c \
+		-o $(OUT_DIR)/tests/test_dim -lm -lpthread
+	@BU_DIM_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_dim
 	@echo "[HOST_CC] tests/test_skin.c -> $(OUT_DIR)/tests/test_skin"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security -DBRICK_UI_NO_SDL \
 		-Ilibs/brick_ui/include -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \

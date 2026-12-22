@@ -486,6 +486,8 @@ void seek_cancel(void);
 void seek_queue_delta(double delta);
 void seek_commit_if_due(Uint32 now);
 void draw_now(void);
+void sonata_dim_poke(void);     /* show the dim page key hint for a few seconds */
+int  sonata_dim_changed(void);  /* 1 if the dim page on screen is out of date */
 void now_press(int bt);
 
 /* scr_dl.c */

@@ -138,6 +138,8 @@ static const BuTheme *resolved_theme(void) {
     return &g_loc_theme;
 }
 
+const BuTheme *ui_theme(void) { return resolved_theme(); }
+
 int ui_skin(void) {
     if (g_skin_ovr[0]) return skin_from_id(g_skin_ovr);
     const BuTheme *g = bu_theme_get_active();

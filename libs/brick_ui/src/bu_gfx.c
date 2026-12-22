@@ -189,6 +189,8 @@ void bu_gfx_clear(BuColor col) {
     SDL_RenderClear(g_ren);
 }
 
+void bu_gfx_skip_dim_overlay(void) { g_dim_drawn_this_frame = 1; }
+
 void bu_gfx_draw_dim_overlay_once(void) {
     if (g_dim_drawn_this_frame || !g_ren) return;
     if (bp_dim_is_active()) {

@@ -678,6 +678,19 @@ int main(int argc, char **argv) {
         { static int s_dim_seen; int d = platform_is_dim_mode();   /* brick_idle dims from outside */
           if (d != s_dim_seen) { s_dim_seen = d; dirty = 1; } }
 
+        /* Dim page: repaint only when something on it (or a popup over it) changes */
+        if (platform_is_dim_mode() && scr == SCR_NOW && !platform_is_screen_off()) {
+            static char shown_toast[sizeof(toast_msg)];
+            static int shown_popup;
+            int popup = (menu_open ? 1 : 0) | (g_poweroff_modal ? 2 : 0);
+            int changed = popup || popup != shown_popup || strcmp(shown_toast, toast_msg) != 0 || sonata_dim_changed();
+            dirty = changed ? 1 : 0;
+            if (changed) {
+                shown_popup = popup;
+                snprintf(shown_toast, sizeof(shown_toast), "%s", toast_msg);
+            }
+        }
+
         if (!platform_is_screen_off() && dirty && ren) {
             frame_no++;
             g_marquee_next_ms = 0;
@@ -685,9 +698,8 @@ int main(int argc, char **argv) {
             if (scr >= 0 && scr < SCR_COUNT && g_screens[scr] && g_screens[scr]->draw) {
                 g_screens[scr]->draw();
             }
-            if (platform_is_dim_mode()) {
+            if (platform_is_dim_mode() && scr != SCR_NOW) {
                 int da = platform_dim_overlay_alpha();
-                if (scr == SCR_NOW) da = da / 2;
                 if (da > 0) fill(0, 0, W, H, 0, 0, 0, da);
             }
             if (menu_open) draw_menu();

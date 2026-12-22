@@ -6,6 +6,7 @@
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "brick_ui.h"
+#include "bu_dim.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -384,6 +385,30 @@ static int perform_launch_settings_ui(const char *page, int *dirty,
     return rc;
 }
 
+/* Dim page: the shared static theme silhouette, with whatever the background player is doing */
+static uint32_t g_dim_hint_until = 0;
+
+static void dim_model(BuDimModel *m, uint32_t now, const BpSysStatus *sys,
+                      const BiPlayerState *play, int has_player) {
+    memset(m, 0, sizeof(*m));
+    const BuTheme *th = bu_theme_get_active();
+    m->layout = (int)th->layout.home_layout;
+    m->accent = th->colors[BU_COL_ACCENT];
+    int hh = 0, mm = 0;
+    if (sscanf(sys->clock_str, "%d:%d", &hh, &mm) == 2) { m->hour = hh; m->minute = mm; }
+    m->bat_pct = sys->bat_pct;
+    m->charging = sys->charging;
+    if (has_player) {
+        m->title = play->title;
+        m->artist = play->artist;
+        m->elapsed = (double)play->position_ms / 1000.0;
+        m->duration = (double)play->duration_ms / 1000.0;
+        m->paused = (play->status == BI_PLAY_PAUSED);
+    }
+    if ((int32_t)(g_dim_hint_until - now) > 0)
+        m->hint = bu_tr("SELECT / B 退出暗屏", "SELECT / B Exit");
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--mtp-ns") == 0) {
         return run_mtp_namespace(argv[2]);
@@ -448,6 +473,7 @@ int main(int argc, char **argv) {
     int led_low_bat_off = 0;
     int scr_off_cached = bp_is_screen_off();
     int prev_toast_active = 0;
+    uint32_t dim_drawn_sig = 0;
     int running = 1;
     int dirty = 1;
 
@@ -463,7 +489,7 @@ int main(int argc, char **argv) {
         int anim_pending = (quick_menu.open && (uint32_t)(loop_now - quick_menu.open_ms) < 350u) ||
                            (quick_menu.open && quick_menu.sub_open && (uint32_t)(loop_now - quick_menu.sub_open_ms) < 350u) ||
                            (confirm_modal.open && (uint32_t)(loop_now - confirm_modal.open_ms) < 350u);
-        int home_frame_ms = scr_off_cached ? 0 : home_view_frame_ms(loop_now);
+        int home_frame_ms = (scr_off_cached || bp_dim_is_active()) ? 0 : home_view_frame_ms(loop_now);
         int low_bat_now = (!sys_st.charging && sys_st.bat_pct > 0 && sys_st.bat_pct <= 10);
         int led_anim_now = (!scr_off_cached && !low_bat_now &&
                             (led_cfg.mode == BP_RGB_VU ||
@@ -757,6 +783,15 @@ int main(int argc, char **argv) {
                 continue;
             }
 
+            /* Dim page: the home screen is hidden, so nothing may be opened blind */
+            if (bp_dim_is_active() && (ev->kind == BP_EV_PRESS || ev->kind == BP_EV_DIR_PRESS)) {
+                g_dim_hint_until = now + BU_DIM_HINT_MS;
+                dirty = 1;
+                if (ev->kind == BP_EV_DIR_PRESS) continue;
+                if (ev->btn == BP_BTN_B) { bp_dim_set(0, 2, 165); continue; }
+                if (ev->btn == BP_BTN_A || ev->btn == BP_BTN_X || ev->btn == BP_BTN_MENU) continue;
+            }
+
             /* Home screen navigation & shortcuts */
             if (ev->kind == BP_EV_DIR_PRESS) {
                 home_sel = home_view_nav(home_sel, ev->btn);
@@ -785,14 +820,14 @@ int main(int argc, char **argv) {
                         btn = BP_BTN_MENU;
                     }
                 }
+                if (bp_dim_is_active()) g_dim_hint_until = now + BU_DIM_HINT_MS;
                 if (btn == BP_BTN_COUNT) {
                     /* Quick key fully handled */
                 } else if (btn == BP_BTN_SELECT) {
                     int on = !bp_dim_is_active();
                     bp_dim_set(on, 2, 165);
-                    bu_toast_show(on ? bu_tr("已开启暗屏模式", "Dim Mode ON")
-                                     : bu_tr("已关闭暗屏模式", "Dim Mode OFF"),
-                                  BU_TOAST_INFO, 1200);
+                    if (on) g_dim_hint_until = now + BU_DIM_HINT_MS;
+                    else bu_toast_show(bu_tr("已关闭暗屏模式", "Dim Mode OFF"), BU_TOAST_INFO, 1200);
                 } else if (btn == BP_BTN_MENU) {
                     open_quick_menu(&quick_menu, mtp_active);
                 } else if (btn == BP_BTN_X) {
@@ -925,11 +960,33 @@ int main(int argc, char **argv) {
         if (!dirty && hv_iv > 0 && (uint32_t)(now - last_anim_ms) >= (uint32_t)hv_iv - 4u) {
             dirty = 1;
         }
+
+        /* Dim page: repaint only when something on it (or a toast over it) changes */
+        int dim_page = bp_dim_is_active() && !all_apps_open && !quick_menu.open && !confirm_modal.open;
+        BuDimModel dm;
+        if (dim_page) {
+            dim_model(&dm, now, &sys_st, &play_st, has_player);
+            static int shown_toast;
+            int toast = bu_toast_is_active(now);
+            dirty = (dirty && toast) || toast != shown_toast || bu_dim_signature(&dm) != dim_drawn_sig;
+            shown_toast = toast;
+        } else {
+            dim_drawn_sig = 0;
+        }
         if (!dirty) continue;
         dirty = 0;
         last_anim_ms = now;
 
         home_view_update(now, &hv, home_sel, !bp_dim_is_active());
+
+        if (dim_page) {
+            dim_drawn_sig = bu_dim_signature(&dm);
+            bu_gfx_clear(bu_theme_get_active()->colors[BU_COL_BG]);
+            bu_dim_draw_gfx(&dm);
+            bu_toast_render(now);
+            bu_gfx_present();
+            continue;
+        }
 
         const BuTheme *th = bu_theme_get_active();
         bu_gfx_clear(th->colors[BU_COL_BG]);
