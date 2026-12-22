@@ -13,7 +13,7 @@ int main(int c,char**v){
   while(fread(f,2*b,1,stdin)==1){ unsigned long l=0,r=0,n; memcpy(&l,f,b);memcpy(&r,f+b,b);
     if(!l&&!r){zero++;continue;}
     if(b==2)n=l|((r^0x5a5a)<<16); else {n=l; if((~l&mask)!=r){bad++;continue;}}
-    if(!(got&1023))t1=now(); if(!got){t0=t1;first=n;} else if(n!=prev+1){gaps++; if(n>prev)lost+=n-prev-1; if(gaps<4)printf("   gap after %lu -> %lu\n",prev,n);} prev=n;got++; }
+    if(!(got&1023))t1=now(); if(!got){t0=t1;first=n;} else if(n!=((prev+1)&(b==2?0xffffffffUL:mask))){gaps++; if(n>prev)lost+=n-prev-1; if(gaps<4)printf("   gap after %lu -> %lu\n",prev,n);} prev=n;got++; }
   printf("   frames=%lu first=%lu last=%lu silent=%lu gaps=%lu lost=%lu corrupt=%lu rate=%.0f  %s\n",got,first,prev,zero,gaps,lost,bad,t1>t0?(got)/(t1-t0):0,(got>rate&&!gaps&&!bad)?"PASS":"FAIL");
   return !(got>rate&&!gaps&&!bad);
 }
