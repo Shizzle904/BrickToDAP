@@ -107,6 +107,22 @@ int main(void) {
     test_sound_file(dir);
     test_eq_compose(dir);
     rmdir(dir);
+    {   /* First start: crossfeed off here even when the system has it on, and restorable */
+        SndOvr d; BiSoundCfg sys, eff;
+        snd_ovr_init(&d);
+        bi_sound_defaults(&sys);
+        sys.xf_on = 1;
+        snd_ovr_app_defaults(&d);
+        snd_ovr_effective(&d, &sys, &eff);
+        assert(eff.xf_on == 0 && snd_ovr_has(&d, SND_XF_ON) && !snd_ovr_has(&d, SND_XF_FEED));
+        snd_ovr_clear(&d, SND_XF_ON);
+        snd_ovr_effective(&d, &sys, &eff);
+        assert(eff.xf_on == 1);
+        snd_ovr_pin(&d, SND_XF_ON, &sys);      /* an explicit choice is not replaced */
+        snd_ovr_app_defaults(&d);
+        snd_ovr_effective(&d, &sys, &eff);
+        assert(eff.xf_on == 1);
+    }
     puts("test_snd_ovr: OK");
     return 0;
 }

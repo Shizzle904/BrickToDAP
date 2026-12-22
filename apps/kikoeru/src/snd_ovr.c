@@ -129,3 +129,11 @@ int snd_ovr_format(const SndOvr *o, char *buf, size_t sz) {
     }
     return (int)n;
 }
+
+void snd_ovr_app_defaults(SndOvr *o) {
+    BiSoundCfg c;
+    if (snd_ovr_has(o, SND_XF_ON)) return;
+    bi_sound_defaults(&c);
+    c.xf_on = 0;
+    snd_ovr_pin(o, SND_XF_ON, &c);
+}

@@ -379,8 +379,12 @@ static void set_dim_mode_with_eq(int on) {
 static void settings_load(void) {
     FILE *f = fopen("kikoeru.cfg", "r");
     if (!f) f = fopen("led.cfg", "r");
-    if (!f) return;
+    if (!f) {
+        snd_ovr_app_defaults(sound_ovr());
+        return;
+    }
     char line[128];
+    int has_app_defaults = 0;
     BiSoundCfg old;
     bi_sound_defaults(&old);
     old.os_out = OS_OUT_OFF;
@@ -395,7 +399,9 @@ static void settings_load(void) {
     while (fgets(line, sizeof(line), f)) {
         int v = 0;
         if (snd_ovr_parse_line(sound_ovr(), line)) continue;
-        if (sscanf(line, "led_override=%d", &v) == 1) {
+        if (sscanf(line, "snd_defaults=%d", &v) == 1) {
+            has_app_defaults = v;
+        } else if (sscanf(line, "led_override=%d", &v) == 1) {
             platform_led_set_override(v != 0);
         } else if (sscanf(line, "cpu_uv_mode=%d", &v) == 1) {
             if (v >= 0 && v < CPU_UV_COUNT) {
@@ -454,6 +460,7 @@ static void settings_load(void) {
         }
     }
     fclose(f);
+    if (!has_app_defaults) snd_ovr_app_defaults(sound_ovr());
     if (has_cpu_mode) platform_cpu_set_mode((CpuMode)cfg_cpu_mode);
     if (has_uv_mode)  platform_cpu_uv_set_mode((CpuUvMode)cfg_uv_mode);
     if (!has_os_v2 && legacy_os_algo >= 0) {
@@ -480,7 +487,7 @@ static void settings_save(void) {
             "led_override=%d\ncpu_uv_mode=%d\ncpu_mode=%d\neco_mode=%d\nsleep_action=%d\n"
             "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\n"
             "usb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nkeep_awake=%d\n"
-            "ui_skin=%s\nui_pal=%s\nlyr_mode=%d\nlyr_lang=%d\n",
+            "ui_skin=%s\nui_pal=%s\nlyr_mode=%d\nlyr_lang=%d\nsnd_defaults=1\n",
             platform_led_get_override() ? 1 : 0,
             (int)platform_cpu_uv_get_mode(),
             (int)platform_cpu_get_mode(),

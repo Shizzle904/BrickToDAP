@@ -29,6 +29,9 @@ int  snd_ovr_has(const SndOvr *o, SndItem it);
 int  snd_ovr_any(const SndOvr *o, SndItem first, SndItem last);
 void snd_ovr_clear(SndOvr *o, SndItem it);
 
+/* First start only: crossfeed is pinned off, as most works here are binaural recordings already. */
+void snd_ovr_app_defaults(SndOvr *o);
+
 /* Pins one item to the value it has in *src (not for the EQ items). */
 void snd_ovr_pin(SndOvr *o, SndItem it, const BiSoundCfg *src);
 void snd_ovr_pin_eq_on(SndOvr *o, int on);
