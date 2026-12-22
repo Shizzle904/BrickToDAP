@@ -325,6 +325,7 @@ void     art_album_title(int song, char *out, size_t n);       /* title the gene
 
 /* app/cover_export.c: now-playing cover -> /tmp/vibe_cover.rgba for the desktop shell */
 void     cover_export_song(int song);   /* main thread; no-op if unchanged; -1 clears */
+void     cover_export_retry(void);      /* main thread; re-export if the cover is a generated one */
 uint32_t cover_export_rev(void);        /* rev of the exported cover, 0 = none yet */
 void     cover_export_shutdown(void);
 

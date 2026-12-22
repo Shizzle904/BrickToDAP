@@ -32,6 +32,7 @@ static char             g_cx_title[128];
 static uint32_t         g_cx_job_rev = 0;
 static int              g_cx_last_song = -2;
 static volatile uint32_t g_cx_rev = 0;
+static volatile int      g_cx_generated = 0;   /* the exported cover is a generated one */
 
 static void *cover_export_main(void *arg) {
     (void)arg;
@@ -53,7 +54,8 @@ static void *cover_export_main(void *arg) {
         }
         Img im = { NULL, 0 };
         int ok = (art_extract(path, BI_COVER_SIZE, &im) == 0 && im.px && im.size > 0);
-        if (!ok) {
+        int generated = !ok;
+        if (generated) {
             free(im.px);
             im.px = auto_cover_render(title, BI_COVER_SIZE);
             im.size = BI_COVER_SIZE;
@@ -65,6 +67,7 @@ static void *cover_export_main(void *arg) {
         int superseded = g_cx_has_job; /* A newer track arrived while decoding: skip this one */
         pthread_mutex_unlock(&g_cx_mu);
         if (!superseded) {
+            __atomic_store_n(&g_cx_generated, generated, __ATOMIC_RELEASE);
             if (ok && bi_cover_publish(BI_PLAYER_SONATA, rev, im.px, im.size, im.size) == 0) {
                 __atomic_store_n(&g_cx_rev, rev, __ATOMIC_RELEASE);
             } else {
@@ -96,6 +99,11 @@ void cover_export_song(int song) {
     }
     pthread_cond_signal(&g_cx_cv);
     pthread_mutex_unlock(&g_cx_mu);
+}
+
+/* Artwork may have been added: look again for a track that so far has only a generated cover. */
+void cover_export_retry(void) {
+    if (__atomic_load_n(&g_cx_generated, __ATOMIC_ACQUIRE)) g_cx_last_song = -2;
 }
 
 uint32_t cover_export_rev(void) {

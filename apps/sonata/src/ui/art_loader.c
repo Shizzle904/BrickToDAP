@@ -288,6 +288,7 @@ void art_album_title(int song, char *out, size_t n) {
 /* Drop what is known about missing artwork, so files added meanwhile are found. */
 static void noart_reset(void) {
     if (th_noart) memset(th_noart, 0, (size_t)(th_n > 0 ? th_n : 1));
+    cover_export_retry();
 }
 
 int art_missing(int song) {
@@ -450,6 +451,7 @@ void art_loader_thumbs_realloc(void) {
     th_used = calloc(th_n ? th_n : 1, sizeof(uint32_t));
     th_col = calloc(th_n ? th_n : 1, sizeof(uint32_t));
     th_noart = calloc(th_n ? th_n : 1, 1);
+    noart_reset();
     th_loaded = 0;
     th_lru_n = 0;
     if (now_tex) { SDL_DestroyTexture(now_tex); now_tex = NULL; }
