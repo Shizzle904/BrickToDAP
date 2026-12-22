@@ -18,10 +18,10 @@ static const uint16_t k_map[REMOTE_LAYOUTS][BP_BTN_COUNT] = {
         [BP_BTN_UP] = MEDIA | 0xe9, [BP_BTN_DOWN] = MEDIA | 0xea,       /* volume */
         [BP_BTN_LEFT] = 0x50, [BP_BTN_RIGHT] = 0x4f,                    /* arrows: seek in most players */
         [BP_BTN_A] = MEDIA | 0xcd, [BP_BTN_X] = MEDIA | 0xe2,           /* play/pause, mute */
-        [BP_BTN_Y] = 0x09, [BP_BTN_START] = MEDIA | 0xb7,               /* F: full screen, stop */
+        [BP_BTN_Y] = 0x09, [BP_BTN_B] = MEDIA | 0xb7,                   /* F: full screen, stop */
         [BP_BTN_L1] = MEDIA | 0xb6, [BP_BTN_R1] = MEDIA | 0xb5,         /* previous / next track */
         [BP_BTN_L2] = MEDIA | 0xb4, [BP_BTN_R2] = MEDIA | 0xb3,         /* rewind, fast forward */
-        [BP_BTN_B] = MEDIA | 0x224, [BP_BTN_SELECT] = MEDIA | 0x225,    /* browser back, forward */
+        [BP_BTN_SELECT] = MEDIA | 0x224, [BP_BTN_START] = MEDIA | 0x225,    /* browser back, forward */
     },
     [REMOTE_KEYBOARD] = {
         [BP_BTN_UP] = 0x52, [BP_BTN_DOWN] = 0x51, [BP_BTN_LEFT] = 0x50, [BP_BTN_RIGHT] = 0x4f,
@@ -35,7 +35,7 @@ static const RemoteHelp k_help[REMOTE_LAYOUTS][10] = {
     [REMOTE_MEDIA] = {
         { "A", "播放 / 暂停", "Play / pause" }, { "L1 R1", "上一首 / 下一首", "Previous / next" }, { "L2 R2", "快退 / 快进", "Rewind / forward" },
         { "↑ ↓", "电脑音量", "Volume" }, { "← →", "小步快退 / 快进", "Seek (arrow keys)" }, { "X", "电脑静音", "Mute" },
-        { "Y", "全屏（F）", "Full screen (F)" }, { "START", "停止", "Stop" }, { "B", "浏览器后退", "Browser back" }, { "SELECT", "浏览器前进", "Browser forward" },
+        { "Y", "全屏（F）", "Full screen (F)" }, { "B", "停止", "Stop" }, { "SELECT", "浏览器后退", "Browser back" }, { "START", "浏览器前进", "Browser forward" },
     },
     [REMOTE_KEYBOARD] = {
         { "↑↓←→", "方向键", "Arrow keys" }, { "A", "回车", "Enter" }, { "B", "Esc", "Esc" }, { "X", "退格", "Backspace" },

@@ -132,6 +132,17 @@ static int out_pill(int x, int y, const char *t, int on) {
     return x + w + 10;
 }
 
+/* What every button does, under the meters: in this mode they all belong to the computer. */
+static void draw_keys(int x, int y) {
+    int n;
+    const RemoteHelp *h = remote_help((RemoteLayout)s_cfg.keys, &n);
+    for (int i = 0; i < n; i++) {
+        int cx = x + i / 5 * 254, cy = y + i % 5 * 37;
+        bu_draw_text_vcenter(BU_FONT_XS, h[i].btn, cx, cy, 36, 80, BU_ALIGN_LEFT, bu_theme_color(BU_COL_ACCENT));
+        bu_draw_text_vcenter(BU_FONT_XS, bu_tr(h[i].zh, h[i].en), cx + 84, cy, 36, 168, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT));
+    }
+}
+
 static void draw_playing(void) {
     BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
     BuColor border = bu_theme_color(BU_COL_CARD_BORDER);
@@ -140,8 +151,14 @@ static void draw_playing(void) {
 
     bu_fill_round_rect(28, 84, 556, 616, 14, bu_theme_color(BU_COL_CARD));
     bu_draw_round_outline(28, 84, 556, 616, 14, 1, border);
-    meter(53, 108, 506, 276, s_needle[0], "L");
-    meter(53, 400, 506, 276, s_needle[1], "R");
+    if (s_cfg.mode == DAC_MODE_BOTH) {
+        meter(53, 100, 506, 190, s_needle[0], "L");
+        meter(53, 302, 506, 190, s_needle[1], "R");
+        draw_keys(57, 506);
+    } else {
+        meter(53, 108, 506, 276, s_needle[0], "L");
+        meter(53, 400, 506, 276, s_needle[1], "R");
+    }
 
     const char *head = s_st.muted ? bu_tr("已静音", "Muted")
                      : s_st.receiving && still() ? bu_tr("正在接收 · 高采样，画面静止", "Receiving, still screen (high rate)")
@@ -497,12 +514,7 @@ int main(void) {
         BuHintItem h[6];
         int nh = 0;
         int control = playing && s_cfg.mode != DAC_MODE_SOUND;
-        if (control && s_cfg.mode == DAC_MODE_BOTH) {
-            int kb = s_cfg.keys == REMOTE_KEYBOARD;
-            h[nh++] = (BuHintItem){ "A", kb ? bu_tr("回车", "Enter") : bu_tr("播放/暂停", "Play") };
-            h[nh++] = (BuHintItem){ "L1/R1", kb ? bu_tr("翻页", "Page") : bu_tr("切歌", "Track") };
-            if (!kb) h[nh++] = (BuHintItem){ "↑/↓", bu_tr("电脑音量", "PC Volume") };
-        } else if (control) {}
+        if (control) {}                 /* the page itself lists the buttons */
         else if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
         else if (s_st.usb == DAC_USB_FAILED) h[nh++] = (BuHintItem){ "A", bu_tr("重试", "Retry") };
         if (!control && s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
