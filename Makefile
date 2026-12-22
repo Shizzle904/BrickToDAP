@@ -61,7 +61,9 @@ $(addprefix lib-,$(LIB_NAMES)): lib-%:
 			o="$(OBJ_DIR)/libs/$*/$$(basename $$s .c).o"; \
 			echo "[CC] $$s -> $$o"; \
 			if [ "$*" = "brick_audio" ]; then \
-				$(CC) -std=c99 -O2 -fPIC -pthread -D_REENTRANT -Wall -Wno-unused-parameter -Wno-unused-result $(SEC_CFLAGS) -Werror=format-security \
+				opt="-O2"; \
+				case "$$s" in */tube_h2.c) opt="-O3 -mcpu=cortex-a53";; esac; \
+				$(CC) -std=c99 $$opt -fPIC -pthread -D_REENTRANT -Wall -Wno-unused-parameter -Wno-unused-result $(SEC_CFLAGS) -Werror=format-security \
 					-Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -Ilibs/brick_ipc/include \
 					-I$(DEPS)/include -I$(DEPS)/include/r8brain -c "$$s" -o "$$o" || exit 1; \
 			else \
@@ -121,6 +123,33 @@ host-tests:
 		tests/test_ipc.c libs/brick_ipc/src/*.c \
 		-o $(OUT_DIR)/tests/test_ipc -lm -lpthread
 	@$(OUT_DIR)/tests/test_ipc
+	@echo "[HOST_CC] tests/test_chain.c -> $(OUT_DIR)/tests/test_chain"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_ui/include \
+		tests/test_chain.c libs/brick_ui/src/bu_chain.c \
+		-o $(OUT_DIR)/tests/test_chain
+	@$(OUT_DIR)/tests/test_chain
+	@echo "[HOST_CC] tests/test_text_subst.c -> $(OUT_DIR)/tests/test_text_subst"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_ui/include \
+		tests/test_text_subst.c libs/brick_ui/src/bu_text_subst.c \
+		-o $(OUT_DIR)/tests/test_text_subst
+	@$(OUT_DIR)/tests/test_text_subst
+	@echo "[HOST_CC] tests/test_snd_ovr.c -> $(OUT_DIR)/tests/test_snd_ovr"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/kikoeru/src -Ilibs/brick_ipc/include \
+		tests/test_snd_ovr.c apps/kikoeru/src/snd_ovr.c libs/brick_ipc/src/*.c \
+		-o $(OUT_DIR)/tests/test_snd_ovr -lm -lpthread
+	@$(OUT_DIR)/tests/test_snd_ovr
+	@echo "[HOST_CC] tests/test_eq_override.c -> $(OUT_DIR)/tests/test_eq_override"
+	@$(HOST_CC) $(HOST_CFLAGS) -Idaemons/usbaudio/src -Ilibs/brick_audio/include -Ilibs/brick_ipc/include \
+		tests/test_eq_override.c libs/brick_ipc/src/*.c \
+		-o $(OUT_DIR)/tests/test_eq_override -lm -lpthread
+	@$(OUT_DIR)/tests/test_eq_override
+	@echo "[HOST_CC] tests/test_dim.c -> $(OUT_DIR)/tests/test_dim"
+	@$(HOST_CC) -std=c11 -O1 -Wall -Wextra -D_GNU_SOURCE -DBRICK_UI_NO_SDL \
+		-Ilibs/brick_ui/include -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \
+		tests/test_dim.c libs/brick_ui/src/bu_dim.c libs/brick_ui/src/bu_theme.c libs/brick_ipc/src/*.c libs/brick_platform/src/*.c \
+		-o $(OUT_DIR)/tests/test_dim -lm -lpthread
+	@BU_DIM_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_dim
 	@echo "[HOST_CC] tests/test_skin.c -> $(OUT_DIR)/tests/test_skin"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security -DBRICK_UI_NO_SDL \
 		-Ilibs/brick_ui/include -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \
@@ -156,10 +185,16 @@ host-tests:
 		libs/brick_ipc/src/cJSON.c \
 		-o $(OUT_DIR)/tests/test_bt -lm -lpthread
 	@$(OUT_DIR)/tests/test_bt
+	@echo "[HOST_CC] tests/test_crossfeed.c -> $(OUT_DIR)/tests/test_crossfeed"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Ilibs/brick_audio/include \
+		tests/test_crossfeed.c libs/brick_audio/src/crossfeed.c \
+		-o $(OUT_DIR)/tests/test_crossfeed -lm
+	@$(OUT_DIR)/tests/test_crossfeed
 	@echo "[HOST_CC] tests/test_tube.c -> $(OUT_DIR)/tests/test_tube"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/sonata/src/engine \
-		tests/test_tube.c apps/sonata/src/engine/tube_h2.c \
+		-Ilibs/brick_audio/include \
+		tests/test_tube.c libs/brick_audio/src/tube_h2.c \
 		-o $(OUT_DIR)/tests/test_tube -lm
 	@$(OUT_DIR)/tests/test_tube
 	@echo "[HOST_CC] tests/test_vis.c -> $(OUT_DIR)/tests/test_vis"
@@ -192,6 +227,13 @@ host-tests:
 		tests/test_storage.c apps/sonata/src/library/orphan.c \
 		-o $(OUT_DIR)/tests/test_storage
 	@$(OUT_DIR)/tests/test_storage
+	@echo "[HOST_CC] tests/test_sort.c -> $(OUT_DIR)/tests/test_sort"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Itests/stubs -Iapps/sonata/src -Iapps/sonata/src/library -Ilibs/brick_ipc/include \
+		tests/test_sort.c apps/sonata/src/browse/browse_index.c apps/sonata/src/browse/artist_credits.c \
+		apps/sonata/src/library/library_scan.c apps/sonata/src/library/orphan.c \
+		-o $(OUT_DIR)/tests/test_sort
+	@$(OUT_DIR)/tests/test_sort
 	@echo "[HOST_CC] apps/jellyfin/src/test_api.c -> $(OUT_DIR)/tests/test_jellyfin_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/jellyfin/src -Ilibs/brick_ipc/include \

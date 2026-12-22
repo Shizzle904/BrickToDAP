@@ -587,6 +587,8 @@ const char *bp_tune_preset_name(BpTunePreset preset) {
 static int          g_eco_applied = 0;
 static int          g_eco_applied_khz = 0;
 static int          g_eco_applied_cores = 0;
+static int          g_audio_floor_khz = 0;
+static int          g_audio_floor_cores = 0;
 static int          g_eco_saved_valid = 0;
 static BpTunePreset g_eco_saved_preset = BP_TUNE_STOCK;
 static int          g_eco_saved_freq_step = 0;
@@ -730,6 +732,11 @@ const char *bp_eco_mode_name(BpEcoMode mode) {
     }
 }
 
+void bp_eco_set_audio_floor(int khz, int cores) {
+    g_audio_floor_khz = khz;
+    g_audio_floor_cores = cores;
+}
+
 void bp_eco_apply_screen_off(void) {
     if (g_eco_mode == BP_ECO_OFF) return;
 
@@ -747,6 +754,8 @@ void bp_eco_apply_screen_off(void) {
     read_bt_audio_floor(&bt_khz, &bt_cores);
     if (bt_khz > target_khz)     target_khz = bt_khz;
     if (bt_cores > target_cores) target_cores = bt_cores;
+    if (g_audio_floor_khz > target_khz)     target_khz = g_audio_floor_khz;
+    if (g_audio_floor_cores > target_cores) target_cores = g_audio_floor_cores;
 
     if (g_eco_applied && g_eco_applied_khz == target_khz && g_eco_applied_cores == target_cores) {
         return;

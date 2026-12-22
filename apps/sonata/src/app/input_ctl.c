@@ -65,6 +65,7 @@ void press(int bt) {
     }
     if (g_poweroff_modal) { poweroff_modal_press(bt); return; }
     if (platform_is_dim_mode()) {
+        sonata_dim_poke();
         if (bt == BT_SELECT || bt == BT_B || bt == BT_MENU || bt == BT_START) {
             g_dim_last_a_ms = 0;
             set_dim_mode_with_eq(0);
@@ -78,7 +79,7 @@ void press(int bt) {
                 ui_toast(s.paused ? TR("已暂停", "Paused") : TR("继续播放", "Playing"));
             } else {
                 g_dim_last_a_ms = now;
-                ui_toast(TR("再按一次 A 暂停/继续 (SELECT/B 退出暗屏)", "Press A again to pause/play (SELECT/B exit dim)"));
+                if (scr != SCR_NOW) ui_toast(TR("再按一次 A 暂停/继续 (SELECT/B 退出暗屏)", "Press A again to pause/play (SELECT/B exit dim)"));
             }
         }
         return;
@@ -87,11 +88,12 @@ void press(int bt) {
         menu_press(bt);
         return;
     }
-    if (bt == BT_MENU && scr != SCR_USB_AUDIO && scr != SCR_USB_DAC_DETAIL) { open_menu(); return; }
+    if (bt == BT_MENU && scr != SCR_USB_AUDIO && scr != SCR_USB_DAC_DETAIL && scr != SCR_SOUND) { open_menu(); return; }
     if (bt == BT_SELECT) {
         g_dim_last_a_ms = 0;
         set_dim_mode_with_eq(1);
-        ui_toast(TR("已进入暗屏模式 (双击 A 暂停 / SELECT 或 B 退出)", "Dim Mode On (2xA Pause / SELECT or B Exit)"));
+        sonata_dim_poke();
+        if (scr != SCR_NOW) ui_toast(TR("已进入暗屏模式 (双击 A 暂停 / SELECT 或 B 退出)", "Dim Mode On (2xA Pause / SELECT or B Exit)"));
         return;
     }
     if (scr >= 0 && scr < SCR_COUNT && g_screens[scr] && g_screens[scr]->on_press) {
@@ -130,6 +132,11 @@ static void handle_cmd_code(int code) {
         sonata_toggle_pause();
         engine_snapshot(&s);
         osd_toast(s.paused ? TR("已暂停", "Paused") : TR("继续播放", "Playing"));
+        break;
+    case 11: /* MENU+START: sound panel */
+        if (__atomic_load_n(&bg, __ATOMIC_ACQUIRE) || platform_is_screen_off() || platform_is_dim_mode() ||
+            g_fn_hold_lock || g_poweroff_modal) break;
+        sound_toggle();
         break;
     }
     dirty = 1;
@@ -183,7 +190,7 @@ void process_event(const SDL_Event *e) {
             int qk = platform_quick_key(e->jbutton.button == 9 ? 1 : 2);
             if (qk == QK_BRIGHTNESS_HANDLED) break;
             if (qk != QK_NONE) {
-                /* Keep brightness bypassing FN hold/dim above; gate other quick actions after them */
+                /* Brightness checks hold / dim itself (bp_quick_key_brightness) */
                 if (!g_fn_hold_lock && !g_poweroff_modal && !platform_is_dim_mode()) {
                     switch (qk) {
                     case QK_PLAY_TOGGLE: sonata_toggle_pause(); break;
@@ -532,7 +539,14 @@ static void *hotkey_main(void *a) {
                         } else {
                             if (e.value && menu_pending) menu_chorded = 1;
                             int menu_active = ((down & (1u << BT_MENU)) != 0) || menu_pending;
-                            if (!(menu_active && is_start_or_sel)) {
+                            if (menu_active && jsmap[BT_START] == e.number) {
+                                if (e.value && access(SONATA_OV_ACTIVE_PATH, F_OK) != 0) {
+                                    SDL_Event sev; SDL_zero(sev);
+                                    sev.type = ev_base;
+                                    sev.user.code = 11;
+                                    app_push_event(&sev);
+                                }
+                            } else if (!(menu_active && is_start_or_sel)) {
                                 push_sdl_joy_btn(sdl_btn, e.value ? 1 : 0);
                             }
                         }
@@ -569,7 +583,7 @@ static void *hotkey_main(void *a) {
                     }
                 }
                 if (!is_init && is_bg) {
-                    const unsigned pt_mask = (1u << BT_MENU) | (1u << BT_START);
+                    const unsigned pt_mask = (1u << BT_MENU) | (1u << BT_SELECT);
                     for (int k = 0; k < HK_N; k++) {
                         Hotkey *h = &hks[k];
                         if (k == HK_PAUSE && h->mask == pt_mask && pt_daemon_running()) {

@@ -257,6 +257,10 @@ int bi_usbdsd_is_locked(void);
  * ========================================================================= */
 
 int bi_powertuner_send_cmd(const char *cmd);
+/* While audio plays: the least CPU this process needs to keep up (khz 0 = nothing special). Unlike an app's own
+ * CPU mode it also holds in the background and with the screen off, and it never lowers anything.
+ * Call it on every loop turn; it only sends on a change, plus a slow repeat for a restarted daemon. */
+void bi_powertuner_audio_floor(int khz, int cores);
 /* What the running daemon currently has applied (BpTunePreset / BpEcoMode values). The CPU settings belong
  * to the daemon, so a UI must not show its own process-local bp_*_get_*() while this succeeds.
  * Returns 0 on success; -1 (outputs untouched) when the daemon is not running or publishes no state. */
@@ -312,6 +316,11 @@ int bi_common_eq_get_summary(BiEqTarget tgt, int *out_enabled,
                              char *out_preset_name, size_t nm_sz, int is_zh);
 int bi_common_eq_set_enabled(BiEqTarget tgt, int enabled);
 int bi_common_eq_set_preset(BiEqTarget tgt, const char *preset_id);
+/* Builds an EQ block for one app without touching the shared one: starts from the target's
+ * current settings, then applies preset_id (NULL/"" = keep the bands) and force_on (-1 = keep).
+ * Write it with bi_eq_shm_write() to the file named by $BRICK_EQ_OVERRIDE; the usbeq ALSA plugin
+ * in that process uses it in place of the shared EQ. Returns -1 when the preset does not exist. */
+int bi_common_eq_compose(BiEqTarget tgt, int force_on, const char *preset_id, BiEqShm *out);
 int bi_common_eq_list_presets(BiEqPresetSummary *out, int max_n, int is_zh);
 
 int bi_common_bt_codec_presets(BiBtCodecPreset *out, int max_n);

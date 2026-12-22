@@ -31,13 +31,11 @@ int           menu_l_ids[14], menu_l_n = 0, menu_r_ids[14], menu_r_n = 0;
 int           menu_target_song = -1;
 int           sub_open = 0, sub_sel = 0, sub_ids[16], sub_n = 0;
 int           controls_open = 0, controls_scroll = 0;
-int           tube_open = 0, tube_sel = 0;
 int           theme_open = 0, theme_sel = 0, theme_top = 0, theme_orig = 0;
 int           pick_open = 0, pick_sel = 0, pick_top = 0;
 int           queue_open = 0, queue_sel = 0, queue_top = 0;
 int          *g_qbuf = NULL, g_qbuf_n = 0, g_qbuf_cur = -1;
 int           g_poweroff_modal = 0, g_poweroff_sel = 0;
-int           eq_ret_scr = SCR_NOW;
 Uint32        g_now_active_ms = 0, g_clean_last_ms = 0;
 float         g_clean_t = 0.0f;
 int           g_clean_animating = 0;
@@ -81,7 +79,7 @@ char          g_dir_stack[8][512];
 FolderEntry  *g_fent = NULL;
 int           g_nfent = 0;
 char          g_fent_dir[512] = "\x01";
-char          g_jump_char[8] = "";
+char          g_jump_char[48] = "";
 Uint32        g_jump_t = 0;
 Snap          sn;
 Uint32        ev_base = 0;
@@ -565,6 +563,12 @@ int main(int argc, char **argv) {
         }
 
         engine_snapshot(&sn);
+        {
+            EngineAudioInfo fi;
+            engine_get_audio_info(&fi);
+            platform_cpu_audio_floor(sn.valid && !sn.paused && !sn.ended
+                                         ? os_cpu_floor_khz(fi.os_out_mode, fi.os_filter) : 0);
+        }
         sleep_tick(now);
         seek_commit_if_due(now);
         { static Uint32 last_diag; char dl[200], cs[96];
@@ -678,6 +682,19 @@ int main(int argc, char **argv) {
         { static int s_dim_seen; int d = platform_is_dim_mode();   /* brick_idle dims from outside */
           if (d != s_dim_seen) { s_dim_seen = d; dirty = 1; } }
 
+        /* Dim page: repaint only when something on it (or a popup over it) changes */
+        if (platform_is_dim_mode() && scr == SCR_NOW && !platform_is_screen_off()) {
+            static char shown_toast[sizeof(toast_msg)];
+            static int shown_popup;
+            int popup = (menu_open ? 1 : 0) | (g_poweroff_modal ? 2 : 0);
+            int changed = popup || popup != shown_popup || strcmp(shown_toast, toast_msg) != 0 || sonata_dim_changed();
+            dirty = changed ? 1 : 0;
+            if (changed) {
+                shown_popup = popup;
+                snprintf(shown_toast, sizeof(shown_toast), "%s", toast_msg);
+            }
+        }
+
         if (!platform_is_screen_off() && dirty && ren) {
             frame_no++;
             g_marquee_next_ms = 0;
@@ -685,9 +702,8 @@ int main(int argc, char **argv) {
             if (scr >= 0 && scr < SCR_COUNT && g_screens[scr] && g_screens[scr]->draw) {
                 g_screens[scr]->draw();
             }
-            if (platform_is_dim_mode()) {
+            if (platform_is_dim_mode() && scr != SCR_NOW) {
                 int da = platform_dim_overlay_alpha();
-                if (scr == SCR_NOW) da = da / 2;
                 if (da > 0) fill(0, 0, W, H, 0, 0, 0, da);
             }
             if (menu_open) draw_menu();

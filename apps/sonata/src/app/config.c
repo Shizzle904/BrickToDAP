@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
 #include "brick_file.h"
+#include "bi_sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,30 @@ void load_buttons(void) {
 }
 
 /* ============================ settings.cfg ============================ */
+static const char *const sort_cfg_names[SORT_LIST_COUNT] = { "albums", "artists", "songs", "folders" };
+
+/* Publishes the sound settings as the system-wide defaults that other apps read. */
+static void sound_publish(void) {
+    static const double scale[ENGINE_TUBE_NPARAM] = { 100.0, 100.0, 10.0, 1.0, 10.0 };
+    BiSoundCfg c;
+    double tv[ENGINE_TUBE_NPARAM];
+    bi_sound_defaults(&c);
+    c.tube_on = engine_get_tube();
+    c.tube_preset = engine_get_tube_preset();
+    c.tube_match = engine_get_tube_match();
+    engine_get_tube_custom(tv);
+    for (int i = 0; i < ENGINE_TUBE_NPARAM; i++) c.tube_v[i] = (int)lround(tv[i] * scale[i]);
+    c.xf_on = engine_get_crossfeed();
+    engine_get_crossfeed_params(&c.xf_fcut, &c.xf_feed);
+    c.os_out = (int)g_os_out_mode;
+    c.os_filter = (int)g_os_filter;
+    c.os_mult = (int)g_os_mult;
+    c.os_dsd = (int)g_os_dsd_mode;
+    c.os_headroom = g_os_headroom;
+    c.bt_loud = g_bt_gain_mode;
+    bi_sound_save(&c);
+}
+
 void settings_save(void) {
     FILE *f = fopen("settings.cfg.tmp", "w");
     if (!f) return;
@@ -99,12 +124,12 @@ void settings_save(void) {
             themes[theme_cur].name, vis_mode, platform_led_get_mode() != LED_MODE_OFF ? 1 : 0,
             (int)platform_led_get_mode(), g_ui_lang == LANG_ZH ? "zh" : "en",
             g_keep_awake_cfg, (int)platform_eco_get_mode(), (int)platform_cpu_uv_get_mode(), (int)platform_cpu_get_mode());
-    fprintf(f, "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\nusb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nusb_bypass_builtin_eq=%d\nos_out_mode=%d\nos_filter=%d\nos_mult=%d\nos_dsd_mode=%d\nos_headroom=%d\nbt_gain=%d\nreplaygain=%d\nsort_mode=%d\nlrc_view=%d\neq=",
+    fprintf(f, "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\nusb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nusb_bypass_builtin_eq=%d\nos_out_mode=%d\nos_filter=%d\nos_mult=%d\nos_dsd_mode=%d\nos_headroom=%d\nbt_gain=%d\nreplaygain=%d\nlrc_view=%d\neq=",
             g_usb_cfg.enabled, g_usb_cfg.hi_res_32bit, g_usb_cfg.native_rate,
             g_usb_cfg.hotplug_mode, g_usb_cfg.dim_eq_preset, g_usb_cfg.auto_bypass_builtin_eq,
             (int)g_os_out_mode, (int)g_os_filter, (int)g_os_mult, (int)g_os_dsd_mode, g_os_headroom,
             g_bt_gain_mode,
-            (int)engine_get_replaygain_mode(), (int)browse_get_sort(), g_lrc_view);
+            (int)engine_get_replaygain_mode(), g_lrc_view);
     for (int k = 0; k < 10; k++) fprintf(f, "%d%s", (int)lroundf(engine_eq_get(k)), k < 9 ? "," : "\n");
     fprintf(f, "skin=%s\npalette=%s\n", g_skin_ovr[0] ? g_skin_ovr : "follow", g_pal_ovr[0] ? g_pal_ovr : "follow");
     fprintf(f, "tube=%d\ntube_preset=%d\ntube_match=%d\n",
@@ -117,7 +142,17 @@ void settings_save(void) {
         fprintf(f, "tube_custom=%ld,%ld,%ld,%ld,%ld\n", lround(tv[0] * 100.0), lround(tv[1] * 100.0),
                 lround(tv[2] * 10.0), lround(tv[3]), lround(tv[4] * 10.0));
     }
+    for (int i = 0; i < SORT_LIST_COUNT; i++) {
+        int rev, key = (int)browse_get_sort((SortList)i, &rev);
+        fprintf(f, "sort_%s=%d,%d\n", sort_cfg_names[i], key, rev);
+    }
+    {
+        int fcut, feed;
+        engine_get_crossfeed_params(&fcut, &feed);
+        fprintf(f, "xfeed=%d\nxfeed_fcut=%d\nxfeed_feed=%d\n", engine_get_crossfeed(), fcut, feed);
+    }
     bi_file_commit(f, "settings.cfg.tmp", "settings.cfg");
+    sound_publish();
 }
 
 void settings_load(void) {
@@ -199,8 +234,20 @@ void settings_load(void) {
             if (m >= 0 && m < RG_COUNT) engine_set_replaygain_mode((ReplayGainMode)m);
         }
         else if (!strncmp(line, "sort_mode=", 10)) {
+            /* Up to 0.1.4 one key was shared by albums and songs: 1 = artist, 2 = track count / path */
             int m = atoi(line + 10);
-            if (m >= 0 && m < SORT_MODE_COUNT) browse_set_sort((BrowseSortMode)m);
+            if (m == 1 || m == 2) {
+                browse_set_sort(SORT_LIST_ALBUMS, m == 1 ? SORT_ARTIST : SORT_AMOUNT, 0);
+                browse_set_sort(SORT_LIST_SONGS, m == 1 ? SORT_ARTIST : SORT_PATH, 0);
+            }
+        }
+        else if (!strncmp(line, "sort_", 5)) {
+            for (int i = 0; i < SORT_LIST_COUNT; i++) {
+                size_t n = strlen(sort_cfg_names[i]);
+                int key, rev;
+                if (!strncmp(line + 5, sort_cfg_names[i], n) && sscanf(line + 5 + n, "=%d,%d", &key, &rev) == 2)
+                    browse_set_sort((SortList)i, (SortKey)key, rev);
+            }
         }
         else if (!strncmp(line, "lrc_view=", 9)) g_lrc_view = atoi(line + 9) != 0;
         else if (!strncmp(line, "tube_preset=", 12)) engine_set_tube_preset(atoi(line + 12));
@@ -219,6 +266,17 @@ void settings_load(void) {
         }
         else if (!strncmp(line, "tube_match=", 11)) engine_set_tube_match(atoi(line + 11) != 0);
         else if (!strncmp(line, "tube=", 5)) engine_set_tube(atoi(line + 5) != 0);
+        else if (!strncmp(line, "xfeed=", 6)) engine_set_crossfeed(atoi(line + 6) != 0);
+        else if (!strncmp(line, "xfeed_fcut=", 11)) {
+            int feed;
+            engine_get_crossfeed_params(NULL, &feed);
+            engine_set_crossfeed_params(atoi(line + 11), feed);
+        }
+        else if (!strncmp(line, "xfeed_feed=", 11)) {
+            int fcut;
+            engine_get_crossfeed_params(&fcut, NULL);
+            engine_set_crossfeed_params(fcut, atoi(line + 11));
+        }
         else if (!strncmp(line, "eq=", 3)) {
             char *p = line + 3;
             for (int k = 0; k < 10 && *p; k++) {
@@ -247,6 +305,7 @@ void settings_load(void) {
         os_migrate_legacy_algo(legacy_os_algo, &g_os_out_mode, &g_os_filter);
     }
     g_os_filter = os_normalize_filter_for_out(g_os_filter, g_os_out_mode);
+    sound_publish();
 }
 
 /* ============================ resume.cfg ============================ */

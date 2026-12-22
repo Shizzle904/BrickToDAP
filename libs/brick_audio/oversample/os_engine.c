@@ -247,8 +247,14 @@ const char *os_mult_label(OsMult mult, int zh) {
     switch (mult) {
     case OS_MULT_2X:  return zh ? "2x (88.2 / 96 kHz)" : "2x (88.2 / 96 kHz)";
     case OS_MULT_4X:  return zh ? "4x (176.4 / 192 kHz)" : "4x (176.4 / 192 kHz)";
-    default:          return zh ? "最高整数倍 (最高 8x / 384k)" : "Max Integer (up to 8x / 384k)";
+    default:          return zh ? "最高整数倍 (最高 8x · 可能破音)" : "Max Integer (up to 8x, may crackle)";
     }
+}
+
+const char *os_mult_notice(OsOutMode out_mode, OsMult mult, int zh) {
+    /* GPU rendering disturbs the 8x stream; more CPU does not help */
+    if (out_mode != OS_OUT_PCM || mult != OS_MULT_MAX) return NULL;
+    return zh ? "⚠ 8x 在画面刷新时可能破音，听到杂音请改用 4x" : "⚠ 8x may crackle while the screen is drawing; use 4x if it does";
 }
 
 const char *os_headroom_label(OsHeadroomMode mode, int zh) {
@@ -323,6 +329,12 @@ void os_combo_power_req(OsOutMode out_mode, OsFilter filter,
     if (out_min_mhz)      *out_min_mhz = min_mhz;
     if (out_rec_cpu_mode) *out_rec_cpu_mode = rec_cpu;
     if (out_max_eco_mode) *out_max_eco_mode = max_eco;
+}
+
+int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter) {
+    int mhz = 0;
+    os_combo_power_req(out_mode, filter, &mhz, NULL, NULL);
+    return mhz > 1800 ? 2000000 : mhz * 1000;
 }
 
 void os_combo_badge(OsOutMode out_mode, OsFilter filter, char *buf, size_t sz) {

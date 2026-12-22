@@ -152,3 +152,9 @@ void  engine_set_tube_custom(const double v[ENGINE_TUBE_NPARAM]); /* store custo
 void  engine_get_tube_custom(double v[ENGINE_TUBE_NPARAM]);
 void  engine_tube_param_range(int i, double *lo, double *hi, double *step);
 int   engine_tube_active(void);               /* on, and the track now playing was rendered with it */
+
+/* Headphone crossfeed (see libs/brick_audio/include/crossfeed.h for ranges). */
+void  engine_set_crossfeed(int on);
+int   engine_get_crossfeed(void);
+void  engine_set_crossfeed_params(int fcut_hz, int feed_db10);
+void  engine_get_crossfeed_params(int *fcut_hz, int *feed_db10);

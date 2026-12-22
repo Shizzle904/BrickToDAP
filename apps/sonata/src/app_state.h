@@ -88,16 +88,14 @@ extern int       anim_slow;                        /* request ~30 fps redraws (s
 enum { F_S, F_M, F_L, F_XL, F_NOTE, NF };
 enum { BT_UP, BT_DOWN, BT_LEFT, BT_RIGHT, BT_A, BT_B, BT_X, BT_Y, BT_L1, BT_R1, BT_SELECT, BT_START, BT_MENU, BT_L2, BT_R2, BT_COUNT };
 enum { HK_PAUSE, HK_NEXT, HK_PREV, HK_N };
-enum { SCR_GRID, SCR_NOW, SCR_SEARCH, SCR_EQ, SCR_TAGS, SCR_PLNAME, SCR_USB_AUDIO, SCR_USB_DAC_DETAIL, SCR_HW, SCR_COUNT };
+enum { SCR_GRID, SCR_NOW, SCR_SEARCH, SCR_SOUND, SCR_TAGS, SCR_PLNAME, SCR_USB_AUDIO, SCR_USB_DAC_DETAIL, SCR_HW, SCR_COUNT };
 enum {
     M_RESUME, M_RESUME_LAST, M_BG, M_QUIT, M_USB_MTP, M_THEME, M_RESCAN, M_SEARCH,
-    M_EQ, M_TAGS, M_ADDPL, M_LANG,
-    M_QUEUE, M_SLEEP, M_FAV, M_RG, M_LYRICS, M_LRC_OFFSET, M_SORT,
-    M_KEEP_AWAKE, M_ECO, M_CPU, M_CPU_UV, M_LED, M_DIM, M_USB_AUDIO, M_OS_ENGINE,
-    M_SUB_AUDIO, M_SUB_HW, M_SUB_BT, M_SUB_ROUTE, M_CONTROLS,
-    M_EQ_SETTINGS, M_BT_CONN, M_BT_DEV, M_BT_CODEC, M_BT_GAIN, M_BT_SETTINGS,
-    M_ROUTE_MODE, M_ROUTE_DAC_INFO, M_HW_CENTER, M_POWER_SETTINGS,
-    M_TUBE, M_TUBE_PRESET, M_TUBE_MATCH
+    M_TAGS, M_ADDPL, M_LANG,
+    M_QUEUE, M_SLEEP, M_FAV, M_LYRICS, M_LRC_OFFSET,
+    M_KEEP_AWAKE, M_ECO, M_CPU, M_CPU_UV, M_LED, M_DIM,
+    M_SOUND, M_SUB_HW, M_SUB_BT, M_CONTROLS,
+    M_BT_CONN, M_BT_DEV, M_BT_CODEC, M_BT_SETTINGS, M_HW_CENTER, M_POWER_SETTINGS
 };
 enum { SLEEP_OFF = 0, SLEEP_15M, SLEEP_30M, SLEEP_45M, SLEEP_60M, SLEEP_TRACK, SLEEP_ALBUM, SLEEP_COUNT };
 enum { VK_ALBUMS, VK_ARTISTS, VK_SONGS, VK_FOLDERS, VK_ARTIST_ALBUMS, VK_ALBUM_SONGS, VK_DOWNLOAD, VK_PLAYLISTS, VK_PL_SONGS };
@@ -165,14 +163,11 @@ extern int           menu_l_ids[14], menu_l_n, menu_r_ids[14], menu_r_n;
 extern int           menu_target_song;
 extern int           sub_open, sub_sel, sub_ids[16], sub_n;
 extern int           controls_open, controls_scroll;
-extern int           tube_open, tube_sel;   /* Tube H2 preset & parameter panel */
-void tube_panel_close(void);                /* closes it, saving pending changes */
 extern int           theme_open, theme_sel, theme_top, theme_orig;
 extern int           pick_open, pick_sel, pick_top;
 extern int           queue_open, queue_sel, queue_top;
 extern int          *g_qbuf, g_qbuf_n, g_qbuf_cur;
 extern int           g_poweroff_modal, g_poweroff_sel;
-extern int           eq_ret_scr;
 extern Uint32        g_now_active_ms, g_clean_last_ms;
 extern float         g_clean_t;
 extern int           g_clean_animating;
@@ -216,7 +211,7 @@ extern char          g_dir_stack[8][512];
 extern FolderEntry  *g_fent;
 extern int           g_nfent;
 extern char          g_fent_dir[512];
-extern char          g_jump_char[8];
+extern char          g_jump_char[48];
 extern Uint32        g_jump_t;
 extern Snap          sn;
 extern Uint32        ev_base;
@@ -306,6 +301,7 @@ int  opt_popup_is_open(void);
 int  opt_popup_tag(void);
 void opt_popup_close(void);
 void opt_popup_draw(void);
+void opt_popup_mute(int on);
 int  opt_popup_press(int bt, int *out_idx); /* 1=confirmed, -1=cancelled, 0=nav */
 
 /* ui/art_loader.c (P7: worker-side pixel ops, upload cap, O(150) LRU) */
@@ -488,6 +484,8 @@ void seek_cancel(void);
 void seek_queue_delta(double delta);
 void seek_commit_if_due(Uint32 now);
 void draw_now(void);
+void sonata_dim_poke(void);     /* show the dim page key hint for a few seconds */
+int  sonata_dim_changed(void);  /* 1 if the dim page on screen is out of date */
 void now_press(int bt);
 
 /* scr_dl.c */
@@ -504,9 +502,12 @@ void search_poll_debounce(Uint32 now);
 void draw_search(void);
 void search_press(int bt);
 
-/* scr_eq.c */
-void draw_eq(void);
-void eq_press(int bt);
+/* scr_sound.c: all audio settings on one signal-chain panel */
+void draw_sound(void);
+void sound_press(int bt);
+void sound_open(void);
+void sound_toggle(void);                 /* MENU+Y */
+void sound_panel_close(void);            /* closes its modals, saving pending changes */
 
 /* scr_tags.c */
 void tags_open_song(int song);

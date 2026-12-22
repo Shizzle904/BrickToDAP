@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 /*
- * BrickToDAP Daemon 3: Headless PowerTuner & Global MENU+START Overlay Daemon
+ * BrickToDAP Daemon 3: Headless PowerTuner & Global MENU+SELECT Overlay Daemon
  * - ZERO SDL_Window / SDL_INIT_VIDEO / libasound
  * - Does NOT grab Power key (BrickToDAP / player owns axp2202-pek)
  * - Global Screen-Off Eco monitor triggers automatically whenever backlight hits 0
@@ -79,6 +79,10 @@ typedef struct {
     int           app_cores;
     int           app_uv_tier;
     int           app_pid;
+    /* Least CPU the playing app needs to keep up ("audio_floor"); only ever raises the tune above */
+    int           au_khz;
+    int           au_cores;
+    int           au_pid;
     BpPowerTelemetry tel;
     float         hist_pwr[BP_PMIC_HIST_CAP];
     float         hist_vbat[BP_PMIC_HIST_CAP];
@@ -259,7 +263,7 @@ static void sync_screen_on_bt_floor(DaemonCtx *ctx, int force_check) {
         mt = bst.st_mtime;
         sz = bst.st_size;
     }
-    if (!force_check && mt == s_on_bt_mtime && sz == s_on_bt_size && !ctx->bt_screen_on_boosted) {
+    if (!force_check && mt == s_on_bt_mtime && sz == s_on_bt_size && !ctx->bt_screen_on_boosted && ctx->au_khz <= 0) {
         return;
     }
     s_on_bt_mtime = mt;
@@ -267,6 +271,11 @@ static void sync_screen_on_bt_floor(DaemonCtx *ctx, int force_check) {
 
     int bt_khz = 0, bt_cores = 0;
     int streaming = bp_bt_stream_floor_check(&bt_khz, &bt_cores);
+    if (ctx->au_khz > 0) {
+        streaming = 1;
+        if (ctx->au_khz > bt_khz)     bt_khz = ctx->au_khz;
+        if (ctx->au_cores > bt_cores) bt_cores = ctx->au_cores;
+    }
     int base_khz = 0, base_cores = 4;
     preset_base_floor(ctx, &base_khz, &base_cores);
 
@@ -275,7 +284,7 @@ static void sync_screen_on_bt_floor(DaemonCtx *ctx, int force_check) {
         int cur_khz = (cur_step > 0) ? bp_cpu_freq_step_khz(cur_step) : 2000000;
         int cur_cores = bp_cpu_cores_get();
         if (!ctx->bt_screen_on_boosted || cur_khz < bt_khz || cur_cores < bt_cores) {
-            bp_cpu_boost_floor(bt_khz, bt_cores, ctx->uv_tier);
+            bp_cpu_boost_floor(bt_khz, bt_cores, ctx->app_khz > 0 ? (BpUvTier)ctx->app_uv_tier : ctx->uv_tier);
             ctx->bt_screen_on_boosted = 1;
             write_powertuner_state_json(ctx);
         }
@@ -364,8 +373,34 @@ static void set_app_tune(DaemonCtx *ctx, int khz, int cores, int tier, int pid) 
     }
 }
 
+static void set_audio_floor(DaemonCtx *ctx, int khz, int cores, int pid) {
+    if (khz <= 0) {
+        if (ctx->au_khz <= 0 || pid != ctx->au_pid) return;
+        khz = cores = pid = 0;
+    } else {
+        if (pid <= 1 || khz < 400000 || khz > 2100000) return;
+        if (cores < 1 || cores > 4) cores = 4;
+    }
+    ctx->au_pid = pid;
+    if (khz == ctx->au_khz && cores == ctx->au_cores) return; /* Players repeat it in case we restarted */
+    ctx->au_khz   = khz;
+    ctx->au_cores = cores;
+    bp_eco_set_audio_floor(khz, cores);
+    if (can_apply_tune_now(ctx)) {
+        ctx->bt_screen_on_boosted = 0;
+        apply_screen_on_tune(ctx);
+        sync_screen_on_bt_floor(ctx, 1);
+    } else {
+        bp_eco_apply_screen_off();
+        write_powertuner_state_json(ctx);
+    }
+}
+
 /* A player that crashed or was killed cannot send its release */
 static void reap_app_tune(DaemonCtx *ctx) {
+    if (ctx->au_khz > 0 && kill((pid_t)ctx->au_pid, 0) != 0 && errno == ESRCH) {
+        set_audio_floor(ctx, 0, 0, ctx->au_pid);
+    }
     if (ctx->app_khz > 0 && kill((pid_t)ctx->app_pid, 0) != 0 && errno == ESRCH) {
         set_app_tune(ctx, 0, 0, 0, ctx->app_pid);
     }
@@ -492,6 +527,9 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         if (sscanf(line + 9, "%d %d %d %d", &khz, &cores, &tier, &pid) == 4) {
             set_app_tune(ctx, khz, cores, tier, pid);
         }
+    } else if (strncmp(line, "audio_floor ", 12) == 0) {
+        int khz = 0, cores = 0, pid = 0;
+        if (sscanf(line + 12, "%d %d %d", &khz, &cores, &pid) == 3) set_audio_floor(ctx, khz, cores, pid);
     } else if (strcmp(line, "check_screen") == 0) {
         int bl = bp_disp_get_brightness();
         check_screen_eco(ctx, bl);
@@ -1376,6 +1414,24 @@ static int poll_overlay_ipc(DaemonCtx *ctx,
     return changed;
 }
 
+/* MENU+SELECT is the stock OSD's panel shortcut. It is free only while brick_osd is running
+ * (it freezes trimui_osdd); otherwise stay silent so two panels never stack. */
+static int stock_osd_replaced(void) {
+    FILE *f = fopen("/tmp/brick_osd.pid", "r");
+    if (!f) return 0;
+    int pid = 0;
+    int got = fscanf(f, "%d", &pid);
+    fclose(f);
+    if (got != 1 || pid <= 0) return 0;
+    char path[48], comm[32] = "";
+    snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(comm, sizeof(comm), f)) comm[0] = '\0';
+    fclose(f);
+    return strncmp(comm, "brick_osd", 9) == 0;
+}
+
 static void run_overlay_menu(DaemonCtx *ctx) {
     bu_lang_reload();
     if (bu_theme_reload_if_changed() > 0) osd_render_invalidate_fonts();
@@ -1653,7 +1709,7 @@ int main(int argc, char **argv) {
             bp_js0_drain();
             js_was_masked = 0;
         }
-        if (!ctx.screen_is_off && bp_js0_poll_bg_hotkey() == BP_HK_OVERLAY_MENU) {
+        if (!ctx.screen_is_off && bp_js0_poll_bg_hotkey() == BP_HK_OVERLAY_MENU && stock_osd_replaced()) {
             run_overlay_menu(&ctx);
             last_eco_chk_ms = 0;
             if (!g_running) break;

@@ -3,6 +3,18 @@
 All notable changes to **KikoeruBrick** are documented in this file.  
 This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 
+## 未发布
+
+### Added
+- **音效面板（MENU+START）**：胆味、串扰馈送、超采样、均衡器、输出五页，布局与 Sonata 相同。默认跟随全局音效；在这里改过的单项只对 Kikoeru 生效并高亮，可逐项或一次全部还原为全局。crossfeed 首次启动时在本应用内固定为关闭（音声多为双耳录音）。
+- 新接入 Glow H2 胆味、crossfeed、蓝牙响度补偿和仅本应用生效的 EQ。独立 EQ 需要同时更新 usbaudio 组件的 `libasound_module_pcm_usbeq.so`，旧插件下面板会提示。
+
+### Changed
+- 菜单精简：USB 音频页、EQ 快捷页与播放页弹窗里的 EQ / 超采样入口并入音效面板；原硬件页只保留电源与性能。
+- 旧版 `kikoeru.cfg` 里改过的超采样选项会转成独立配置保留下来。
+
+### Fixed
+- 暗屏自动切 EQ 的“深夜护耳 / 温和防刺”两档引用了不存在的预设，实际没有生效。
 ## Monorepo v0.1.3 (2026-12-20)
 
 ### Fixed

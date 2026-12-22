@@ -8,6 +8,7 @@
 #include "engine_internal.h"
 #include "library.h"
 #include "tube_h2.h"
+#include "crossfeed.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,8 @@ typedef struct {
     int out_rate;  /* device rate, for the lookahead limit */
 } TubeTrack;
 
+static void lookahead_update(int tube_live, int out_rate);   /* shared with crossfeed, below */
+
 static void tube_bump(void) { __atomic_add_fetch(&tube_rev, 1, __ATOMIC_ACQ_REL); }
 
 static void tube_params_now(TubeParams *p) {
@@ -79,7 +82,7 @@ void engine_set_tube(int on) {
     tube_bump();
     if (on) {
         engine_rerender_current();          /* needs a fresh instance: declicked re-render */
-    } else {
+    } else if (!engine_get_crossfeed()) {
         engine_set_ring_soft_limit(0);      /* live fade-out in the decoder; refill the ring */
     }
 }
@@ -135,17 +138,11 @@ int engine_tube_active(void) {
     return a;
 }
 
-static int tube_lookahead_frames(int out_rate) {
-    return (int)((int64_t)out_rate * TUBE_LOOKAHEAD_MS / 1000);
-}
 
 static void tube_track_begin(TubeTrack *tt, int want, int rate, int out_rate) {
     memset(tt, 0, sizeof *tt);
     tt->out_rate = out_rate;
-    if (!want || rate <= 0) {
-        engine_set_ring_soft_limit(0);
-        return;
-    }
+    if (!want || rate <= 0) return;
     tt->rev = __atomic_load_n(&tube_rev, __ATOMIC_ACQUIRE);
     TubeParams p;
     tube_params_now(&p);
@@ -158,7 +155,6 @@ static void tube_track_begin(TubeTrack *tt, int want, int rate, int out_rate) {
     tt->on = 1;
     tt->live = 1;
     tt->skip = TUBE_DELAY_FRAMES;
-    engine_set_ring_soft_limit(tube_lookahead_frames(out_rate));
 }
 
 /* Pick up settings changes for the running instance (once per decoded chunk). */
@@ -173,7 +169,7 @@ static void tube_track_sync(TubeTrack *tt) {
     tube_set_target(&s_tube, &p, on, engine_get_tube_match());
     if (on != tt->live) {
         tt->live = on;
-        engine_set_ring_soft_limit(on ? tube_lookahead_frames(tt->out_rate) : 0);
+        lookahead_update(on, tt->out_rate);
     }
 }
 
@@ -190,6 +186,70 @@ static int tube_track_render(TubeTrack *tt, float *f, int n) {
         tt->skip -= d;
     }
     return n;
+}
+
+/* ---------- Crossfeed: after Tube H2, on the resampler output, BEFORE SoC oversampling ----------
+ * Running here covers every PCM and DSD-modulated output and costs the least (source-family
+ * rate). One instance carries its filter memory across gapless tracks. Changes are picked up
+ * per decoded chunk, so it shares Tube H2's short lookahead while switched on. */
+static int xf_on_req = 0;
+static int xf_fcut_req = XF_FCUT_DEF;
+static int xf_feed_req = XF_FEED_DEF;
+static int xf_rev = 0;
+
+static Crossfeed s_xf;          /* decoder thread only */
+static int       s_xf_gen = -1;
+static int       s_xf_seen = 0;
+
+void engine_set_crossfeed(int on) {
+    on = on ? 1 : 0;
+    if (__atomic_exchange_n(&xf_on_req, on, __ATOMIC_ACQ_REL) == on) return;
+    __atomic_add_fetch(&xf_rev, 1, __ATOMIC_ACQ_REL);
+    /* Switching on: replace the long run of audio already buffered, declicked. Switching
+     * off needs nothing: the decoder is close to playback and fades out by itself. */
+    if (on) engine_rerender_current();
+}
+int engine_get_crossfeed(void) { return __atomic_load_n(&xf_on_req, __ATOMIC_ACQUIRE); }
+
+void engine_set_crossfeed_params(int fcut_hz, int feed_db10) {
+    __atomic_store_n(&xf_fcut_req, xf_clamp_fcut(fcut_hz), __ATOMIC_RELEASE);
+    __atomic_store_n(&xf_feed_req, xf_clamp_feed(feed_db10), __ATOMIC_RELEASE);
+    __atomic_add_fetch(&xf_rev, 1, __ATOMIC_ACQ_REL);
+}
+
+void engine_get_crossfeed_params(int *fcut_hz, int *feed_db10) {
+    if (fcut_hz) *fcut_hz = __atomic_load_n(&xf_fcut_req, __ATOMIC_ACQUIRE);
+    if (feed_db10) *feed_db10 = __atomic_load_n(&xf_feed_req, __ATOMIC_ACQUIRE);
+}
+
+/* Keep the decoder close to playback while any live-adjustable stage is running. */
+static void lookahead_update(int tube_live, int out_rate) {
+    int live = tube_live || engine_get_crossfeed();
+    engine_set_ring_soft_limit(live ? (int)((int64_t)out_rate * TUBE_LOOKAHEAD_MS / 1000) : 0);
+}
+
+static void xf_track_begin(int gen, int rate) {
+    s_xf_seen = __atomic_load_n(&xf_rev, __ATOMIC_ACQUIRE);
+    int fcut, feed, on = engine_get_crossfeed();
+    engine_get_crossfeed_params(&fcut, &feed);
+    if (gen != s_xf_gen || s_xf.fs != (double)rate) {
+        xf_init(&s_xf, (double)rate, fcut, feed, on);   /* seek / new queue / new rate */
+        s_xf_gen = gen;
+    } else {
+        xf_set(&s_xf, fcut, feed, on);                  /* gapless: keep the filter memory */
+    }
+}
+
+static void xf_track_render(int tube_live, int out_rate, float *f, int n) {
+    int rev = __atomic_load_n(&xf_rev, __ATOMIC_ACQUIRE);
+    if (rev != s_xf_seen) {
+        s_xf_seen = rev;
+        int fcut, feed, on = engine_get_crossfeed();
+        engine_get_crossfeed_params(&fcut, &feed);
+        xf_set(&s_xf, fcut, feed, on);
+        lookahead_update(tube_live, out_rate);
+    }
+    xf_run(&s_xf, f, n);
 }
 
 /* Exact start for a declicked re-render: drop the decoded frames before the requested time
@@ -276,6 +336,7 @@ static int emit(int gen, SwrContext *swr, AVCodecContext *cc, AVFrame *fr,
     float *f_in = (float *)*buf;
     n = seek_trim_apply(sk, f_in, n);
     n = tube_track_render(tt, f_in, n);
+    xf_track_render(tt->live, tt->out_rate, f_in, n);
     seek_fade_apply(sk, f_in, n);
     return emit_pcm(gen, f_in, n, os, os_buf, os_cap, pre_gain);
 }
@@ -287,6 +348,7 @@ static int tube_track_flush(int gen, TubeTrack *tt, OsContext *os, float **os_bu
     memset(tail, 0, sizeof tail);
     int n = tube_track_render(tt, tail, TUBE_DELAY_FRAMES);
     tt->on = 0;
+    xf_track_render(0, tt->out_rate, tail, n);
     return emit_pcm(gen, tail, n, os, os_buf, os_cap, 1.0f);
 }
 
@@ -535,6 +597,9 @@ static int decode_track(int gen, int pos, double seek, int exact,
     tube_track_begin(&tt, engine_get_tube() && !mk.is_dop && !mk.is_native_dsd, swr_out_rate, cur_rate);
     mk.tube_on = tt.on;
     if (tt.on) mk.needs_dither = 1;
+    xf_track_begin(gen, swr_out_rate);
+    if (engine_get_crossfeed() && !mk.is_dop && !mk.is_native_dsd) mk.needs_dither = 1;
+    lookahead_update(tt.live, cur_rate);
 
     int64_t br = fc->bit_rate > 0 ? fc->bit_rate : cc->bit_rate;
     if (br <= 0 && fc->pb && dur > 0.1) {

@@ -55,6 +55,7 @@ typedef enum {
 } CpuMode;
 
 void        platform_cpu_shutdown(void);
+void platform_cpu_audio_floor(int need_khz); /* CPU the running playback needs, foreground or not; 0 = none */
 void        platform_cpu_set_mode(CpuMode mode);
 CpuMode     platform_cpu_get_mode(void);
 const char *platform_cpu_mode_label(CpuMode mode);

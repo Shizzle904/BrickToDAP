@@ -2,6 +2,7 @@
 
 #include "bu_internal.h"
 #include "brick_ipc.h"
+#include "bu_text_subst.h"
 
 #include <glob.h>
 #include <stdio.h>
@@ -187,6 +188,8 @@ static uint32_t fnv1a_str(const char *s) {
 
 static int chain_width_uncached(int f, const char *s) {
     if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !s || !*s) return 0;
+    char sub[1024];
+    s = bu_text_subst(s, sub, sizeof(sub));
     int tot = 0;
     const char *p = s;
     char seg[512];
@@ -451,6 +454,8 @@ static TC *text_get(int fw, const char *s, int maxw, int maxh, SDL_Color c) {
     int align = (fw >> ALIGN_SHIFT) & 3;
     int f     = fw & 0xff;
     if (!ren || f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !s || !*s) return NULL;
+    char sub[4096];
+    s = bu_text_subst(s, sub, sizeof(sub));
 
     uint32_t col = ((uint32_t)c.a << 24) | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
     uint32_t h = fnv1a_str(s) ^ (uint32_t)(fw * 131 + maxw * 7 + maxh * 31) ^ col;
@@ -618,6 +623,8 @@ int bu_draw_text_wrap(BuFontSlot slot, const char *utf8, int x, int y, int maxw,
 int bu_measure_text_wrap(BuFontSlot slot, const char *utf8, int maxw, int maxh) {
     int f = (int)slot;
     if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !utf8 || !*utf8) return 0;
+    char sub[4096];
+    utf8 = bu_text_subst(utf8, sub, sizeof(sub));
     int skip = 0, fh = 0;
     int nl = wrap_text_lines(f, utf8, maxw, maxh, NULL, &skip, &fh);
     if (nl <= 0) return 0;

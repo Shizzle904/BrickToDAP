@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <eq_common.h>
+#include "eq_override.h"
 
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
@@ -36,6 +37,10 @@ typedef struct {
     time_t            last_ino_check;
     uint32_t          last_ver;
     time_t            last_map_try;
+
+    /* EQ of this process only: $BRICK_EQ_OVERRIDE names a block that replaces the shared EQ
+     * (never the software volume) for as long as the file exists. */
+    EqOverride        ovr;
     unsigned int      rate;
     unsigned int      channels;
     snd_pcm_format_t  format;
@@ -126,7 +131,8 @@ static void update_params_if_needed(UsbEqPriv *priv, int force) {
         }
     }
     try_map_shm(priv);
-    if (!priv->shm) {
+    if (eq_override_refresh(&priv->ovr, force)) force = 1;
+    if (!priv->shm && !priv->ovr.shm) {
         priv->eq_enabled = 0;
         priv->sw_vol_active = 0;
         priv->preamp_lin = 1.0;
@@ -135,30 +141,12 @@ static void update_params_if_needed(UsbEqPriv *priv, int force) {
         set_target_gain(priv, 1.0);
         return;
     }
-    if (priv->shm->magic != USBEQ_MAGIC || priv->shm->abi_ver != USBEQ_ABI_VER) {
+    if (!force && !(priv->shm && eq_block_changed(priv->shm, priv->last_ver)) &&
+        !(priv->ovr.shm && eq_block_changed(priv->ovr.shm, priv->ovr.ver)))
         return;
-    }
-
-    uint32_t ver = __atomic_load_n(&priv->shm->version, __ATOMIC_ACQUIRE);
-    if (!force && (ver & 1u) == 0u && ver == priv->last_ver) return;
 
     UsbEqShm snap;
-    int got = 0;
-    for (int tries = 0; tries < 4; tries++) {
-        uint32_t v1 = __atomic_load_n(&priv->shm->version, __ATOMIC_ACQUIRE);
-        if (v1 & 1u) continue;
-        snap = *priv->shm;
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);
-        uint32_t v2 = __atomic_load_n(&priv->shm->version, __ATOMIC_ACQUIRE);
-        if (v1 == v2) {
-            got = 1;
-            break;
-        }
-    }
-    if (!got || snap.magic != USBEQ_MAGIC || snap.abi_ver != USBEQ_ABI_VER) {
-        return;
-    }
-    priv->last_ver = snap.version;
+    if (!eq_block_merge(priv->shm, &priv->last_ver, &priv->ovr, &snap)) return;
     priv->eq_enabled = snap.enabled ? 1 : 0;
     /* Built-in audiocodec uses native hardware mixer (keymon); never apply USB sw_vol fallback */
     priv->sw_vol_active = (priv->is_usb_card && snap.sw_vol_active) ? 1 : 0;
@@ -723,6 +711,7 @@ static snd_pcm_sframes_t usbeq_transfer(snd_pcm_extplug_t *ext,
 
 static int usbeq_close(snd_pcm_extplug_t *ext) {
     UsbEqPriv *priv = (UsbEqPriv *)ext;
+    eq_override_unmap(&priv->ovr);
     if (priv->shm) {
         munmap((void *)priv->shm, sizeof(UsbEqShm));
         priv->shm = NULL;
@@ -867,6 +856,8 @@ SND_PCM_PLUGIN_DEFINE_FUNC(usbeq) {
     priv->is_usb_card = is_usb;
     priv->sunxi_s24_msb_fix = (is_builtin && is_hw_slave) ? 1 : 0;
     priv->shm_path = is_usb ? USBEQ_SHM_PATH : (is_bt ? USBEQ_BT_SHM_PATH : USBEQ_BUILTIN_SHM_PATH);
+    const char *ovr = getenv("BRICK_EQ_OVERRIDE");
+    if (ovr && strlen(ovr) < sizeof(priv->ovr.path)) memcpy(priv->ovr.path, ovr, strlen(ovr) + 1);
     priv->ext.version  = SND_PCM_EXTPLUG_VERSION;
     priv->ext.name     = is_usb ? "USB Audio Global EQ"
                                 : (is_bt ? "Bluetooth Audio Global EQ" : "Built-in Audio Global EQ");

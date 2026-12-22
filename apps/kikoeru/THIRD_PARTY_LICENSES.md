@@ -29,6 +29,10 @@ Third-party libraries, upstream protocol references, toolchain containers, and b
 - **Upstream**: https://www.libsdl.org/
 - **License**: zlib License
 
+### 3b. Glow H2 1.3 DSP core
+- **Files**: `libs/brick_audio/src/tube_h2.c`, `libs/brick_audio/include/tube_h2.h` (shared with Sonata, statically linked)
+- **License and source details**: see the Glow H2 entry in `apps/sonata/THIRD_PARTY_LICENSES.md`
+
 ### 4. FFmpeg (Bundled in GitHub Release `KikoeruBrick_v1.2.0.zip`)
 - **Usage**: Invoked at runtime as an external subprocess (`./bin/ffmpeg` or fallback `/mnt/SDCARD/Apps/Vibe/bin/ffmpeg`) to decode audio streams and local files to 44.1 kHz stereo S16LE PCM.
 - **Bundled Binary**: The GitHub Release archive (`KikoeruBrick_v1.2.0.zip`) **bundles** `Kikoeru/bin/ffmpeg` (`FFmpeg 7.0.2-static` `aarch64` static build from https://johnvansickle.com/ffmpeg/, built with `--enable-gpl --enable-version3 --enable-static`). It is not committed in the Git source tree.

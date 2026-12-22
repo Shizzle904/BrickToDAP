@@ -94,6 +94,14 @@ typedef enum {
     REPEAT_COUNT
 } RepeatMode;
 
+/* Effects rendered by the decoder, before oversampling: Tube H2, then crossfeed. Units as in
+ * bi_sound.h; tube_v is used when tube_preset is BI_SOUND_TUBE_CUSTOM. */
+typedef struct {
+    int tube_on, tube_preset, tube_match;
+    int tube_v[5];
+    int xf_on, xf_fcut, xf_feed;
+} EngineEffects;
+
 int        engine_init(void);
 void       engine_shutdown(void);
 int        engine_has_open_device(void);
@@ -112,6 +120,13 @@ void       engine_jump_track(int track_idx, double seek_sec);
 void       engine_set_repeat(RepeatMode mode);
 RepeatMode engine_get_repeat(void);
 void       engine_set_gain(float gain);
+void       engine_set_loudness(float gain);   /* 1.0 .. 2.82, soft-clipped; separate from the fade gain above */
+/* Applies while playing. A long buffer is re-rendered from the current position. */
+void       engine_set_effects(const EngineEffects *fx);
+/* 1 = keep only ~2 s decoded ahead, so effect changes are heard at once (sound panel open).
+ * Off otherwise: the deep buffer is what rides out Wi-Fi drops. */
+void       engine_set_tuning(int on);
+int        engine_tube_active(void);          /* the audio being decoded went through Tube H2 */
 void       engine_set_vu_enabled(int enabled);
 void       engine_tick(unsigned int now_ms);
 void       engine_snapshot(EngineSnap *out);

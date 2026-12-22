@@ -533,6 +533,7 @@ void           bu_gfx_shutdown(void);
 SDL_Window    *bu_gfx_window(void);
 SDL_Renderer  *bu_gfx_renderer(void);
 void           bu_gfx_clear(BuColor col);
+void           bu_gfx_skip_dim_overlay(void); /* call after bu_gfx_clear() for pages that are already dark */
 void           bu_gfx_present(void); /* Applies dim overlay if bp_dim_is_active(), then presents */
 void           bu_screen_off(void);  /* Clears black frame & safely turns off /dev/disp backlight */
 

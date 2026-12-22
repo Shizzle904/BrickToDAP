@@ -1,5 +1,5 @@
 /*
- * Host unit tests for apps/sonata/src/engine/tube_h2.c (Glow H2 1.3 port).
+ * Host unit tests for libs/brick_audio/src/tube_h2.c (Glow H2 1.3 port).
  * Baselines: GlowH2-1.3 measurements.txt (manual mode = Match off).
  */
 #include "tube_h2.h"

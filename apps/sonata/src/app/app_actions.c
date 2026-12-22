@@ -25,7 +25,7 @@ void close_all_modals_safe(void) {
         menu_press(BT_B);                          /* theme modal: revert the unsaved skin/palette preview */
         theme_open = 0;
     }
-    tube_panel_close();
+    sound_panel_close();
     menu_open = 0;
     sub_open = 0;
     controls_open = 0;

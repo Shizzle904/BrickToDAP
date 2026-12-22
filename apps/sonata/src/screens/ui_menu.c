@@ -21,7 +21,7 @@ static void draw_card_box(int x, int y, int w, int h, int rad, int sel,
 static const ScreenOps OPS_GRID   = { draw_browse,         browse_press };
 static const ScreenOps OPS_NOW    = { draw_now,            now_press };
 static const ScreenOps OPS_SEARCH = { draw_search,         search_press };
-static const ScreenOps OPS_EQ     = { draw_eq,             eq_press };
+static const ScreenOps OPS_SOUND  = { draw_sound,          sound_press };
 static const ScreenOps OPS_TAGS   = { draw_tags,           tags_press };
 static const ScreenOps OPS_PLNAME = { draw_plname,         plname_press };
 static const ScreenOps OPS_USB    = { draw_usb_audio,      usb_audio_press };
@@ -29,7 +29,7 @@ static const ScreenOps OPS_DAC    = { draw_usb_dac_detail, usb_dac_detail_press 
 static const ScreenOps OPS_HW     = { draw_hw_screen,      hw_screen_press };
 
 const ScreenOps *const g_screens[SCR_COUNT] = {
-    &OPS_GRID, &OPS_NOW, &OPS_SEARCH, &OPS_EQ,
+    &OPS_GRID, &OPS_NOW, &OPS_SEARCH, &OPS_SOUND,
     &OPS_TAGS, &OPS_PLNAME, &OPS_USB, &OPS_DAC, &OPS_HW
 };
 
@@ -119,23 +119,7 @@ void poweroff_modal_press(int bt) {
 /* ============================ Menu & Submenu Helpers ============================ */
 static void sub_build_items(int which) {
     sub_n = 0;
-    if (which == 1) {
-        /* Global EQ, Audio & Track submenu */
-        sub_ids[sub_n++] = M_EQ;
-        if (bi_settings_ui_available()) sub_ids[sub_n++] = M_EQ_SETTINGS;
-        sub_ids[sub_n++] = M_RG;
-        sub_ids[sub_n++] = M_OS_ENGINE;
-        sub_ids[sub_n++] = M_TUBE;
-        if (engine_get_tube()) {
-            sub_ids[sub_n++] = M_TUBE_PRESET;   /* opens the preset & parameter panel */
-        }
-        sub_ids[sub_n++] = M_LRC_OFFSET;
-        if (menu_target_song >= 0 && scr != SCR_NOW) {
-            sub_ids[sub_n++] = M_FAV;
-            sub_ids[sub_n++] = M_ADDPL;
-        }
-        if (menu_target_song >= 0) sub_ids[sub_n++] = M_TAGS;
-    } else if (which == 2) {
+    if (which == 2) {
         /* Hardware & Power submenu */
         sub_ids[sub_n++] = M_DIM;
         sub_ids[sub_n++] = M_LED;
@@ -151,233 +135,10 @@ static void sub_build_items(int which) {
         sub_ids[sub_n++] = M_BT_CONN;
         sub_ids[sub_n++] = M_BT_DEV;
         sub_ids[sub_n++] = M_BT_CODEC;
-        sub_ids[sub_n++] = M_BT_GAIN;
         if (bi_settings_ui_available()) sub_ids[sub_n++] = M_BT_SETTINGS;
-    } else if (which == 4) {
-        /* DAC / Audio Route Quick Submenu */
-        sub_ids[sub_n++] = M_ROUTE_MODE;
-        sub_ids[sub_n++] = M_ROUTE_DAC_INFO;
-        if (usbaudio_link_app_installed()) sub_ids[sub_n++] = M_USB_AUDIO;
-        sub_ids[sub_n++] = M_EQ;
     }
     if (sub_sel >= sub_n) sub_sel = sub_n > 0 ? sub_n - 1 : 0;
     if (sub_sel < 0) sub_sel = 0;
-}
-
-static const char *bt_gain_label_menu(int m) {
-    switch (m) {
-    case 1:  return TR("+3 dB (轻度)", "+3 dB (Mild)");
-    case 2:  return TR("+6 dB (推荐)", "+6 dB (Boost)");
-    case 3:  return TR("+9 dB (强力)", "+9 dB (Strong)");
-    default: return TR("关闭 (1.0x)", "Off (1.0x)");
-    }
-}
-
-static const char *tube_preset_label(int k) {
-    switch (k) {
-    case 0:  return TR("初始", "Initial");
-    case 1:  return TR("极致透明", "Transparent");
-    case 3:  return TR("浓郁胆味", "Rich");
-    case ENGINE_TUBE_CUSTOM: return TR("自定义", "Custom");
-    default: return TR("温润胆味", "Warm");
-    }
-}
-
-/* ============================ Tube H2 preset & parameter panel ============================ */
-#define TUBE_ROW_PRESET 0
-#define TUBE_ROW_MATCH  (1 + ENGINE_TUBE_NPARAM)
-#define TUBE_ROWS       (2 + ENGINE_TUBE_NPARAM)
-#define TUBE_POP_PRESET 9000
-#define TUBE_POP_PARAM  9001          /* + parameter index */
-
-static int tube_dirty = 0;            /* stepped values not yet in settings.cfg */
-
-static const char *tube_param_name(int i) {
-    switch (i) {
-    case 0:  return TR("人声厚度", "Vocal Body");
-    case 1:  return TR("二次谐波", "2nd Harmonic");
-    case 2:  return TR("过载起点", "Overload Knee");
-    case 3:  return TR("软过载", "Soft Overload");
-    default: return TR("输出增益", "Output Gain");
-    }
-}
-
-static void tube_param_fmt(int i, double v, char *out, size_t n) {
-    if (fabs(v) < 1e-9) v = 0.0;
-    switch (i) {
-    case 0:  snprintf(out, n, "+%.1f dB", v); break;
-    case 1:  snprintf(out, n, "%.2f %%", v); break;
-    case 2:  snprintf(out, n, "%.1f dB", v); break;
-    case 3:  snprintf(out, n, "%.0f %%", v); break;
-    default: snprintf(out, n, "%+.1f dB", v); break;
-    }
-}
-
-/* Step of the value list popup: at most 25 entries (OPT_POPUP_MAX 32). */
-static double tube_pop_step(int i) {
-    switch (i) {
-    case 1:  return 0.1;
-    case 4:  return 1.0;
-    default: { double s; engine_tube_param_range(i, NULL, NULL, &s); return s; }
-    }
-}
-
-/* Set one parameter: switches to the custom set, seeded from the values in effect. */
-static void tube_param_set(int i, double val) {
-    double v[ENGINE_TUBE_NPARAM], lo, hi, step;
-    engine_tube_param_range(i, &lo, &hi, &step);
-    engine_get_tube_params(v);
-    val = round(val / step) * step;   /* stay on the step grid */
-    if (val < lo) val = lo;
-    if (val > hi) val = hi;
-    v[i] = val;
-    engine_set_tube_custom(v);
-    engine_set_tube_preset(ENGINE_TUBE_CUSTOM);
-}
-
-void tube_panel_close(void) {
-    if (tube_dirty) {
-        tube_dirty = 0;
-        settings_save();
-    }
-    tube_open = 0;
-}
-
-static void tube_panel_step(int d) {
-    if (tube_sel == TUBE_ROW_PRESET) {
-        int n = ENGINE_TUBE_CUSTOM + 1;
-        engine_set_tube_preset((engine_get_tube_preset() + (d > 0 ? 1 : n - 1)) % n);
-    } else if (tube_sel == TUBE_ROW_MATCH) {
-        engine_set_tube_match(!engine_get_tube_match());
-    } else {
-        int i = tube_sel - 1;
-        double v[ENGINE_TUBE_NPARAM], step;
-        engine_get_tube_params(v);
-        engine_tube_param_range(i, NULL, NULL, &step);
-        tube_param_set(i, v[i] + (d > 0 ? step : -step));
-    }
-    tube_dirty = 1;
-}
-
-static void tube_panel_press(int bt) {
-    switch (bt) {
-    case BT_UP:   tube_sel = tube_sel > 0 ? tube_sel - 1 : TUBE_ROWS - 1; break;
-    case BT_DOWN: tube_sel = tube_sel < TUBE_ROWS - 1 ? tube_sel + 1 : 0; break;
-    case BT_LEFT: case BT_RIGHT: case BT_L2: case BT_R2:
-        tube_panel_step((bt == BT_RIGHT || bt == BT_R2) ? 1 : -1);
-        break;
-    case BT_A:
-        if (tube_sel == TUBE_ROW_PRESET) {
-            const char *opts[ENGINE_TUBE_CUSTOM + 1];
-            for (int k = 0; k <= ENGINE_TUBE_CUSTOM; k++) opts[k] = tube_preset_label(k);
-            opt_popup_open(TUBE_POP_PRESET, TR("胆味预设", "Tube Preset"), opts, ENGINE_TUBE_CUSTOM + 1,
-                           engine_get_tube_preset());
-        } else if (tube_sel == TUBE_ROW_MATCH) {
-            tube_panel_step(1);
-        } else {
-            int i = tube_sel - 1;
-            double lo, hi, v[ENGINE_TUBE_NPARAM];
-            engine_tube_param_range(i, &lo, &hi, NULL);
-            engine_get_tube_params(v);
-            double ps = tube_pop_step(i);
-            int cnt = (int)floor((hi - lo) / ps + 0.5) + 1;
-            if (cnt > OPT_POPUP_MAX) cnt = OPT_POPUP_MAX;
-            static char lb[OPT_POPUP_MAX][32];
-            const char *opts[OPT_POPUP_MAX];
-            int cur = 0;
-            double best = 1e9;
-            for (int k = 0; k < cnt; k++) {
-                double x = lo + ps * k;
-                tube_param_fmt(i, x, lb[k], sizeof lb[k]);
-                opts[k] = lb[k];
-                if (fabs(x - v[i]) < best) { best = fabs(x - v[i]); cur = k; }
-            }
-            opt_popup_open(TUBE_POP_PARAM + i, tube_param_name(i), opts, cnt, cur);
-        }
-        break;
-    case BT_B:
-        tube_panel_close();
-        break;
-    case BT_MENU:
-        tube_panel_close();
-        sub_open = 0;
-        menu_open = 0;
-        break;
-    }
-}
-
-static void tube_pop_apply(int tag, int idx) {
-    if (tag == TUBE_POP_PRESET) {
-        engine_set_tube_preset(idx);
-    } else {
-        int i = tag - TUBE_POP_PARAM;
-        if (i < 0 || i >= ENGINE_TUBE_NPARAM) return;
-        double lo;
-        engine_tube_param_range(i, &lo, NULL, NULL);
-        tube_param_set(i, lo + tube_pop_step(i) * idx);
-    }
-    tube_dirty = 1;
-}
-
-static void draw_tube_panel(const SonataStyle *st) {
-    int rowp = S(56), card_h = S(48);
-    int bw = S(720), bh = S(160) + TUBE_ROWS * rowp, bx = (W - bw) / 2, by = (H - bh) / 2;
-    fill_round(bx, by, bw, bh, S(st->panel_radius), st->modal_bg.r, st->modal_bg.g, st->modal_bg.b, 250);
-    draw_round_outline(bx, by, bw, bh, S(st->panel_radius), S(2), st->focus_ring.r, st->focus_ring.g, st->focus_ring.b, 240);
-    draw_text_vcenter(F_L, TR("胆味预设与参数 (电子管 H2)", "Tube H2 Preset & Tuning"), bx + S(28), by + S(8), S(54),
-                      bw - S(56), 0, WHITE);
-    draw_text_vcenter(F_S, TR("调整任一参数即切换为「自定义」，改动实时生效 (约 1 秒后听到)",
-                              "Changing a parameter switches to Custom; applies live (~1 s)"),
-                      bx + S(28), by + S(58), S(30), bw - S(56), 0, DIM);
-    int list_y = by + S(96);
-    int card_w = bw - S(56), cx = bx + S(28);
-    int fh_s = fonts[F_S] ? TTF_FontHeight(fonts[F_S]) : S(24);
-    double v[ENGINE_TUBE_NPARAM];
-    engine_get_tube_params(v);
-    int match = engine_get_tube_match();
-    for (int r = 0; r < TUBE_ROWS; r++) {
-        int iy = list_y + r * rowp;
-        int sel = (r == tube_sel);
-        char name[64], val[64];
-        int muted = 0;
-        if (r == TUBE_ROW_PRESET) {
-            snprintf(name, sizeof name, "%s", TR("预设", "Preset"));
-            snprintf(val, sizeof val, "%s", tube_preset_label(engine_get_tube_preset()));
-        } else if (r == TUBE_ROW_MATCH) {
-            snprintf(name, sizeof name, "%s", TR("响度补偿", "Loudness Match"));
-            snprintf(val, sizeof val, "%s", match ? TR("自动 (±3 dB)", "Auto (+/-3 dB)") : TR("关 (用输出增益)", "Off (Output Gain)"));
-        } else {
-            int i = r - 1;
-            snprintf(name, sizeof name, "%s", tube_param_name(i));
-            tube_param_fmt(i, v[i], val, sizeof val);
-            if (i == 4 && match) {
-                muted = 1;
-                snprintf(name, sizeof name, "%s", TR("输出增益 (补偿开启时不生效)", "Output Gain (unused with Match)"));
-            }
-        }
-        SDL_Color bgc = sel ? st->card_sel : st->card;
-        draw_card_box(cx, iy, card_w, card_h, S(st->card_radius), sel,
-                      bgc.r, bgc.g, bgc.b, st->focus_ring.r, st->focus_ring.g, st->focus_ring.b);
-        SDL_Color tc = sel ? WHITE : (muted ? DIM : GRAY);
-        int ty = iy + (card_h - fh_s) / 2;
-        draw_text(F_S, name, cx + S(40), ty, card_w / 2 + S(40), 0, tc);
-        draw_text(F_S, val, cx + card_w - S(40), ty, card_w / 2 - S(80), 2, sel ? WHITE : (muted ? DIM : ACCENT));
-        if (sel) {
-            draw_text(F_S, "\xE2\x97\x82", cx + S(18), ty, 0, 0, ACCENT);
-            draw_text(F_S, "\xE2\x96\xB8", cx + card_w - S(18), ty, 0, 2, ACCENT);
-        }
-    }
-    draw_text_vcenter(F_S, TR("上下 选择   左右 微调   A 数值列表   B 返回",
-                              "Up/Down Select   Left/Right Adjust   A Value List   B Back"),
-                      W / 2, by + bh - S(40), S(34), bw - S(40), 1, DIM);
-}
-
-static const char *route_short_label(BiAudioRoute r) {
-    switch (r) {
-    case BI_ROUTE_USB: return "USB DAC";
-    case BI_ROUTE_BT:  return TR("蓝牙", "BT");
-    default:           return TR("内置", "Built-in");
-    }
 }
 
 static void fmt_mv_x10(int mv_x10, char *out, size_t n) {
@@ -551,38 +312,6 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         snprintf(label, n, TR("歌词时间偏移: %+.1fs", "Lyrics Offset: %+.1fs"), g_lrc_offset);
         accent = (fabsf(g_lrc_offset) >= 0.05f);
         break;
-    case M_RG: {
-        ReplayGainMode rgm = engine_get_replaygain_mode();
-        const char *rgl = (rgm == RG_TRACK) ? TR("单曲", "Track") : (rgm == RG_ALBUM ? TR("专辑", "Album") : TR("关闭", "Off"));
-        snprintf(label, n, TR("响度均衡: %s  \xE2\x80\xBA", "ReplayGain: %s  \xE2\x80\xBA"), rgl);
-        accent = (rgm != RG_OFF);
-        break;
-    }
-    case M_SORT:
-        snprintf(label, n, TR("曲库排序: %s  \xE2\x80\xBA", "Sort By: %s  \xE2\x80\xBA"), browse_sort_label(browse_get_sort()));
-        accent = (browse_get_sort() != SORT_NAME);
-        break;
-    case M_EQ: {
-        int eq_on = 0;
-        char pnm[64] = "";
-        BiEqTarget tgt = bi_common_eq_active_target();
-        (void)bi_common_eq_get_summary(tgt, &eq_on, NULL, 0, pnm, sizeof(pnm), g_ui_lang == LANG_ZH);
-        if (eq_on) {
-            snprintf(label, n, TR("全局均衡器 (EQ): 开 · %.16s  \xE2\x80\xBA",
-                                  "Global EQ: ON · %.16s  \xE2\x80\xBA"),
-                     pnm[0] ? pnm : "EQ");
-        } else {
-            snprintf(label, n, "%s", TR("全局均衡器 (EQ): 直通  \xE2\x80\xBA",
-                                        "Global EQ: Bypass  \xE2\x80\xBA"));
-        }
-        accent = eq_on;
-        break;
-    }
-    case M_EQ_SETTINGS:
-        snprintf(label, n, "%s", TR("打开完整 10 段均衡器 (SettingsUI)  \xE2\x80\xBA",
-                                    "Open Full 10-Band EQ (SettingsUI)  \xE2\x80\xBA"));
-        accent = 1;
-        break;
     case M_ADDPL:  snprintf(label, n, "%s", TR("添加到歌单  \xE2\x80\xBA", "Add to Playlist  \xE2\x80\xBA")); break;
     case M_TAGS:   snprintf(label, n, "%s", TR("编辑歌曲标签  \xE2\x80\xBA", "Edit Song Tags  \xE2\x80\xBA")); break;
     case M_SEARCH: snprintf(label, n, "%s", TR("搜索本地歌曲  \xE2\x80\xBA", "Search Songs  \xE2\x80\xBA")); break;
@@ -668,52 +397,11 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
                                         : TR("暗夜模式: 关", "Dim Mode: Off"));
         accent = platform_is_dim_mode();
         break;
-    case M_USB_AUDIO:
-        if (ust && ust->daemon_alive) {
-            if (ust->connected && ust->card_name[0]) {
-                snprintf(label, n, TR("输出直通: %.18s  \xE2\x80\xBA", "Output: %.18s  \xE2\x80\xBA"), ust->card_name);
-            } else {
-                snprintf(label, n, "%s", TR("音频输出与直通  \xE2\x80\xBA", "Audio Output & Direct  \xE2\x80\xBA"));
-            }
-        } else {
-            snprintf(label, n, "%s", TR("音频输出: 未启动 (A启动)", "Audio Output: Stopped (A Start)"));
-        }
-        accent = (ust && ust->daemon_alive && ust->connected && g_usb_cfg.enabled);
+    case M_SOUND:
+        snprintf(label, n, "%s", TR("音效面板 (MENU+START)  \xE2\x80\xBA", "Sound Panel (MENU+START)  \xE2\x80\xBA"));
+        accent = engine_get_tube() || engine_get_crossfeed() || g_os_out_mode != OS_OUT_OFF ||
+                 engine_get_replaygain_mode() != RG_OFF;
         break;
-    case M_OS_ENGINE: {
-        if (g_os_out_mode != OS_OUT_OFF) {
-            char cb[48];
-            os_combo_badge(g_os_out_mode, g_os_filter, cb, sizeof(cb));
-            snprintf(label, n, TR("SoC 超采样: %s  \xE2\x80\xBA", "SoC Oversample: %s  \xE2\x80\xBA"), cb);
-            accent = 1;
-        } else {
-            snprintf(label, n, "%s", TR("SoC 超采样引擎 (关闭)  \xE2\x80\xBA", "SoC Oversampling (Off)  \xE2\x80\xBA"));
-        }
-        break;
-    }
-    case M_TUBE:
-        snprintf(label, n, "%s", engine_get_tube() ? TR("胆味模拟 (电子管 H2): 开", "Tube Glow (H2): On")
-                                                   : TR("胆味模拟 (电子管 H2): 关", "Tube Glow (H2): Off"));
-        accent = engine_get_tube();
-        break;
-    case M_TUBE_PRESET:
-        snprintf(label, n, TR("胆味预设与参数: %s  \xE2\x80\xBA", "Tube Preset & Tuning: %s  \xE2\x80\xBA"),
-                 tube_preset_label(engine_get_tube_preset()));
-        accent = 1;
-        break;
-    case M_TUBE_MATCH:
-        snprintf(label, n, "%s", engine_get_tube_match() ? TR("胆味响度补偿: 自动", "Tube Loudness Match: Auto")
-                                                         : TR("胆味响度补偿: 关 (预设输出增益)", "Tube Loudness Match: Off (Preset Gain)"));
-        accent = engine_get_tube_match();
-        break;
-    case M_SUB_AUDIO: {
-        int eq_on = 0;
-        (void)bi_common_eq_get_summary(bi_common_eq_active_target(), &eq_on, NULL, 0, NULL, 0, g_ui_lang == LANG_ZH);
-        int a_on = eq_on || (engine_get_replaygain_mode() != RG_OFF) || (g_os_out_mode != OS_OUT_OFF) || engine_get_tube();
-        snprintf(label, n, "%s", TR("全局均衡器与音效  \xE2\x80\xBA", "Global EQ & Audio  \xE2\x80\xBA"));
-        accent = a_on;
-        break;
-    }
     case M_SUB_BT: {
         BiBtState bt;
         if (bi_bt_state_read(&bt, NULL) == 0 && bt.daemon_running && bt.connected) {
@@ -727,26 +415,11 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         }
         break;
     }
-    case M_SUB_ROUTE: {
-        BiAudioRouteState rst;
-        if (bi_audio_route_read(&rst, NULL) == 0) {
-            snprintf(label, n, TR("音频路由 [%s]  \xE2\x80\xBA", "Audio Route [%s]  \xE2\x80\xBA"),
-                     route_short_label(rst.effective));
-            accent = (rst.effective != BI_ROUTE_BUILTIN);
-        } else {
-            snprintf(label, n, "%s", TR("音频路由与 DAC  \xE2\x80\xBA", "Audio Route & DAC  \xE2\x80\xBA"));
-        }
-        break;
-    }
     case M_SUB_HW: {
         int hw_on = platform_is_dim_mode() || usb_on || g_usb_toggling ||
-                    platform_eco_get_mode() != ECO_MODE_OFF || g_os_out_mode != OS_OUT_OFF;
+                    platform_eco_get_mode() != ECO_MODE_OFF;
         if (usb_on) {
             snprintf(label, n, "%s", TR("硬件与电源 [\xE2\x97\x8F MTP 已开]  \xE2\x80\xBA", "Hardware [\xE2\x97\x8F MTP ON]  \xE2\x80\xBA"));
-        } else if (g_os_out_mode != OS_OUT_OFF) {
-            char cb[48];
-            os_combo_badge(g_os_out_mode, g_os_filter, cb, sizeof(cb));
-            snprintf(label, n, TR("硬件与电源 [%s]  \xE2\x80\xBA", "Hardware [%s]  \xE2\x80\xBA"), cb);
         } else {
             snprintf(label, n, "%s", TR("硬件与电源设置  \xE2\x80\xBA", "Hardware & Power  \xE2\x80\xBA"));
         }
@@ -788,45 +461,12 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
         }
         break;
     }
-    case M_BT_GAIN:
-        snprintf(label, n, TR("蓝牙动态响度: %s  \xE2\x80\xBA", "BT Dyn Loudness: %s  \xE2\x80\xBA"),
-                 bt_gain_label_menu(g_bt_gain_mode));
-        accent = (g_bt_gain_mode > 0);
-        break;
     case M_BT_SETTINGS:
         snprintf(label, n, "%s", TR("打开完整蓝牙设置 (SettingsUI)  \xE2\x80\xBA",
                                     "Open Full BT Settings (SettingsUI)  \xE2\x80\xBA"));
         break;
-    case M_ROUTE_MODE: {
-        BiAudioRouteState rst;
-        if (bi_audio_route_read(&rst, NULL) == 0) {
-            if (rst.manual_override) {
-                snprintf(label, n, TR("输出路由: 手动 %s  \xE2\x80\xBA", "Route: Manual %s  \xE2\x80\xBA"),
-                         route_short_label(rst.manual_route));
-                accent = 1;
-            } else {
-                snprintf(label, n, TR("输出路由: 自动 (%s)  \xE2\x80\xBA", "Route: Auto (%s)  \xE2\x80\xBA"),
-                         route_short_label(rst.effective));
-            }
-        } else {
-            snprintf(label, n, "%s", TR("输出路由: 自动  \xE2\x80\xBA", "Route: Auto  \xE2\x80\xBA"));
-        }
-        break;
-    }
-    case M_ROUTE_DAC_INFO:
-        if (ust && ust->daemon_alive && ust->connected) {
-            snprintf(label, n, TR("DAC 详情: %.20s  \xE2\x80\xBA", "DAC Detail: %.20s  \xE2\x80\xBA"),
-                     ust->card_name[0] ? ust->card_name : "USB DAC");
-            accent = 1;
-        } else if (ust && ust->bt_connected) {
-            snprintf(label, n, TR("当前链路: 蓝牙 %s (%dHz)", "Active: BT %s (%dHz)"),
-                     ust->bt_codec[0] ? ust->bt_codec : "A2DP", ust->bt_sample_rate);
-        } else {
-            snprintf(label, n, "%s", TR("当前链路: 内置声卡直通", "Active: Built-in Direct"));
-        }
-        break;
     case M_HW_CENTER:
-        snprintf(label, n, "%s", TR("打开硬件与超采样中心  \xE2\x80\xBA", "Open Hardware & OS Center  \xE2\x80\xBA"));
+        snprintf(label, n, "%s", TR("打开硬件与电源中心  \xE2\x80\xBA", "Open Hardware & Power Center  \xE2\x80\xBA"));
         break;
     case M_POWER_SETTINGS:
         snprintf(label, n, "%s", TR("打开 PowerTuner 设置 (SettingsUI)  \xE2\x80\xBA",
@@ -854,7 +494,7 @@ typedef struct {
 } CtrlGuideRow;
 
 static const CtrlGuideRow *controls_guide_rows(int *out_n) {
-    static CtrlGuideRow rows[20];
+    static CtrlGuideRow rows[24];
     int n = 0;
     rows[n++] = (CtrlGuideRow){ 1, "播放界面操作", "Now Playing Controls", "", "" };
     rows[n++] = (CtrlGuideRow){ 0, "A", "A", "播放 / 暂停", "Play / Pause" };
@@ -868,11 +508,13 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
     rows[n++] = (CtrlGuideRow){ 0, "START", "START", "从任意界面快速回到播放器界面 / 续播", "Return to Now Playing Screen / Resume" };
     rows[n++] = (CtrlGuideRow){ 0, "SELECT", "SELECT", "进入 / 退出暗屏模式 (双击 A 暂停)", "Toggle Dim Mode (2xA Pause)" };
     rows[n++] = (CtrlGuideRow){ 0, "MENU", "MENU", "打开功能设置与分类子菜单", "Open Settings & Submenus" };
+    rows[n++] = (CtrlGuideRow){ 0, "MENU + START", "MENU + START", "任意界面打开 / 收起音效面板", "Open / Close the Sound Panel Anywhere" };
     rows[n++] = (CtrlGuideRow){ 0, "5 秒静默", "5s Idle", "播放中无操作自动精简 UI，按任意键恢复", "Auto-minimal UI while playing; any key restores" };
     rows[n++] = (CtrlGuideRow){ 1, "曲库浏览与全局按键", "Library & Global Controls", "", "" };
     rows[n++] = (CtrlGuideRow){ 0, "B (主界面)", "B (Root)", "自动后台播放并回到 BrickToDAP 桌面", "Background play & return to desktop" };
     rows[n++] = (CtrlGuideRow){ 0, "L1 / R1", "L1 / R1", "顶层切换分类标签 / 列表内整页翻动", "Switch Top Tab / Page Up & Down" };
-    rows[n++] = (CtrlGuideRow){ 0, "L2 / R2", "L2 / R2", "按首字母 / 汉字分组快速跳转", "Quick Letter / Bucket Jump" };
+    rows[n++] = (CtrlGuideRow){ 0, "L2 / R2", "L2 / R2", "按当前排序的分组快速跳转", "Quick Jump by the Current Sort" };
+    rows[n++] = (CtrlGuideRow){ 0, "Y (主界面)", "Y (Root)", "当前页排序，再选一次同一项即倒序", "Sort this page; pick the same key again to reverse" };
     rows[n++] = (CtrlGuideRow){ 0, "X (浏览)", "X (Browse)", "随机播放当前歌单 / 目录 / 曲库", "Shuffle Current Playlist / Folder / Library" };
     rows[n++] = (CtrlGuideRow){ 0, "电源键", "POWER", "短按息屏唤醒 / 长按弹出保存关机菜单", "Short: Screen Off/On / Long: Poweroff Modal" };
     if (out_n) *out_n = n;
@@ -881,9 +523,8 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
 
 static int menu_item_is_adjustable(int id) {
     return id == M_THEME || id == M_LANG || id == M_KEEP_AWAKE || id == M_ECO || id == M_CPU || id == M_CPU_UV || id == M_LED || id == M_DIM ||
-           id == M_SLEEP || id == M_LYRICS || id == M_LRC_OFFSET || id == M_RG || id == M_SORT ||
-           id == M_EQ || id == M_BT_CONN || id == M_BT_DEV || id == M_BT_CODEC || id == M_BT_GAIN || id == M_ROUTE_MODE ||
-           id == M_TUBE || id == M_TUBE_PRESET || id == M_TUBE_MATCH;
+           id == M_SLEEP || id == M_LYRICS ||
+           id == M_BT_CONN || id == M_BT_DEV || id == M_BT_CODEC;
 }
 
 /* ============================ Menu Rendering ============================ */
@@ -1012,11 +653,6 @@ void draw_menu(void) {
     UsbLinkState ust;
     usbaudio_link_get_state(&ust);
 
-    if (sub_open && tube_open) {
-        draw_tube_panel(&st);
-        if (opt_popup_is_open()) opt_popup_draw();
-        return;
-    }
     if (sub_open) {
         sub_build_items(sub_open);
         int rows = sub_n > 0 ? sub_n : 1;
@@ -1024,9 +660,7 @@ void draw_menu(void) {
         int bw = S(680), bh = S(124) + rows * rowp, bx = (W - bw) / 2, by = (H - bh) / 2;
         fill_round(bx, by, bw, bh, S(st.panel_radius), st.modal_bg.r, st.modal_bg.g, st.modal_bg.b, 250);
         draw_round_outline(bx, by, bw, bh, S(st.panel_radius), S(2), st.focus_ring.r, st.focus_ring.g, st.focus_ring.b, 240);
-        const char *stitle = (sub_open == 1) ? TR("全局均衡器与音效", "Global EQ & Audio")
-                           : (sub_open == 3) ? TR("蓝牙音频与编码", "Bluetooth Audio")
-                           : (sub_open == 4) ? TR("音频路由与 DAC", "Audio Route & DAC")
+        const char *stitle = (sub_open == 3) ? TR("蓝牙音频与编码", "Bluetooth Audio")
                                              : TR("硬件与电源设置", "Hardware & Power");
         draw_text_vcenter(F_L, stitle, bx + S(28), by + S(8), S(54), bw - S(56), 0, WHITE);
         int list_y = by + S(70);
@@ -1153,6 +787,7 @@ void open_menu(void) {
         if (sn.valid) menu_l_ids[menu_l_n++] = M_QUEUE;
         menu_l_ids[menu_l_n++] = M_SLEEP;
         menu_l_ids[menu_l_n++] = M_LYRICS;
+        menu_l_ids[menu_l_n++] = M_LRC_OFFSET;
         if (sn.valid) {
             menu_l_ids[menu_l_n++] = M_FAV;
             menu_l_ids[menu_l_n++] = M_ADDPL;
@@ -1166,16 +801,19 @@ void open_menu(void) {
             menu_l_ids[menu_l_n++] = M_RESUME;
         }
         menu_l_ids[menu_l_n++] = M_SLEEP;
-        menu_l_ids[menu_l_n++] = M_SORT;
         menu_l_ids[menu_l_n++] = M_SEARCH;
         menu_l_ids[menu_l_n++] = M_RESCAN;
+        if (menu_target_song >= 0) {
+            menu_l_ids[menu_l_n++] = M_FAV;
+            menu_l_ids[menu_l_n++] = M_ADDPL;
+        }
     }
+    if (menu_target_song >= 0) menu_l_ids[menu_l_n++] = M_TAGS;
     menu_l_ids[menu_l_n++] = M_QUIT;
 
     menu_r_n = 0;
-    menu_r_ids[menu_r_n++] = M_SUB_AUDIO;
+    menu_r_ids[menu_r_n++] = M_SOUND;
     menu_r_ids[menu_r_n++] = M_SUB_BT;
-    menu_r_ids[menu_r_n++] = M_SUB_ROUTE;
     menu_r_ids[menu_r_n++] = M_SUB_HW;
     menu_r_ids[menu_r_n++] = M_THEME;
     menu_r_ids[menu_r_n++] = M_LANG;
@@ -1192,7 +830,7 @@ void open_menu(void) {
     sub_sel = 0;
     controls_open = 0;
     controls_scroll = 0;
-    tube_panel_close();
+    sound_panel_close();
     opt_popup_close();
 }
 
@@ -1310,28 +948,9 @@ static void menu_apply_choice(int id, int val) {
         snprintf(msg, sizeof(msg), TR("睡眠定时: %s", "Sleep Timer: %s"), sleep_mode_label(val));
         ui_toast(msg);
         break;
-    case M_RG: {
-        engine_set_replaygain_mode((ReplayGainMode)val);
-        settings_save();
-        const char *rgl = (val == RG_TRACK) ? TR("单曲", "Track") : (val == RG_ALBUM ? TR("专辑", "Album") : TR("关闭", "Off"));
-        snprintf(msg, sizeof(msg), TR("响度均衡 (ReplayGain): %s", "ReplayGain: %s"), rgl);
-        ui_toast(msg);
-        break;
-    }
-    case M_TUBE_PRESET:
-        engine_set_tube_preset(val);
-        settings_save();
-        snprintf(msg, sizeof(msg), TR("胆味预设: %s", "Tube Preset: %s"), tube_preset_label(engine_get_tube_preset()));
-        ui_toast(msg);
-        break;
-    case M_SORT:
-        browse_set_sort((BrowseSortMode)val);
-        browse_apply_sort();
-        vd = 0;
-        reset_roots();
-        vs[0] = saved_root[tab];
-        settings_save();
-        snprintf(msg, sizeof(msg), TR("曲库排序: %s", "Sort By: %s"), browse_sort_label((BrowseSortMode)val));
+    case M_LRC_OFFSET:
+        g_lrc_offset = (float)(val - 10) * 0.5f;
+        snprintf(msg, sizeof(msg), TR("歌词偏移: %+.1f 秒", "Lyrics Offset: %+.1fs"), g_lrc_offset);
         ui_toast(msg);
         break;
     case M_ECO: {
@@ -1424,29 +1043,6 @@ static void menu_apply_choice(int id, int val) {
         }
         break;
     }
-    case M_BT_GAIN:
-        if (val < 0) val = 0;
-        if (val > 3) val = 3;
-        g_bt_gain_mode = val;
-        settings_save();
-        sync_bt_master_gain();
-        snprintf(msg, sizeof(msg), TR("蓝牙动态响度: %s", "BT Dyn Loudness: %s"), bt_gain_label_menu(val));
-        ui_toast(msg);
-        break;
-    case M_ROUTE_MODE: {
-        int ok = 0;
-        if (val == 0) ok = (bi_common_route_set(0, BI_ROUTE_BUILTIN) == 0);
-        else          ok = (bi_common_route_set(1, (BiAudioRoute)(val - 1)) == 0);
-        if (ok) {
-            usbaudio_link_poll(SDL_GetTicks(), 0, 1, NULL);
-            apply_usb_audio_route(0);
-            ui_toast(val == 0 ? TR("输出路由: 自动优先", "Route: Auto Priority")
-                              : (val == 3 ? TR("输出路由: 手动 USB DAC", "Route: Manual USB")
-                                          : (val == 2 ? TR("输出路由: 手动蓝牙", "Route: Manual BT")
-                                                      : TR("输出路由: 手动内置", "Route: Manual Built-in"))));
-        }
-        break;
-    }
     }
 }
 
@@ -1476,70 +1072,19 @@ static void menu_step_item(int id, int d, int is_a) {
         settings_save();
         ui_toast(g_lrc_view ? TR("已开启歌词显示", "Lyrics View On") : TR("已关闭歌词显示", "Lyrics View Off"));
         break;
-    case M_LRC_OFFSET: {
-        g_lrc_offset += (d >= 0) ? 0.5f : -0.5f;
-        if (g_lrc_offset < -15.0f) g_lrc_offset = -15.0f;
-        if (g_lrc_offset > 15.0f) g_lrc_offset = 15.0f;
-        snprintf(msg, sizeof(msg), TR("歌词偏移: %+.1f 秒", "Lyrics Offset: %+.1fs"), g_lrc_offset);
-        ui_toast(msg);
-        break;
-    }
-    case M_RG:
+    case M_LRC_OFFSET:
         if (is_a) {
-            const char *opts[RG_COUNT] = { TR("关闭", "Off"), TR("单曲 (Track)", "Track"), TR("专辑 (Album)", "Album") };
-            opt_popup_open(M_RG, TR("响度均衡 (ReplayGain)", "ReplayGain"), opts, RG_COUNT, (int)engine_get_replaygain_mode());
-        } else {
-            menu_apply_choice(M_RG, ((int)engine_get_replaygain_mode() + (d >= 0 ? 1 : RG_COUNT - 1)) % RG_COUNT);
-        }
-        break;
-    case M_SORT:
-        if (is_a) {
-            const char *opts[SORT_MODE_COUNT];
-            for (int i = 0; i < SORT_MODE_COUNT; i++) opts[i] = browse_sort_label((BrowseSortMode)i);
-            opt_popup_open(M_SORT, TR("曲库排序方式", "Library Sort By"), opts, SORT_MODE_COUNT, (int)browse_get_sort());
-        } else {
-            menu_apply_choice(M_SORT, ((int)browse_get_sort() + (d >= 0 ? 1 : SORT_MODE_COUNT - 1)) % SORT_MODE_COUNT);
-        }
-        break;
-    case M_EQ:
-        if (is_a) {
-            eq_ret_scr = scr;
-            menu_open = 0;
-            sub_open = 0;
-            scr = SCR_EQ;
-        } else {
-            BiEqTarget tgt = bi_common_eq_active_target();
-            int cur_en = 0;
-            (void)bi_common_eq_get_summary(tgt, &cur_en, NULL, 0, NULL, 0, g_ui_lang == LANG_ZH);
-            if (bi_common_eq_set_enabled(tgt, !cur_en) == 0) {
-                sync_builtin_eq_bypass();
-                ui_toast(!cur_en ? TR("全局 EQ 已开启", "Global EQ ON") : TR("全局 EQ 已直通", "Global EQ Bypass"));
+            /* -5.0 .. +5.0 s in 0.5 s steps; index 10 = no offset */
+            static char lb[21][16];
+            const char *opts[21];
+            int cur = (int)lroundf(g_lrc_offset * 2.0f) + 10;
+            for (int i = 0; i < 21; i++) {
+                snprintf(lb[i], sizeof lb[i], "%+.1f s", (double)(i - 10) * 0.5);
+                opts[i] = lb[i];
             }
+            opt_popup_open(M_LRC_OFFSET, TR("歌词时间偏移", "Lyrics Offset"), opts, 21,
+                           cur < 0 ? 0 : (cur > 20 ? 20 : cur));
         }
-        break;
-    case M_EQ_SETTINGS:
-        if (is_a) sonata_launch_settings_ui("equalizer");
-        break;
-    case M_TUBE:
-        engine_set_tube(!engine_get_tube());
-        settings_save();
-        ui_toast(engine_get_tube() ? TR("胆味模拟已开启 (电子管 H2)", "Tube Glow On (H2)")
-                                   : TR("胆味模拟已关闭 · 恢复直通", "Tube Glow Off · Bypass"));
-        break;
-    case M_TUBE_PRESET:
-        if (is_a) {
-            tube_open = 1;
-            tube_sel = TUBE_ROW_PRESET;
-        } else {
-            menu_apply_choice(M_TUBE_PRESET, (engine_get_tube_preset() + (d >= 0 ? 1 : ENGINE_TUBE_CUSTOM)) %
-                                                 (ENGINE_TUBE_CUSTOM + 1));
-        }
-        break;
-    case M_TUBE_MATCH:
-        engine_set_tube_match(!engine_get_tube_match());
-        settings_save();
-        ui_toast(engine_get_tube_match() ? TR("胆味响度补偿: 自动 (±3 dB)", "Tube Loudness Match: Auto (+/-3 dB)")
-                                         : TR("胆味响度补偿: 关 · 按预设输出增益", "Tube Loudness Match: Off · Preset Gain"));
         break;
     case M_TAGS:
         if (is_a && menu_target_song >= 0) { menu_open = 0; sub_open = 0; tags_open_song(menu_target_song); }
@@ -1547,17 +1092,14 @@ static void menu_step_item(int id, int d, int is_a) {
     case M_ADDPL:  if (is_a && menu_target_song >= 0) { pick_open = 1; pick_sel = 0; pick_top = 0; } break;
     case M_SEARCH: if (is_a) { menu_open = 0; sub_open = 0; search_open(); } break;
     case M_RESCAN: if (is_a) { menu_open = 0; sub_open = 0; rescan_library(); } break;
-    case M_SUB_AUDIO:
-        if (is_a) { sub_open = 1; sub_sel = 0; sub_build_items(1); }
+    case M_SOUND:
+        if (is_a) sound_open();
         break;
     case M_SUB_HW:
         if (is_a) { sub_open = 2; sub_sel = 0; sub_build_items(2); }
         break;
     case M_SUB_BT:
         if (is_a) { sub_open = 3; sub_sel = 0; sub_build_items(3); }
-        break;
-    case M_SUB_ROUTE:
-        if (is_a) { sub_open = 4; sub_sel = 0; sub_build_items(4); }
         break;
     case M_HW_CENTER:
         if (is_a) { menu_open = 0; sub_open = 0; hw_screen_open(0); }
@@ -1621,53 +1163,8 @@ static void menu_step_item(int id, int d, int is_a) {
         }
         break;
     }
-    case M_BT_GAIN:
-        if (is_a) {
-            const char *opts[4];
-            for (int i = 0; i < 4; i++) opts[i] = bt_gain_label_menu(i);
-            opt_popup_open(M_BT_GAIN, TR("蓝牙动态响度补偿", "BT Dynamic Loudness"), opts, 4, g_bt_gain_mode);
-        } else {
-            menu_apply_choice(M_BT_GAIN, (g_bt_gain_mode + (d >= 0 ? 1 : 3)) % 4);
-        }
-        break;
     case M_BT_SETTINGS:
         if (is_a) sonata_launch_settings_ui("bluetooth");
-        break;
-    case M_ROUTE_MODE: {
-        BiAudioRouteState rst;
-        memset(&rst, 0, sizeof(rst));
-        (void)bi_audio_route_read(&rst, NULL);
-        int cur = rst.manual_override ? (1 + (int)rst.manual_route) : 0;
-        if (cur < 0 || cur > 3) cur = 0;
-        if (is_a) {
-            const char *opts[4] = {
-                TR("自动优先 (USB > 蓝牙 > 内置)", "Auto (USB > BT > Built-in)"),
-                TR("手动: 内置声卡直通", "Manual: Built-in Direct"),
-                TR("手动: 蓝牙音频", "Manual: Bluetooth"),
-                TR("手动: USB DAC", "Manual: USB DAC")
-            };
-            opt_popup_open(M_ROUTE_MODE, TR("选择音频输出路由", "Select Audio Output Route"), opts, 4, cur);
-        } else {
-            menu_apply_choice(M_ROUTE_MODE, (cur + (d >= 0 ? 1 : 3)) % 4);
-        }
-        break;
-    }
-    case M_ROUTE_DAC_INFO:
-        if (is_a) {
-            UsbLinkState ust;
-            usbaudio_link_get_state(&ust);
-            if (ust.daemon_alive && ust.connected) {
-                menu_open = 0;
-                sub_open = 0;
-                g_usb_prev_scr = scr;
-                open_usb_dac_detail();
-            } else {
-                ui_toast(TR("当前未接入 USB DAC", "No USB DAC connected"));
-            }
-        }
-        break;
-    case M_OS_ENGINE:
-        if (is_a) { menu_open = 0; sub_open = 0; hw_screen_open(1); }
         break;
     case M_CONTROLS:
         if (is_a) { controls_open = 1; controls_scroll = 0; }
@@ -1750,27 +1247,6 @@ static void menu_step_item(int id, int d, int is_a) {
                       : TR("暗夜模式已关闭", "Dim Mode Off"));
         break;
     }
-    case M_USB_AUDIO:
-        if (is_a) {
-            if (!usbaudio_link_daemon_alive()) {
-                if (!g_usb_launching) {
-                    g_usb_launching = 1;
-                    g_usb_launch_enter_scr = 1;
-                    g_usb_prev_scr = scr;
-                    usbaudio_link_launch_daemon_async();
-                    ui_toast(TR("正在后台启动 UsbAudio 服务...", "Starting UsbAudio daemon..."));
-                }
-                menu_open = 0;
-                sub_open = 0;
-                break;
-            }
-            menu_open = 0;
-            sub_open = 0;
-            g_usb_prev_scr = scr;
-            g_usb_sel = 0;
-            scr = SCR_USB_AUDIO;
-        }
-        break;
     case M_QUIT:
         if (is_a) want_quit = 1;
         break;
@@ -1836,12 +1312,10 @@ void menu_press(int bt) {
         int tag = opt_popup_tag();
         int chosen = -1;
         if (opt_popup_press(bt, &chosen) == 1 && chosen >= 0) {
-            if (tag >= TUBE_POP_PRESET && tag < TUBE_POP_PARAM + ENGINE_TUBE_NPARAM) tube_pop_apply(tag, chosen);
-            else menu_apply_choice(tag, chosen);
+            menu_apply_choice(tag, chosen);
         }
         return;
     }
-    if (sub_open && tube_open) { tube_panel_press(bt); return; }
     if (theme_open)    { theme_press(bt);    return; }
     if (pick_open)     { pick_press(bt);     return; }
     if (queue_open)    { queue_press(bt);    return; }

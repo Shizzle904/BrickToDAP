@@ -8,6 +8,7 @@ typedef struct {
     char artist[128];
     char album[128];
     char albumartist[128];
+    long long added;     /* when the file first showed up in the library (epoch seconds) */
 } Song;
 
 extern Song *g_songs;   /* sorted by natural path order */

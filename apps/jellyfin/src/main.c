@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "brick_platform.h"
 #include "brick_ui.h"
+#include "bu_dim.h"
 #include "brick_ipc.h"
 #include "jellyfin.h"
 #include "vplayer.h"
@@ -2609,6 +2610,9 @@ static void handle_menu_activated(int id) {
     }
 }
 
+static int  jf_layout(void);
+static int  jf_radius(int classic);
+
 static void draw_header(void) {
     BuTopbarModel tb;
     fill_topbar_model(&tb, "Jellyfin",
@@ -2624,9 +2628,10 @@ static void draw_header(void) {
             int sel = ((int)g_tab == i);
             const char *lbl = tab_label(i);
             int tw = bu_text_width(BU_FONT_S, lbl) + 28;
-            if (sel) bu_fill_round_rect(x, top_h + 5, tw, 34, 9, COL_ACCENT);
+            int mag = (jf_layout() == BU_HOME_MAGAZINE);   /* text tabs with a rule */
+            if (sel) bu_fill_round_rect(x, mag ? top_h + 37 : top_h + 5, tw, mag ? 4 : 34, mag ? 0 : jf_radius(9), COL_ACCENT);
             jf_text_box(BU_FONT_S, lbl, x, top_h + 5, tw, 34, BU_ALIGN_CENTER,
-                        sel ? COL_BG : COL_GRAY);
+                        sel ? (mag ? COL_WHITE : COL_BG) : COL_GRAY);
             x += tw + 8;
         }
 
@@ -2667,6 +2672,8 @@ static void draw_scrollbar(int x, int y, int h, int first_vis, int vis_cnt, int 
     bu_fill_round_rect(x, thumb_y, 6, thumb_h, 3, COL_ACCENT);
 }
 
+#include "jf_skin.inc"
+
 static void draw_poster_grid_strided(const void *base, size_t stride, int count, int sel_idx,
                                      int start_y, int card_h,
                                      int page_row_off, int total_rows_override, const char *empty_msg) {
@@ -2675,6 +2682,7 @@ static void draw_poster_grid_strided(const void *base, size_t stride, int count,
                     40, 320, WIN_W - 80, 60, BU_ALIGN_CENTER, COL_DIM);
         return;
     }
+    if (jf_skin_grid(base, stride, count, sel_idx, start_y)) return;
     const int cols = 4;
     const int card_w = 222;
     const int gap_x = 16;
@@ -3268,7 +3276,7 @@ static void render_detail(void) {
     int pw = 0, ph = 0;
     SDL_Texture *tex = poster_get(img_id, &pw, &ph);
     SDL_Renderer *ren = bu_gfx_renderer();
-    bu_fill_round_rect(40, py, 260, 380, 14, COL_CARD);
+    jf_poster_frame(40, py, 260, 380);
     if (tex && ren && pw > 0 && ph > 0) {
         float sx = 240.0f / (float)pw;
         float sy = 360.0f / (float)ph;
@@ -3336,8 +3344,8 @@ static void render_detail(void) {
         int y = top_h + 236 + i * 58;
         int sel = (i == g_detail_row);
         int is_cycle = (i >= 1 && i <= 3);
-        bu_fill_round_rect(rx, y, rw, 50, 10, sel ? COL_CARD_SEL : COL_CARD);
-        if (sel) bu_draw_round_outline(rx, y, rw, 50, 10, 2, COL_RING);
+        bu_fill_round_rect(rx, y, rw, 50, jf_radius(10), sel ? COL_CARD_SEL : COL_CARD);
+        if (sel) bu_draw_round_outline(rx, y, rw, 50, jf_radius(10), 2, COL_RING);
         jf_text_box(BU_FONT_S, rows[i], rx + 18, y, rw - (is_cycle && sel ? 84 : 36), 50,
                     BU_ALIGN_LEFT, (i == 0) ? COL_GREEN : (sel ? COL_WHITE : COL_GRAY));
         if (is_cycle && sel) {
@@ -3411,7 +3419,8 @@ static void render_player(void) {
         } else {
             snprintf(top, sizeof(top), "%s", g_play_item.name);
         }
-        jf_text_box(BU_FONT_S, top, 24, 0, 720, 54, BU_ALIGN_LEFT, COL_WHITE);
+        int title_x = jf_osd_mark();
+        jf_text_box(BU_FONT_S, top, title_x, 0, 744 - title_x, 54, BU_ALIGN_LEFT, COL_WHITE);
 
         char tag[64];
         snprintf(tag, sizeof(tag), "%s · %s",
@@ -3426,7 +3435,7 @@ static void render_player(void) {
         if (ratio < 0.0f) ratio = 0.0f;
         if (ratio > 1.0f) ratio = 1.0f;
 
-        bu_draw_progress_bar(28, WIN_H - 76, WIN_W - 56, 10, ratio, COL_TRACK, COL_FILL);
+        jf_osd_progress(ratio);
 
         char ct[24], dt[24], tm[64];
         fmt_time(cur, ct, sizeof(ct));
@@ -3439,6 +3448,36 @@ static void render_player(void) {
                           "A:Pause  ←/→:±10s  L1/R1:Ep  X:Menu  Y:Scale  SEL:Dim  B:Exit"),
                     336, WIN_H - 56, WIN_W - 364, 40, BU_ALIGN_RIGHT, COL_GRAY);
     }
+}
+
+/* ---------------- Playback dim page: video hidden, audio keeps going ---------------- */
+static uint32_t g_dim_hint_until = 0;
+
+static void player_dim_model(BuDimModel *m, uint32_t now) {
+    static char episode[320];
+    VPlayerState vp;
+    vplayer_get_state(&vp);
+    memset(m, 0, sizeof(*m));
+    const BuTheme *th = app_theme();
+    m->layout = (int)th->layout.home_layout;
+    m->video = 1;
+    m->accent = COL_ACCENT;
+    int hh = 0, mm = 0;
+    if (sscanf(g_sys_status.clock_str, "%d:%d", &hh, &mm) == 2) { m->hour = hh; m->minute = mm; }
+    m->bat_pct = g_sys_status.bat_pct;
+    m->charging = g_sys_status.charging;
+    if (g_play_item.series_name[0]) {
+        snprintf(episode, sizeof(episode), "E%02d \xC2\xB7 %s", g_play_item.episode_num, g_play_item.name);
+        m->title = g_play_item.series_name;
+        m->artist = episode;
+    } else {
+        m->title = g_play_item.name;
+    }
+    m->elapsed = g_seek_pending ? g_seek_target : vp.position_sec;
+    m->duration = vp.duration_sec;
+    m->paused = vp.paused;
+    if ((int32_t)(g_dim_hint_until - now) > 0)
+        m->hint = bu_tr("A 暂停  \xC2\xB7  SELECT / B 退出暗屏", "A Pause  \xC2\xB7  SELECT / B Exit");
 }
 
 /* ---------------- Main Loop ---------------- */
@@ -3456,11 +3495,7 @@ static void handle_browse_open(const JfItem *it) {
 }
 
 static void grid_move(int *sel, int cnt, BpButton btn) {
-    if (cnt <= 0) return;
-    if (btn == BP_BTN_LEFT && *sel > 0) (*sel)--;
-    else if (btn == BP_BTN_RIGHT && *sel + 1 < cnt) (*sel)++;
-    else if (btn == BP_BTN_UP && *sel - 4 >= 0) *sel -= 4;
-    else if (btn == BP_BTN_DOWN && *sel + 4 < cnt) *sel += 4;
+    jf_nav(sel, cnt, btn);
 }
 
 static void on_sig(int sig) { (void)sig; g_sig_quit = 1; }
@@ -3773,6 +3808,8 @@ int main(void) {
         int wait_ms;
         if (bp_is_screen_off()) {
             wait_ms = 80;
+        } else if (g_scr == SCR_PLAYER && bp_dim_is_active() && !g_menu.open) {
+            wait_ms = 80; /* same cadence as screen-off: frames are only consumed, not drawn */
         } else if (g_scr == SCR_PLAYER) {
             /* Paused picture is static: no need to re-present it 80 times per second */
             VPlayerState vp_idle;
@@ -3966,11 +4003,16 @@ int main(void) {
                 continue;
             }
 
-            if (ev.kind == BP_EV_PRESS && btn == BP_BTN_SELECT) {
+            if (g_scr == SCR_PLAYER && bp_dim_is_active()) g_dim_hint_until = now + BU_DIM_HINT_MS;
+
+            /* In the player, B leaves the dim page first instead of stopping playback */
+            if (ev.kind == BP_EV_PRESS && (btn == BP_BTN_SELECT ||
+                                           (btn == BP_BTN_B && g_scr == SCR_PLAYER && bp_dim_is_active()))) {
                 int on = !bp_dim_is_active();
                 bp_dim_set(on, 20, 120);
-                show_toast(on ? bu_tr("已开启暗屏模式", "Dim Mode ON")
-                              : bu_tr("已关闭暗屏模式", "Dim Mode OFF"));
+                if (on && g_scr == SCR_PLAYER) g_dim_hint_until = now + BU_DIM_HINT_MS;
+                else show_toast(on ? bu_tr("已开启暗屏模式", "Dim Mode ON")
+                                   : bu_tr("已关闭暗屏模式", "Dim Mode OFF"));
                 continue;
             }
 
@@ -4422,6 +4464,32 @@ int main(void) {
             player_active = (!pvp.paused || g_seek_pending || g_next_countdown ||
                              (int32_t)(now - g_osd_until) < 0);
         }
+        static uint32_t dim_drawn_sig = 0;
+        int dim_page = 0;
+        if (g_scr == SCR_PLAYER && bp_dim_is_active() && !g_menu.open && !g_kbd.open && !g_modal.open) {
+            VPlayerState dvp;
+            vplayer_get_state(&dvp);
+            dim_page = !dvp.has_error;
+        }
+        if (dim_page) {
+            vplayer_tick_headless();
+            BuDimModel dm;
+            player_dim_model(&dm, now);
+            static int shown_toast;
+            int toast = bu_toast_is_active(now);
+            uint32_t sig = bu_dim_signature(&dm);
+            needs_redraw = 0;
+            if (sig == dim_drawn_sig && toast == shown_toast) continue;
+            dim_drawn_sig = sig;
+            shown_toast = toast;
+            bu_gfx_clear(COL_BG);
+            bu_dim_draw_gfx(&dm);
+            bu_toast_render(now);
+            bu_gfx_present();
+            continue;
+        }
+        dim_drawn_sig = 0;
+
         if (!needs_redraw && !player_active && !menu_anim && !modal_anim && !toast_anim) {
             continue;
         }

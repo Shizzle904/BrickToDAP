@@ -27,6 +27,9 @@ SRCS := \
 	$(MOD_DIR)/src/ui_bridge.c \
 	$(MOD_DIR)/src/ui_opt_popup.c \
 	$(MOD_DIR)/src/scr_hw.c \
+	$(MOD_DIR)/src/scr_sound.c \
+	$(MOD_DIR)/src/sound.c \
+	$(MOD_DIR)/src/snd_ovr.c \
 	$(MOD_DIR)/src/audio_ipc.c \
 	$(MOD_DIR)/src/http.c \
 	$(MOD_DIR)/src/kikoeru.c \

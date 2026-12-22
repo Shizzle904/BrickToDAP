@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
+#include "bu_dim.h"
+#include "../ui/skin.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -206,108 +208,93 @@ static int usb_hires_pcm_active(void) {
            !ai.os_is_dop && !ai.os_is_native_dsd;
 }
 
-/* V5: Dedicated low-contrast eye-friendly dark bedside view for Now Playing */
-static void draw_now_dim(int song) {
-    fill(0, 0, W, H, 4, 5, 8, 255);
-    anim = 0;
+/* ---------------- Dim page: the shared static theme silhouette (bu_dim) ---------------- */
 
-    SDL_Color c_clock = { 210, 202, 190, 255 };
-    SDL_Color c_title = { 205, 200, 192, 255 };
-    SDL_Color c_sub   = { 138, 136, 134, 255 };
-    SDL_Color c_dim   = { 96,  98,  106, 255 };
-    SDL_Color c_sleep = { 118, 158, 206, 255 };
+static Uint32   g_dim_hint_until;
+static uint32_t g_dim_drawn_sig;
 
-    /* Left column: small muted cover (no neon glow) + large warm bedside clock + battery + sleep timer */
-    int cov_sz = S(260), cov_x = S(84), cov_y = S(68);
-    int cov_cx = cov_x + cov_sz / 2;
+void sonata_dim_poke(void) {
+    g_dim_hint_until = SDL_GetTicks() + BU_DIM_HINT_MS;
+}
 
-    fill_round(cov_x, cov_y, cov_sz, cov_sz, S(14), 16, 18, 24, 255);
-    if (song >= 0 && song < g_nsongs) {
-        if (now_tex) { SDL_Rect d = { cov_x, cov_y, cov_sz, cov_sz }; SDL_RenderCopy(ren, now_tex, NULL, &d); }
-        else if (th_state && song < th_n && th_state[song] == 2 && th_tex[song]) {
-            SDL_Rect d = { cov_x, cov_y, cov_sz, cov_sz }; SDL_RenderCopy(ren, th_tex[song], NULL, &d);
-        } else {
-            draw_placeholder(cov_x, cov_y, cov_sz, 0);
-        }
-    } else {
-        draw_placeholder(cov_x, cov_y, cov_sz, 0);
-    }
-    /* Gentle cover dim veil so bright artwork never glares in a dark room */
-    fill_round(cov_x, cov_y, cov_sz, cov_sz, S(14), 0, 0, 0, 90);
-    draw_round_outline(cov_x, cov_y, cov_sz, cov_sz, S(14), 1, 56, 60, 72, 200);
+static void dim_fill(void *ctx, int x, int y, int w, int h, int radius, BuColor c) {
+    (void)ctx;
+    fill_round(x, y, w, h, radius, c.r, c.g, c.b, c.a);
+}
 
-    /* Large warm-gray bedside clock */
+static void dim_text(void *ctx, int size, const char *s, int x, int y, int maxw, int lines,
+                     BuTextAlign align, BuColor c) {
+    static const int FONT[3] = { F_S, F_M, F_L }, LINE_H[3] = { 34, 40, 48 };
+    SDL_Color col = { c.r, c.g, c.b, c.a };
+    (void)ctx;
+    if (lines > 1) draw_text_wrap(FONT[size], s, x, y, maxw, lines * LINE_H[size], col);
+    else draw_text(FONT[size], s, x, y, maxw, (int)align, col);
+}
+
+static void dim_model(BuDimModel *m, int song) {
+    static char status[64];
+    Uint32 ticks = SDL_GetTicks();
+    memset(m, 0, sizeof(*m));
+    const BuTheme *th = sonata_theme();
+    m->layout = (int)th->layout.home_layout;
+    m->accent = th->colors[BU_COL_ACCENT];
+
     bat_update();
-    time_t t = time(NULL); struct tm tmv; char cb[24];
+    time_t t = time(NULL);
+    struct tm tmv;
     localtime_r(&t, &tmv);
-    strftime(cb, sizeof cb, clock_12h ? "%I:%M %p" : "%H:%M", &tmv);
-    draw_text(F_XL, cb, cov_cx, cov_y + cov_sz + S(32), S(320), 1, c_clock);
+    m->hour = clock_12h ? (tmv.tm_hour % 12 ? tmv.tm_hour % 12 : 12) : tmv.tm_hour;
+    m->minute = tmv.tm_min;
+    m->bat_pct = bat_pct;
+    m->charging = bat_chg;
 
-    /* Battery + queue position */
-    int q_cur = -1, q_tot = engine_get_queue(NULL, 0, &q_cur);
-    char meta_l[96] = "";
-    if (bat_pct >= 0 && q_tot > 0 && q_cur >= 0) {
-        snprintf(meta_l, sizeof(meta_l), TR("%d / %d  \xC2\xB7  电量 %d%%%s", "%d / %d  \xC2\xB7  Bat %d%%%s"),
-                 q_cur + 1, q_tot, bat_pct, bat_chg ? "+" : "");
-    } else if (bat_pct >= 0) {
-        snprintf(meta_l, sizeof(meta_l), TR("电量 %d%%%s", "Battery %d%%%s"), bat_pct, bat_chg ? "+" : "");
-    } else if (q_tot > 0 && q_cur >= 0) {
-        snprintf(meta_l, sizeof(meta_l), "%d / %d", q_cur + 1, q_tot);
-    }
-    if (meta_l[0]) draw_text(F_S, meta_l, cov_cx, cov_y + cov_sz + S(98), S(340), 1, c_sub);
+    /* minutes only: a seconds countdown would repaint the panel every second */
+    status[0] = '\0';
+    if (g_sleep_mode == SLEEP_TRACK) snprintf(status, sizeof(status), "%s", TR("定时: 本曲后", "Sleep: Track"));
+    else if (g_sleep_mode == SLEEP_ALBUM) snprintf(status, sizeof(status), "%s", TR("定时: 本专后", "Sleep: Album"));
+    else if (g_sleep_mode != SLEEP_OFF && g_sleep_end_ms != 0 && (int32_t)(g_sleep_end_ms - ticks) > 0)
+        snprintf(status, sizeof(status), TR("定时 %u 分钟", "Sleep %u min"),
+                 (unsigned)((g_sleep_end_ms - ticks + 59999u) / 60000u));
+    m->status = status;
 
-    /* Sleep timer countdown */
-    {
-        char sbadge[64];
-        sleep_fmt_badge(SDL_GetTicks(), sbadge, sizeof(sbadge));
-        if (sbadge[0]) {
-            char sl[80];
-            snprintf(sl, sizeof(sl), "zzZ  %s", sbadge);
-            draw_text(F_S, sl, cov_cx, cov_y + cov_sz + S(136), S(340), 1, c_sleep);
-        }
-    }
-
-    /* Right column: soft track metadata */
-    int rx = cov_x + cov_sz + S(56), rw = W - rx - S(56), ry = S(128);
     if (song >= 0 && song < g_nsongs) {
-        int th = draw_text_wrap(F_L, g_songs[song].title, rx, ry, rw, S(140), c_title);
-        const char *ar = g_songs[song].artist[0] ? g_songs[song].artist : TR("未知艺人", "Unknown artist");
-        draw_text(F_M, ar, rx, ry + th + S(16), rw, 0, c_sub);
-        if (g_songs[song].album[0]) {
-            draw_text(F_S, g_songs[song].album, rx, ry + th + S(58), rw, 0, c_dim);
-        }
-        /* Subtle current synced lyric line if available */
+        m->title = g_songs[song].title;
+        m->artist = g_songs[song].artist[0] ? g_songs[song].artist : TR("未知艺人", "Unknown artist");
+        m->elapsed = sn.elapsed;
+        m->duration = sn.dur;
+        m->paused = sn.paused;
         if (g_lrc.count > 0 && g_lrc.synced) {
             int li = lyrics_find_index(&g_lrc, sn.elapsed + (double)g_lrc_offset);
-            if (li >= 0 && li < g_lrc.count && g_lrc.lines[li].text[0]) {
-                draw_text_wrap(F_M, g_lrc.lines[li].text, rx, ry + th + S(112), rw, S(96), c_sub);
-            }
+            if (li >= 0 && li < g_lrc.count) m->line = g_lrc.lines[li].text;
+            if (li + 1 >= 0 && li + 1 < g_lrc.count) m->next_line = g_lrc.lines[li + 1].text;
         }
     } else {
-        draw_text(F_L, TR("未在播放", "Idle"), rx, ry, rw, 0, c_sub);
+        m->title = TR("未在播放", "Idle");
     }
+    if ((int32_t)(g_dim_hint_until - ticks) > 0)
+        m->hint = TR("双击 A 暂停  \xC2\xB7  SELECT / B 退出暗屏", "2xA Pause  \xC2\xB7  SELECT / B Exit");
+}
 
-    /* Bottom ultra-thin progress bar & minimal bedside hint */
-    int bx = S(64), bw = W - S(128), by = H - S(64), bh = S(4);
-    char t1[16], t2[16];
-    fmt_time(sn.elapsed, t1); fmt_time(sn.dur, t2);
-    const char *hint = sn.paused
-        ? TR("已暂停  \xC2\xB7  双击 A 继续  \xC2\xB7  SELECT / B 退出暗屏", "Paused  \xC2\xB7  2xA Play  \xC2\xB7  SELECT / B Exit")
-        : TR("暗夜床头  \xC2\xB7  双击 A 暂停  \xC2\xB7  SELECT / B 退出暗屏", "Bedside Mode  \xC2\xB7  2xA Pause  \xC2\xB7  SELECT / B Exit");
-    draw_text(F_S, t1, bx, by - S(36), S(120), 0, c_sub);
-    draw_text(F_S, hint, W / 2, by - S(36), bw - S(220), 1, c_dim);
-    if (sn.dur > 0) draw_text(F_S, t2, bx + bw, by - S(36), S(120), 2, c_sub);
+int sonata_dim_changed(void) {
+    BuDimModel m;
+    int song = sn.valid ? sn.song : pending_song;
+    lyrics_sync_for_song(song);
+    dim_model(&m, song);
+    return bu_dim_signature(&m) != g_dim_drawn_sig;
+}
 
-    fill_round(bx, by, bw, bh, bh / 2, 34, 36, 44, 255);
-    double frac = (sn.dur > 0) ? (sn.elapsed / sn.dur) : 0.0;
-    if (frac < 0.0) frac = 0.0; else if (frac > 1.0) frac = 1.0;
-    int pw = (int)(bw * frac);
-    if (pw > 0) fill_round(bx, by, pw < bh ? bh : pw, bh, bh / 2, 132, 146, 168, 255);
+static void draw_now_dim(int song) {
+    static const BuDimCanvas CANVAS = { NULL, dim_fill, dim_text };
+    BuDimModel m;
+    anim = 0;
+    dim_model(&m, song);
+    g_dim_drawn_sig = bu_dim_signature(&m);
+    bu_dim_draw(&CANVAS, &m);
 }
 
 void draw_now(void) {
     int song = sn.valid ? sn.song : pending_song;
-    update_now_art(song);
+    if (!platform_is_dim_mode()) update_now_art(song);
     if (g_lrc_view || platform_is_dim_mode()) lyrics_sync_for_song(song);
     if (platform_is_dim_mode()) {
         draw_now_dim(song);
