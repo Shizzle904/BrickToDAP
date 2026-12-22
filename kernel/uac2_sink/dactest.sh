@@ -1,41 +1,49 @@
 #!/bin/sh
 # Temporary DAC-mode trial. Nothing is installed; a reboot also undoes everything.
 #   dactest.sh on RATE BYTES | off | status
-# Its own gadget "dactest" is used: the stock g1 (adb / MTP) is never modified, and "on" refuses to
-# start while g1 owns the controller.
+# The kernel allows ONE gadget only: creating a second one fails and leaves its global
+# android_device pointer invalid, so the next USB connection would crash. Hence the stock gadget
+# g1 is borrowed: its settings are saved in SAVE and put back by "off".
 D=${0%/*}
-C=/sys/kernel/config/usb_gadget
-G=$C/dactest
+G=/sys/kernel/config/usb_gadget/g1
+CFG=$G/configs/c.1
+SAVE=/tmp/dactest.save
+ATTRS="idVendor idProduct bDeviceClass bDeviceSubClass bDeviceProtocol strings/0x409/product strings/0x409/serialnumber"
 UDC=$(ls /sys/class/udc | head -n 1)
 off() {
-	[ -d $G ] || { grep -q '^usb_f_uac2 ' /proc/modules && rmmod usb_f_uac2; return 0; }
+	[ -d $SAVE ] || return 0
 	[ -n "$(cat $G/UDC)" ] && echo "" > $G/UDC
-	rm -f $G/configs/c.1/uac2.0
-	rmdir $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/uac2.0 $G/strings/0x409 $G
-	rmmod usb_f_uac2
+	rm -f $CFG/uac2.0
+	[ -d $G/functions/uac2.0 ] && rmdir $G/functions/uac2.0
+	for a in $ATTRS; do cat $SAVE/$(echo $a | tr / _) > $G/$a; done
+	for f in $(cat $SAVE/links); do [ -e $CFG/$f ] || ln -s $G/functions/$f $CFG/$f; done
+	grep -q '^usb_f_uac2 ' /proc/modules && rmmod usb_f_uac2
+	rm $SAVE/*; rmdir $SAVE
 }
 status() {
-	echo "udc: $(cat /sys/class/udc/$UDC/state) $(cat /sys/class/udc/$UDC/current_speed)"
+	echo "udc: $(cat /sys/class/udc/$UDC/state) $(cat /sys/class/udc/$UDC/current_speed) bound=[$(cat $G/UDC)]"
 	grep usb_f_uac2 /proc/modules
 	cat /proc/asound/cards
 }
 case $1 in
 on)
-	for g in $C/*; do
-		[ "$g" != $G ] && [ -n "$(cat $g/UDC 2>/dev/null)" ] && { echo "busy: $g"; exit 1; }
-	done
-	off; set -e
+	off
+	[ -d $CFG ] || { echo "no stock gadget"; exit 1; }
+	[ -n "$(cat $G/UDC)" ] && { echo "USB port in use"; exit 1; }
+	set -e
+	mkdir $SAVE
+	for a in $ATTRS; do cat $G/$a > $SAVE/$(echo $a | tr / _); done
+	for l in $CFG/*; do [ -L $l ] && echo ${l##*/} || true; done > $SAVE/links
 	insmod $D/usb_f_uac2.ko
-	mkdir $G; mkdir $G/strings/0x409 $G/configs/c.1 $G/configs/c.1/strings/0x409 $G/functions/uac2.0
+	for f in $(cat $SAVE/links); do rm $CFG/$f; done
 	echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
 	# Interface association: Windows needs these three to load the composite driver
 	echo 0xef > $G/bDeviceClass; echo 2 > $G/bDeviceSubClass; echo 1 > $G/bDeviceProtocol
-	echo BrickToDAP > $G/strings/0x409/manufacturer
 	echo "BrickToDAP DAC" > $G/strings/0x409/product
 	echo dac-$2-$3 > $G/strings/0x409/serialnumber
-	echo DAC > $G/configs/c.1/strings/0x409/configuration
+	mkdir $G/functions/uac2.0
 	echo $2 > $G/functions/uac2.0/c_srate; echo $3 > $G/functions/uac2.0/c_ssize
-	ln -s $G/functions/uac2.0 $G/configs/c.1/
+	ln -s $G/functions/uac2.0 $CFG/
 	echo $UDC > $G/UDC; sleep 2; status ;;
 off) off; status ;;
 *) status ;;
