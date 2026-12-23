@@ -408,6 +408,8 @@ int platform_cpu_can_enable_adaptive(void) { return bi_powertuner_adaptive_read(
 void platform_cpu_enable_adaptive(void) {
     platform_cpu_set_mode(CPU_MODE_DEFAULT);
     (void)bi_powertuner_send_cmd("adaptive 1");
+    /* the menu redraws right away: wait for the daemon to confirm, or it shows the old setting */
+    for (int i = 0; i < 25 && bi_powertuner_adaptive_read() == 0; i++) SDL_Delay(20);
 }
 
 const char *platform_cpu_mode_label(CpuMode mode) {
