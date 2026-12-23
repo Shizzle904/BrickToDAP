@@ -272,10 +272,13 @@ static void build(void *u, int stage, int row, BuChainView *v) {
 static BuModal s_high;
 static void  (*s_high_answer)(int yes);
 
-void high_ask(int output, void (*answer)(int yes)) {
+void high_ask(int what, void (*answer)(int yes)) {
     s_high_answer = answer;
-    bu_modal_open(&s_high, BU_MODAL_CONFIRM, bu_tr("使用高采样率？", "Use a high sample rate?"),
-                  output ? bu_tr("小尾巴支持时会升到 352.8 / 384 kHz。播放时画面静止，以免干扰声音。按键时仍可能有轻微杂音，息屏最稳。",
+    bu_modal_open(&s_high, BU_MODAL_CONFIRM, what == HIGH_AUTO ? bu_tr("采样率跟随电脑？", "Let the computer pick the rate?")
+                                                            : bu_tr("使用高采样率？", "Use a high sample rate?"),
+                  what == HIGH_AUTO ? bu_tr("电脑切到 192 kHz 以上时，电平表会变黑并显示提醒，画面静止，以免干扰声音。声音照常播放，会更耗电。",
+                                            "Above 192 kHz a note replaces the meters and the picture stands still, so that it cannot disturb the sound.")
+                  : what == HIGH_OUT ? bu_tr("小尾巴支持时会升到 352.8 / 384 kHz。播放时画面静止，以免干扰声音。按键时仍可能有轻微杂音，息屏最稳。",
                                  "Up to 384 kHz if the USB DAC can. The picture stands still meanwhile; buttons may cause faint clicks.")
                          : bu_tr("会更耗电。小尾巴支持时会同速输出，播放时画面静止，以免干扰声音。按键时仍可能有轻微杂音，息屏最稳。",
                                  "Takes more power. If the USB DAC runs as fast, the picture stands still; buttons may cause faint clicks."),
@@ -340,7 +343,7 @@ static void step(void *u, int id, int dir, int big) {
     default:              n = 2; break;              /* on/off; for the engine: off, PCM */
     }
     if (n) *f = (*f + dir + n) % n;
-    if (id == SND_OS_MULT && *f == OS_MULT_MAX) { high_ask(1, use_max_mult); return; }
+    if (id == SND_OS_MULT && *f == OS_MULT_MAX) { high_ask(HIGH_OUT, use_max_mult); return; }
     if (id == SND_TUBE_TONE) memcpy(c.tube_v, s_sys.tube_v, sizeof(c.tube_v));
     snd_ovr_pin(&s_ovr, (SndItem)id, &c);
     edited();

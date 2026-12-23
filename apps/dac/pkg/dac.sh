@@ -1,5 +1,5 @@
 #!/bin/sh
-# dac.sh on dac|both|keys RATE BYTES | off | status
+# dac.sh on dac|both|keys RATE|auto BYTES|auto | off | status
 # Turns the bottom USB port into a sound card and/or a keyboard for a computer, and back.
 # This kernel supports ONE gadget only: creating a second one fails and leaves a dangling pointer
 # that crashes the next USB connection. So the stock gadget g1 is borrowed: its settings go to SAVE
@@ -88,8 +88,13 @@ on() {
     echo "$1-$2-$3" > $G/strings/0x409/serialnumber
     if [ -n "$SND" ]; then
         mkdir $G/functions/uac2.0 || fail 5 "no sound card function"
-        echo "$2" > $G/functions/uac2.0/c_srate
-        echo "$3" > $G/functions/uac2.0/c_ssize
+        # auto: the computer picks; functions/uac2.0/c_now says what (bit 0 = rate, bit 1 = bytes)
+        r=$2 b=$3 auto=0
+        [ "$r" = auto ] && { r=384000; auto=1; }
+        [ "$b" = auto ] && { b=4; auto=$((auto + 2)); }
+        echo "$r" > $G/functions/uac2.0/c_srate
+        echo "$b" > $G/functions/uac2.0/c_ssize
+        echo "$auto" > $G/functions/uac2.0/c_auto || fail 5 "the module cannot do auto"
         ln -s $G/functions/uac2.0 $CFG/ || fail 5 "cannot link the function"
     fi
     if [ -n "$KEYS" ]; then

@@ -1,0 +1,62 @@
+--- o/u_audio.c
++++ n/u_audio.c
+@@ -19,7 +19,8 @@
+ 
+ #include "u_audio.h"
+ 
+-#define BUFF_SIZE_MAX	(PAGE_SIZE * 16)
++/* 85 ms at 384 kHz / 32 bit; 64 KB would be 21 ms */
++#define BUFF_SIZE_MAX	(PAGE_SIZE * 64)
+ #define PRD_SIZE_MAX	PAGE_SIZE
+ #define MIN_PERIODS	4
+ 
+@@ -199,6 +200,13 @@
+ 	else
+ 		prm = &uac->c_prm;
+ 
++	/* The host changed the format between open and start */
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
++	    (cmd == SNDRV_PCM_TRIGGER_START || cmd == SNDRV_PCM_TRIGGER_RESUME) &&
++	    (substream->runtime->rate != params->c_srate ||
++	     samples_to_bytes(substream->runtime, 1) != params->c_ssize))
++		return -EINVAL;
++
+ 	spin_lock_irqsave(&prm->lock, flags);
+ 
+ 	/* Reset */
+@@ -413,6 +421,25 @@
+ }
+ EXPORT_SYMBOL_GPL(u_audio_stop_capture);
+ 
++/* A recording in the old format stops (its reads fail with -EBADFD) and has to be opened again */
++void u_audio_set_capture_format(struct g_audio *audio_dev, int srate, int ssize)
++{
++	struct snd_uac_chip *uac = audio_dev->uac;
++	struct uac_params *params = &audio_dev->params;
++	struct snd_pcm_substream *ss;
++	unsigned long flags;
++
++	if (!uac || (params->c_srate == srate && params->c_ssize == ssize))
++		return;
++	ss = uac->pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream;
++	snd_pcm_stream_lock_irqsave(ss, flags);
++	params->c_srate = srate;
++	params->c_ssize = ssize;
++	if (uac->c_prm.ss)
++		snd_pcm_stop(ss, SNDRV_PCM_STATE_SETUP);
++	snd_pcm_stream_unlock_irqrestore(ss, flags);
++}
++
+ int u_audio_start_playback(struct g_audio *audio_dev)
+ {
+ 	struct snd_uac_chip *uac = audio_dev->uac;
+--- o/u_audio.h
++++ n/u_audio.h
+@@ -79,6 +79,7 @@
+ 
+ int u_audio_start_capture(struct g_audio *g_audio);
+ void u_audio_stop_capture(struct g_audio *g_audio);
++void u_audio_set_capture_format(struct g_audio *g_audio, int srate, int ssize);
+ int u_audio_start_playback(struct g_audio *g_audio);
+ void u_audio_stop_playback(struct g_audio *g_audio);
+ 

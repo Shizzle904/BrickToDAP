@@ -23,6 +23,9 @@
 #define IDLE_MS       300      /* no data for this long = the computer stopped */
 #define OUT_LINGER_MS 5000     /* the output stays open on silence, so a short pause does not click */
 #define MAX_BLOCK     2048     /* input frames per turn: 5 ms at 384 kHz = 1920 */
+#ifndef DAC_NOW_FILE             /* "rate bytes streaming", as the computer has set them */
+#define DAC_NOW_FILE  "/sys/kernel/config/usb_gadget/g1/functions/uac2.0/c_now"
+#endif
 
 static struct {
     pthread_mutex_t mu;
@@ -41,6 +44,7 @@ static struct {
 /* Everything below is used by the audio thread only. */
 static snd_pcm_t *s_cap, *s_out;
 static int        s_mode, s_in_rate, s_in_bits;
+static int        s_auto;                   /* the computer picks the rate, the depth or both */
 static BiAudioRoute s_route;
 static int        s_card;
 static int        s_out_rate, s_out_bits;   /* 16 or 32 bit samples on the ALSA side */
@@ -133,6 +137,18 @@ static int capture_open(void) {
         capture_close();
         return -1;
     }
+    return 0;
+}
+
+static int host_format(void) {
+    int rate, bytes, n;
+    FILE *f = fopen(DAC_NOW_FILE, "r");
+    if (!f) return -1;
+    n = fscanf(f, "%d %d", &rate, &bytes);
+    fclose(f);
+    if (n != 2) return -1;
+    s_in_rate = rate;
+    s_in_bits = bytes * 8;
     return 0;
 }
 
@@ -409,6 +425,14 @@ static void usb_state(DacUsb u, int err) {
     pthread_mutex_unlock(&g.mu);
 }
 
+/* The computer changed the format, which ended the recording: go on in the new one. */
+static int capture_follow(void) {
+    if (host_format() != 0 || capture_open() != 0) return -1;
+    sound_apply(1);
+    usb_state(DAC_USB_READY, 0);
+    return 0;
+}
+
 static void *audio_thread(void *arg) {
     (void)arg;
     static uint8_t raw[MAX_BLOCK * 8];
@@ -440,6 +464,7 @@ static void *audio_thread(void *arg) {
             usb_state(DAC_USB_STARTING, 0);
             pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){ 0 });   /* the script inherits it */
             int rc;
+            s_auto = 0;
             if (s_mode == DAC_MODE_BT) {
                 BtSinkCfg bc;
                 btsink_config(&bc);
@@ -452,10 +477,20 @@ static void *audio_thread(void *arg) {
             } else {
                 if (s_bt_on) { btsink_stop(); s_bt_on = 0; }
                 s_target_ms = TARGET_MS;
-                char a[48];
-                snprintf(a, sizeof(a), "on %s %d %d", s_mode == DAC_MODE_KEYS ? "keys" : s_mode == DAC_MODE_BOTH ? "both" : "dac", s_in_rate, s_in_bits / 8);
+                char a[48], r[16] = "auto", b[16] = "auto";
+                if (s_in_rate) snprintf(r, sizeof(r), "%d", s_in_rate);
+                if (s_in_bits) snprintf(b, sizeof(b), "%d", s_in_bits / 8);
+                s_auto = s_mode != DAC_MODE_KEYS && (!s_in_rate || !s_in_bits);
+                if (!s_in_rate) s_in_rate = 48000;      /* until the computer says otherwise */
+                if (!s_in_bits) s_in_bits = 32;
+                snprintf(a, sizeof(a), "on %s %s %s", s_mode == DAC_MODE_KEYS ? "keys" : s_mode == DAC_MODE_BOTH ? "both" : "dac", r, b);
                 rc = gadget(a);
-                if (rc == 0 && s_mode != DAC_MODE_KEYS && capture_open() != 0) rc = 98;
+                /* In auto the computer may be changing the format this very moment. */
+                for (int tries = s_auto ? 20 : 1; rc == 0 && s_mode != DAC_MODE_KEYS; usleep(50000)) {
+                    if ((!s_auto || host_format() == 0) && capture_open() == 0) break;
+                    if (--tries == 0) rc = 98;
+                }
+                if (rc) s_auto = 0;
             }
             usb_state(rc ? DAC_USB_FAILED : DAC_USB_READY, rc);
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
@@ -499,14 +534,18 @@ static void *audio_thread(void *arg) {
             publish(receiving);
         }
         if (reload) { output_close(); next_open = 0; }
-        if (!s_cap) { usleep(50000); continue; }
+        if (!s_cap) {
+            if (!s_auto || capture_follow() != 0) usleep(s_auto ? 10000 : 50000);
+            continue;
+        }
 
         (void)snd_pcm_wait(s_cap, s_out ? 5 : 20);
         int want = s_in_rate * PERIOD_MS / 1000;
         snd_pcm_sframes_t n = snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want);
         t = now_ms();
         if (n < 0 && n != -EAGAIN) {
-            if (s_mode == DAC_MODE_BT && n != -EPIPE) {     /* the link went away: reopen from the poll */
+            /* The Bluetooth link went away: the poll reopens it. In auto: a new format, see capture_follow(). */
+            if ((s_mode == DAC_MODE_BT || s_auto) && n != -EPIPE) {
                 capture_close();
                 output_close();
                 receiving = 0;

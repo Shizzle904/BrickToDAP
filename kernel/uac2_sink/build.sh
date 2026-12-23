@@ -2,9 +2,8 @@
 F=$K/drivers/usb/gadget/function; U=$K/drivers/usb/gadget/udc
 mkdir -p /m/uac /m/sim
 cp /w/Kbuild /w/f_uac2_sink.c $F/u_audio.c $F/u_audio.h /m/uac/
-# 64 KB of buffer is only 21 ms at 384 kHz / 32 bit; 256 KB is 85 ms
-sed -i 's/^#define BUFF_SIZE_MAX.*/#define BUFF_SIZE_MAX	(PAGE_SIZE * 64)/' /m/uac/u_audio.c
-grep -q '^#define BUFF_SIZE_MAX.*\* 64)$' /m/uac/u_audio.c
+# a longer buffer, and a format the host can change
+patch -d /m/uac -p1 < /w/u_audio.patch
 cp /w/sim/Kbuild $U/dummy_hcd.c /m/sim/
 for d in uac sim; do make -C /b M=/m/$d W=1 modules 2>&1 | grep -vE 'WARNING: ".*undefined' ; done
 mkdir -p /w/ko; cp /m/uac/*.ko /m/sim/*.ko /w/ko/

@@ -22,8 +22,9 @@
 static volatile sig_atomic_t g_quit;
 static void on_quit(int s) { (void)s; g_quit = 1; }
 
-static const int k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
-static const int k_bits[] = { 16, 24, 32 };
+/* 0 = the computer picks */
+static const int k_rates[] = { 0, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
+static const int k_bits[] = { 0, 16, 24, 32 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static DacCfg    s_cfg = { DAC_MODE_SOUND, 96000, 24, REMOTE_MEDIA };
@@ -40,8 +41,11 @@ static BuColor mix(BuColor a, BuColor b, float t) {
     return (BuColor){ (uint8_t)(a.r + (b.r - a.r) * t), (uint8_t)(a.g + (b.g - a.g) * t), (uint8_t)(a.b + (b.b - a.b) * t), 255 };
 }
 
-/* The USB DAC runs so fast that drawing would disturb it: nothing may move by itself. */
-static int still(void) { return s_st.out_ok && s_st.route == BI_ROUTE_USB && s_st.out_rate > DAC_CALM_RATE; }
+/* Drawing would disturb the sound at these rates: nothing may move by itself. */
+static int still(void) {
+    return (s_st.connected && s_st.in_rate > DAC_CALM_RATE) ||
+           (s_st.out_ok && s_st.route == BI_ROUTE_USB && s_st.out_rate > DAC_CALM_RATE);
+}
 
 /* ---------------- meters ---------------- */
 
@@ -141,6 +145,27 @@ static int out_pill(int x, int y, const char *t, int on) {
     return x + w + 10;
 }
 
+/* In place of the meters while still(). Its own dark faces, so it reads the same in every theme. */
+static void meters_off(int y0, int y1, int h) {
+    BuColor face = { 14, 14, 16, 255 }, ink = { 238, 238, 238, 255 }, dim = { 176, 176, 180, 255 };
+    BuColor title = mix(bu_theme_color(BU_COL_ACCENT), ink, 0.6f);
+    char in[16], out[16], b[64];
+    int c0 = y0 + h / 2, c1 = y1 + h / 2;
+    bu_fill_round_rect(53, y0, 506, h, 12, face);
+    bu_fill_round_rect(53, y1, 506, h, 12, face);
+    bu_draw_text_vcenter(BU_FONT_XL, bu_tr("电平表已暂停", "Meters paused"), 63, c0 - 60, 56, 486, BU_ALIGN_CENTER, title);
+    bu_draw_text_vcenter(BU_FONT_S, bu_tr("高采样率下刷新画面可能引起破音", "Drawing could cause crackle at this rate"), 63, c0 + 4, 34, 486, BU_ALIGN_CENTER, ink);
+    bu_draw_text_vcenter(BU_FONT_S, bu_tr("声音照常播放", "The sound is not affected"), 63, c0 + 40, 34, 486, BU_ALIGN_CENTER, ink);
+    rate_text(s_st.in_rate, in, sizeof(in));
+    rate_text(s_st.out_rate, out, sizeof(out));
+    snprintf(b, sizeof(b), bu_tr("%s kHz / %d 位", "%s kHz / %d-bit"), in, s_st.in_bits);
+    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("当前格式", "Current format"), 63, c1 - 74, 30, 486, BU_ALIGN_CENTER, dim);
+    bu_draw_text_vcenter(BU_FONT_XL, b, 63, c1 - 40, 56, 486, BU_ALIGN_CENTER, title);
+    if (s_st.out_ok) snprintf(b, sizeof(b), bu_tr("输出 %s kHz", "Output %s kHz"), out);
+    else snprintf(b, sizeof(b), "%s", bu_tr("没有在播放", "Nothing playing"));
+    bu_draw_text_vcenter(BU_FONT_S, b, 63, c1 + 24, 34, 486, BU_ALIGN_CENTER, ink);
+}
+
 /* What every button does, under the meters: in this mode they all belong to the computer. */
 static void draw_keys(int x, int y) {
     int n;
@@ -180,18 +205,15 @@ static void draw_playing(void) {
 
     bu_fill_round_rect(28, 84, 556, 616, 14, bu_theme_color(BU_COL_CARD));
     bu_draw_round_outline(28, 84, 556, 616, 14, 1, border);
-    if (s_cfg.mode == DAC_MODE_BOTH) {
-        meter(53, 100, 506, 190, s_needle[0], "L");
-        meter(53, 302, 506, 190, s_needle[1], "R");
-        draw_keys(57, 506);
-    } else if (bt_mode()) {
-        meter(53, 100, 506, 190, s_needle[0], "L");
-        meter(53, 302, 506, 190, s_needle[1], "R");
-        draw_track(57, 506, 498);
-    } else {
-        meter(53, 108, 506, 276, s_needle[0], "L");
-        meter(53, 400, 506, 276, s_needle[1], "R");
+    int both = s_cfg.mode == DAC_MODE_BOTH, small = both || bt_mode();
+    int y0 = small ? 100 : 108, y1 = small ? 302 : 400, h = small ? 190 : 276;
+    if (still()) meters_off(y0, y1, h);
+    else {
+        meter(53, y0, 506, h, s_needle[0], "L");
+        meter(53, y1, 506, h, s_needle[1], "R");
     }
+    if (both) draw_keys(57, 506);
+    else if (small) draw_track(57, 506, 498);
 
     const char *head = s_st.muted ? bu_tr("已静音", "Muted")
                      : s_st.receiving && still() ? bu_tr("正在接收 · 高采样，画面静止", "Receiving, still screen (high rate)")
@@ -204,7 +226,8 @@ static void draw_playing(void) {
     int w = big_text(b, 612, 112, text);
     bu_draw_text(BU_FONT_L, "kHz", 612 + w + 14, 154, 100, BU_ALIGN_LEFT, text);
     if (bt_mode()) snprintf(b, sizeof(b), bu_tr("蓝牙 %s · 立体声", "Bluetooth %s stereo"), s_bt.codec);
-    else snprintf(b, sizeof(b), bu_tr("%d 位 · 立体声", "%d-bit stereo"), s_st.in_bits);
+    else snprintf(b, sizeof(b), bu_tr("%d 位 · 立体声%s", "%d-bit stereo%s"), s_st.in_bits,
+                  s_cfg.rate && s_cfg.bits ? "" : bu_tr(" · 自动", ", auto"));
     bu_draw_text(BU_FONT_M, b, 612, 218, 384, BU_ALIGN_LEFT, sub);
 
     bu_fill_rect(612, 270, 384, 1, border);
@@ -346,14 +369,14 @@ static int index_of(const int *a, int n, int v) {
 }
 
 static void menu_open(void) {
-    static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
-    const char *bits[] = { bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
+    const char *rates[] = { bu_tr("自动", "Auto"), "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
+    const char *bits[] = { bu_tr("自动", "Auto"), bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
     const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only") };
     bu_menu_init(&s_menu, app_title());
     if (!s_bt_app) {             /* what the computer is offered; a phone decides these itself */
         bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, DAC_MODE_BT, s_cfg.mode);
-        bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
-        bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
+        bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
+        bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, COUNT(bits), index_of(k_bits, COUNT(k_bits), s_cfg.bits));
         const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
         bu_menu_add_choice(&s_menu, M_KEYS, 0, bu_tr("按键布局", "Buttons"), keys, REMOTE_LAYOUTS, s_cfg.keys);
     }
@@ -376,7 +399,9 @@ static int menu_input(const BpInputEvent *ev) {
     int id = -1;
     bu_menu_handle_input(&s_menu, ev, &id);
     if (id == M_RATE) {
-        if (k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)] > DAC_CALM_RATE && k_rates[s_menu_rate] <= DAC_CALM_RATE) high_ask(0, rate_answer);
+        int now = k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)], was = k_rates[s_menu_rate];
+        if (!now && was) high_ask(HIGH_AUTO, rate_answer);
+        else if (now > DAC_CALM_RATE && was && was <= DAC_CALM_RATE) high_ask(HIGH_IN, rate_answer);
         else rate_answer(1);
     } else if (id == M_MUTE) {
         engine_set_muted(!s_st.muted);

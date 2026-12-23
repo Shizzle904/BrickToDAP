@@ -13,7 +13,7 @@
 
 #define PC_PPM 400
 struct FakePcm {
-    int      cap, running, xrun;
+    int      cap, running, xrun, dead;     /* dead: the computer changed the format */
     unsigned rate;
     snd_pcm_format_t fmt;
     double   t0;
@@ -53,6 +53,7 @@ static double pc_pos(snd_pcm_t *p) {
 }
 static snd_pcm_sframes_t avail(snd_pcm_t *p) { double a = pc_pos(p) - (double)p->pos; return a > 0 ? (long)a / 24 * 24 : 0; }
 int snd_pcm_wait(snd_pcm_t *p, int ms) {
+    if (p->dead) return -EBADFD;
     double end = now() + ms / 1000.0;
     while (now() < end) {
         pthread_mutex_lock(&mu);
@@ -78,6 +79,7 @@ snd_pcm_state_t snd_pcm_state(snd_pcm_t *p) {
 }
 snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *p, void *b, snd_pcm_uframes_t n) {
     pthread_mutex_lock(&mu);
+    if (p->dead) { pthread_mutex_unlock(&mu); return -EBADFD; }
     long a = avail(p);
     if (a > (long)p->rate / 10) { pthread_mutex_unlock(&mu); return -EPIPE; }   /* 100 ms capture buffer */
     if (a > (long)n) a = (long)n;
@@ -119,6 +121,15 @@ static void pc_play(int on) {
     pc_playing = on;
     pc_since = now();
     usb->pos = 0;
+    pthread_mutex_unlock(&mu);
+}
+
+/* The computer picks a format: what the module reports, and the recording in the old one ends. */
+static void pc_format(int rate, int bytes) {
+    pthread_mutex_lock(&mu);
+    FILE *f = fopen("c_now", "w");
+    assert(f && fprintf(f, "%d %d 1\n", rate, bytes) > 0 && fclose(f) == 0);
+    if (usb) usb->dead = 1;
     pthread_mutex_unlock(&mu);
 }
 
@@ -256,6 +267,34 @@ int main(int argc, char **argv) {
     run(3);
     printf("  384 kHz: out %d Hz, queued %.1f ms, %.0f ppm, dropouts %u\n", st.out_rate, st.queued_ms, st.ppm, st.dropouts);
     assert(st.receiving && st.out_ok && st.in_rate == 384000 && st.out_rate == 384000 && st.dropouts == drops);
+
+    pc_play(0);                                 /* the computer picks */
+    c.tube_on = c.xf_on = 0;
+    engine_set_sound(&c);
+    pc_format(48000, 4);
+    engine_set_format(DAC_MODE_SOUND, 0, 0);
+    run(0.6);
+    assert(st.usb == DAC_USB_READY && st.in_rate == 48000 && st.in_bits == 32);
+    static const int fmt[][2] = { { 192000, 3 }, { 44100, 2 }, { 384000, 4 }, { 96000, 3 }, { 96000, 2 } };
+    drops = st.dropouts;
+    unsigned lost = st.overruns;
+    pc_play(1);
+    for (unsigned i = 0; i < sizeof(fmt) / sizeof(fmt[0]); i++) {
+        int opens = usb_opens;
+        pc_format(fmt[i][0], fmt[i][1]);        /* in the middle of the sound */
+        run(0.6);
+        fresh();
+        run(0.8);
+        printf("  auto %d/%d: in %d/%d, out %d Hz, queued %.1f ms, dropouts %u, peak %.3f jump %.4f\n", fmt[i][0], fmt[i][1] * 8, st.in_rate,
+               st.in_bits, st.out_rate, st.queued_ms, st.dropouts, peak, jump);
+        assert(st.receiving && st.in_rate == fmt[i][0] && st.in_bits == fmt[i][1] * 8 && st.out_rate == fmt[i][0]);
+        assert(usb_opens == opens + 1 && st.dropouts == drops && st.overruns == lost);
+        assert(fabsf(peak - 0.5f) < 0.01f && jump < 3.3f / (float)fmt[i][0] * 1000.f);
+    }
+    engine_set_format(DAC_MODE_SOUND, 96000, 24);       /* back to a fixed one: the module no longer decides */
+    pc_format(44100, 2);
+    run(0.6);
+    assert(st.usb == DAC_USB_READY && st.in_rate == 96000 && st.in_bits == 24);
 
     engine_stop();
     assert(out_opens == out_closes);

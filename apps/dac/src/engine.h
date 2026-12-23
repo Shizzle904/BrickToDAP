@@ -28,6 +28,7 @@ typedef struct {
     double       ppm, queued_ms;
 } DacStatus;
 
+/* rate 0 or bits 0: the computer picks, the engine follows and reports it in in_rate / in_bits */
 int  engine_start(DacMode mode, int rate, int bits);               /* takes over the USB port in the background */
 void engine_stop(void);                              /* gives it back; takes about a second */
 void engine_set_format(DacMode mode, int rate, int bits);          /* what the computer is offered */

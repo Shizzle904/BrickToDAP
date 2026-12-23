@@ -16,7 +16,11 @@
  *  - the OUT endpoint is adaptive: there is no endpoint left for async rate feedback, and
  *    Windows refuses an async OUT endpoint without one;
  *  - the service interval shrinks automatically until a packet fits in 1024 bytes;
- *  - the PCM side is the shared u_audio.c.
+ *  - the PCM side is the shared u_audio.c with u_audio.patch.
+ *
+ * c_auto lets the host pick the format. Bit 0: any usual rate up to c_srate. Bit 1: 16, 24 or 32 bit.
+ * c_now tells user space what it picked ("rate bytes streaming"). A change stops the recording,
+ * which then has to be opened again.
  */
 
 #include <linux/usb/audio.h>
@@ -36,14 +40,27 @@
 #define USB_OUT_CLK_ID	4
 
 #define CONTROL_RDONLY	1
+#define CONTROL_RDWR	3
 #define CLK_FREQ_CTRL	0
+
+#define AUTO_RATE	1
+#define AUTO_SIZE	2
+
+/* with AUTO_SIZE, alternate settings 1 to 3 carry 2, 3 and 4 bytes per sample */
+#define AUTO_ALTS	3
+
+static const u32 auto_rates[] = {
+	44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000
+};
 
 struct f_uac2_opts {
 	struct usb_function_instance	func_inst;
 	int				c_chmask;
 	int				c_srate;
 	int				c_ssize;
+	int				c_auto;
 	int				req_number;
+	u32				now;	/* rate << 4 | streaming << 3 | bytes */
 	struct mutex			lock;
 	int				refcnt;
 };
@@ -52,6 +69,7 @@ struct f_uac2 {
 	struct g_audio g_audio;
 	u8 ac_intf, as_out_intf;
 	u8 as_out_alt;
+	struct f_uac2_opts *opts;
 };
 
 static inline struct f_uac2 *func_to_uac2(struct usb_function *f)
@@ -172,6 +190,9 @@ static struct usb_interface_descriptor std_as_out_if1_desc = {
 	.bInterfaceProtocol = UAC_VERSION_2,
 };
 
+static struct usb_interface_descriptor auto_if_desc[AUTO_ALTS];
+static struct uac2_format_type_i_descriptor auto_fmt_desc[AUTO_ALTS];
+
 static struct uac2_as_header_descriptor as_out_hdr_desc = {
 	.bLength = sizeof as_out_hdr_desc,
 	.bDescriptorType = USB_DT_CS_INTERFACE,
@@ -209,7 +230,14 @@ static struct uac2_iso_endpoint_descriptor as_iso_out_desc = {
 	.bDescriptorSubtype = UAC_EP_GENERAL,
 };
 
-#define SINK_DESCS(ep) {						\
+#define SINK_ALT(ifd, fmt, ep)						\
+	(struct usb_descriptor_header *)&(ifd),				\
+	(struct usb_descriptor_header *)&as_out_hdr_desc,		\
+	(struct usb_descriptor_header *)&(fmt),				\
+	(struct usb_descriptor_header *)&(ep),				\
+	(struct usb_descriptor_header *)&as_iso_out_desc
+
+#define SINK_DESCS(...) {						\
 	(struct usb_descriptor_header *)&iad_desc,			\
 	(struct usb_descriptor_header *)&std_ac_if_desc,		\
 	(struct usb_descriptor_header *)&ac_hdr_desc,			\
@@ -217,29 +245,44 @@ static struct uac2_iso_endpoint_descriptor as_iso_out_desc = {
 	(struct usb_descriptor_header *)&usb_out_it_desc,		\
 	(struct usb_descriptor_header *)&io_out_ot_desc,		\
 	(struct usb_descriptor_header *)&std_as_out_if0_desc,		\
-	(struct usb_descriptor_header *)&std_as_out_if1_desc,		\
-	(struct usb_descriptor_header *)&as_out_hdr_desc,		\
-	(struct usb_descriptor_header *)&as_out_fmt1_desc,		\
-	(struct usb_descriptor_header *)&(ep),				\
-	(struct usb_descriptor_header *)&as_iso_out_desc,		\
+	__VA_ARGS__,							\
 	NULL,								\
 }
 
-static struct usb_descriptor_header *fs_audio_desc[] = SINK_DESCS(fs_epout_desc);
-static struct usb_descriptor_header *hs_audio_desc[] = SINK_DESCS(hs_epout_desc);
+/* All settings share one endpoint descriptor: config_ep_by_speed() only looks at the address. */
+#define AUTO_DESCS(ep) SINK_DESCS(					\
+	SINK_ALT(auto_if_desc[0], auto_fmt_desc[0], ep),		\
+	SINK_ALT(auto_if_desc[1], auto_fmt_desc[1], ep),		\
+	SINK_ALT(auto_if_desc[2], auto_fmt_desc[2], ep))
+
+static struct usb_descriptor_header *fs_audio_desc[] =
+	SINK_DESCS(SINK_ALT(std_as_out_if1_desc, as_out_fmt1_desc, fs_epout_desc));
+static struct usb_descriptor_header *hs_audio_desc[] =
+	SINK_DESCS(SINK_ALT(std_as_out_if1_desc, as_out_fmt1_desc, hs_epout_desc));
+static struct usb_descriptor_header *fs_auto_desc[] = AUTO_DESCS(fs_epout_desc);
+static struct usb_descriptor_header *hs_auto_desc[] = AUTO_DESCS(hs_epout_desc);
 
 struct cntrl_range_lay3 {
 	__le16	wNumSubRanges;
-	__le32	dMIN;
-	__le32	dMAX;
-	__le32	dRES;
+	struct {
+		__le32	dMIN;
+		__le32	dMAX;
+		__le32	dRES;
+	} __packed r[ARRAY_SIZE(auto_rates)];
 } __packed;
 
 /* Largest packet for one service interval, with one spare frame for a host that runs fast */
 static unsigned int packet_bytes(const struct f_uac2_opts *o, unsigned int packets_per_sec)
 {
-	return num_channels(o->c_chmask) * o->c_ssize *
+	return num_channels(o->c_chmask) * (o->c_auto & AUTO_SIZE ? AUTO_ALTS + 1 : o->c_ssize) *
 		(DIV_ROUND_UP(o->c_srate, packets_per_sec) + 1);
+}
+
+/* The format the host has picked. Called from the control request and from set_alt. */
+static void set_format(struct f_uac2 *uac2, u32 rate, int ssize, int streaming)
+{
+	WRITE_ONCE(uac2->opts->now, rate << 4 | (streaming ? 8 : 0) | ssize);
+	u_audio_set_capture_format(&uac2->g_audio, rate, ssize);
 }
 
 /* --------- function ------------- */
@@ -254,10 +297,10 @@ afunc_bind(struct usb_configuration *cfg, struct usb_function *fn)
 	struct f_uac2_opts *opts = container_of(fn->fi, struct f_uac2_opts, func_inst);
 	struct usb_string *us;
 	unsigned int fs_bytes, hs_bytes;
-	int interval, ret;
+	int i, interval, ret;
 
 	if (num_channels(opts->c_chmask) < 1 || opts->c_ssize < 2 || opts->c_ssize > 4 ||
-	    opts->c_srate < 8000 || opts->c_srate > 384000 ||
+	    opts->c_srate < (opts->c_auto & AUTO_RATE ? 44100 : 8000) || opts->c_srate > 384000 ||
 	    opts->req_number < 2 || opts->req_number > SINK_MAX_REQ_NUM) {
 		dev_err(&gadget->dev, "uac2: unsupported stream settings\n");
 		return -EINVAL;
@@ -279,7 +322,14 @@ afunc_bind(struct usb_configuration *cfg, struct usb_function *fn)
 	 */
 	fs_bytes = min(packet_bytes(opts, 1000), hs_bytes);
 
-	snprintf(clksrc_out, sizeof(clksrc_out), "%uHz", opts->c_srate);
+	if (opts->c_auto & AUTO_RATE)
+		strlcpy(clksrc_out, "Auto", sizeof(clksrc_out));
+	else
+		snprintf(clksrc_out, sizeof(clksrc_out), "%uHz", opts->c_srate);
+	out_clk_src_desc.bmAttributes = opts->c_auto & AUTO_RATE ?
+		UAC_CLOCK_SOURCE_TYPE_INT_PROG : UAC_CLOCK_SOURCE_TYPE_INT_FIXED;
+	out_clk_src_desc.bmControls =
+		(opts->c_auto & AUTO_RATE ? CONTROL_RDWR : CONTROL_RDONLY) << CLK_FREQ_CTRL;
 	us = usb_gstrings_attach(cdev, fn_strings, ARRAY_SIZE(strings_fn));
 	if (IS_ERR(us))
 		return PTR_ERR(us);
@@ -310,6 +360,13 @@ afunc_bind(struct usb_configuration *cfg, struct usb_function *fn)
 		return ret;
 	std_as_out_if0_desc.bInterfaceNumber = ret;
 	std_as_out_if1_desc.bInterfaceNumber = ret;
+	for (i = 0; i < AUTO_ALTS; i++) {
+		auto_if_desc[i] = std_as_out_if1_desc;
+		auto_if_desc[i].bAlternateSetting = i + 1;
+		auto_fmt_desc[i] = as_out_fmt1_desc;
+		auto_fmt_desc[i].bSubslotSize = i + 2;
+		auto_fmt_desc[i].bBitResolution = (i + 2) * 8;
+	}
 	uac2->as_out_intf = ret;
 	uac2->as_out_alt = 0;
 
@@ -325,15 +382,20 @@ afunc_bind(struct usb_configuration *cfg, struct usb_function *fn)
 	hs_epout_desc.wMaxPacketSize = cpu_to_le16(hs_bytes);
 	hs_epout_desc.bInterval = interval;
 
-	ret = usb_assign_descriptors(fn, fs_audio_desc, hs_audio_desc, NULL, NULL);
+	if (opts->c_auto & AUTO_SIZE)
+		ret = usb_assign_descriptors(fn, fs_auto_desc, hs_auto_desc, NULL, NULL);
+	else
+		ret = usb_assign_descriptors(fn, fs_audio_desc, hs_audio_desc, NULL, NULL);
 	if (ret)
 		return ret;
 
 	audio->out_ep_maxpsize = max(fs_bytes, hs_bytes);
 	audio->params.p_chmask = 0;
 	audio->params.c_chmask = opts->c_chmask;
-	audio->params.c_srate = opts->c_srate;
+	audio->params.c_srate = opts->c_auto & AUTO_RATE ? min(opts->c_srate, 48000) : opts->c_srate;
 	audio->params.c_ssize = opts->c_ssize;
+	uac2->opts = opts;
+	WRITE_ONCE(opts->now, audio->params.c_srate << 4 | opts->c_ssize);
 	audio->params.req_number = opts->req_number;
 	ret = g_audio_setup(audio, "BrickToDAP USB In", "UAC2_Gadget");
 	if (ret)
@@ -345,15 +407,18 @@ static int
 afunc_set_alt(struct usb_function *fn, unsigned intf, unsigned alt)
 {
 	struct f_uac2 *uac2 = func_to_uac2(fn);
+	struct uac_params *params = &uac2->g_audio.params;
 
 	if (intf == uac2->ac_intf)
 		return alt ? -EINVAL : 0;
-	if (intf != uac2->as_out_intf || alt > 1)
+	if (intf != uac2->as_out_intf || alt > (uac2->opts->c_auto & AUTO_SIZE ? AUTO_ALTS : 1))
 		return -EINVAL;
 
 	/* A repeated SET_INTERFACE restarts the stream */
 	u_audio_stop_capture(&uac2->g_audio);
 	uac2->as_out_alt = alt;
+	set_format(uac2, params->c_srate,
+		   alt && (uac2->opts->c_auto & AUTO_SIZE) ? alt + 1 : params->c_ssize, alt);
 	return alt ? u_audio_start_capture(&uac2->g_audio) : 0;
 }
 
@@ -376,14 +441,42 @@ afunc_disable(struct usb_function *fn)
 
 	uac2->as_out_alt = 0;
 	u_audio_stop_capture(&uac2->g_audio);
+	set_format(uac2, uac2->g_audio.params.c_srate, uac2->g_audio.params.c_ssize, 0);
 }
 
-/* The only control is the read-only sampling frequency of the clock source */
+static bool rate_offered(const struct f_uac2_opts *opts, u32 rate)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(auto_rates); i++)
+		if (auto_rates[i] == rate)
+			return rate <= opts->c_srate;
+	return false;
+}
+
+/* The rate itself arrives after the request; composite_setup() resets req for the next one */
+static void rate_received(struct usb_ep *ep, struct usb_request *req)
+{
+	struct f_uac2 *uac2 = req->context;
+	__le32 val;
+	u32 rate;
+
+	if (req->status || req->actual != sizeof(val))
+		return;
+	memcpy(&val, req->buf, sizeof(val));
+	rate = le32_to_cpu(val);
+	/* A rate that was never offered changes nothing; the host sees that when it reads it back */
+	if (rate_offered(uac2->opts, rate))
+		set_format(uac2, rate, uac2->g_audio.params.c_ssize, uac2->as_out_alt);
+}
+
+/* The only control is the sampling frequency of the clock source */
 static int
 clock_request(struct usb_function *fn, const struct usb_ctrlrequest *cr)
 {
 	struct f_uac2 *uac2 = func_to_uac2(fn);
-	void *buf = fn->config->cdev->req->buf;
+	struct usb_request *req = fn->config->cdev->req;
+	void *buf = req->buf;
 	u16 w_length = le16_to_cpu(cr->wLength);
 	u16 w_index = le16_to_cpu(cr->wIndex);
 	u8 selector = le16_to_cpu(cr->wValue) >> 8;
@@ -393,10 +486,16 @@ clock_request(struct usb_function *fn, const struct usb_ctrlrequest *cr)
 		return -EOPNOTSUPP;
 
 	if (!(cr->bRequestType & USB_DIR_IN)) {
-		/* Some hosts set the one rate we offer: accept it and ignore the payload */
-		if (cr->bRequest == UAC2_CS_CUR && selector == UAC2_CS_CONTROL_SAM_FREQ)
-			return min_t(u16, w_length, sizeof(rate));
-		return -EOPNOTSUPP;
+		if (cr->bRequest != UAC2_CS_CUR || selector != UAC2_CS_CONTROL_SAM_FREQ)
+			return -EOPNOTSUPP;
+		/* Some hosts set the rate even if it is the only one: accept that and ignore it */
+		if (uac2->opts->c_auto & AUTO_RATE) {
+			if (w_length != sizeof(rate))
+				return -EOPNOTSUPP;
+			req->context = uac2;
+			req->complete = rate_received;
+		}
+		return min_t(u16, w_length, sizeof(rate));
 	}
 
 	if (cr->bRequest == UAC2_CS_CUR && selector == UAC2_CS_CONTROL_SAM_FREQ) {
@@ -408,14 +507,21 @@ clock_request(struct usb_function *fn, const struct usb_ctrlrequest *cr)
 		return min_t(u16, w_length, 1);
 	}
 	if (cr->bRequest == UAC2_CS_RANGE && selector == UAC2_CS_CONTROL_SAM_FREQ) {
-		struct cntrl_range_lay3 r = {
-			.wNumSubRanges = cpu_to_le16(1),
-			.dMIN = rate,
-			.dMAX = rate,
-		};
+		struct cntrl_range_lay3 r = { };
+		int i, n = 0;
 
+		if (!(uac2->opts->c_auto & AUTO_RATE))
+			r.r[n].dMIN = r.r[n].dMAX = rate, n++;
+		else
+			for (i = 0; i < ARRAY_SIZE(auto_rates); i++)
+				if (rate_offered(uac2->opts, auto_rates[i])) {
+					r.r[n].dMIN = cpu_to_le32(auto_rates[i]);
+					r.r[n].dMAX = r.r[n].dMIN;
+					n++;
+				}
+		r.wNumSubRanges = cpu_to_le16(n);
 		memcpy(buf, &r, sizeof(r));
-		return min_t(u16, w_length, sizeof(r));
+		return min_t(u16, w_length, offsetof(struct cntrl_range_lay3, r) + n * sizeof(r.r[0]));
 	}
 	return -EOPNOTSUPP;
 }
@@ -495,12 +601,24 @@ CONFIGFS_ATTR(f_uac2_opts_, name)
 UAC2_ATTRIBUTE(c_chmask);
 UAC2_ATTRIBUTE(c_srate);
 UAC2_ATTRIBUTE(c_ssize);
+UAC2_ATTRIBUTE(c_auto);
 UAC2_ATTRIBUTE(req_number);
+
+static ssize_t f_uac2_opts_c_now_show(struct config_item *item, char *page)
+{
+	u32 now = READ_ONCE(to_f_uac2_opts(item)->now);
+
+	return sprintf(page, "%u %u %u\n", now >> 4, now & 7, now >> 3 & 1);
+}
+
+CONFIGFS_ATTR_RO(f_uac2_opts_, c_now);
 
 static struct configfs_attribute *f_uac2_attrs[] = {
 	&f_uac2_opts_attr_c_chmask,
 	&f_uac2_opts_attr_c_srate,
 	&f_uac2_opts_attr_c_ssize,
+	&f_uac2_opts_attr_c_auto,
+	&f_uac2_opts_attr_c_now,
 	&f_uac2_opts_attr_req_number,
 	NULL,
 };
