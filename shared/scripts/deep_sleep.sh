@@ -1,7 +1,7 @@
 #!/bin/sh
 # BrickToDAP Deep Sleep (S3 suspend-to-RAM) & Wake Restore Orchestrator
 # Stops all non-essential background daemons, apps, radios, and LEDs before entering
-# /sys/power/state mem, leaving only axp2202-pek power-key IRQ wake active.
+# /sys/power/state mem, with the power key left as the only PMIC interrupt that can wake it.
 
 SYS_DIR="${BRICK_CONFIG_DIR:-/mnt/SDCARD/System/bricktodap}"
 DAEMONS_DIR="$SYS_DIR/daemons"
@@ -85,6 +85,47 @@ run_bounded() {
         sleep 0.2 2>/dev/null || { sleep 1; rb_i=$((rb_i + 4)); }
     done
     wait "$rb_pid" 2>/dev/null || true
+}
+
+# The PMIC has a single interrupt line into the SoC, so any enabled AXP2202 interrupt (cable
+# plug/unplug, charge done, gauge steps...) can end S3. Mask all of them but the power key while
+# asleep. 0x40-0x44 are the interrupt enables; the power key is bits 0-3 of 0x41.
+# Do NOT write 0x62 here: that is the charge current setting.
+PMIC_REGS="/sys/kernel/debug/regmap/6-0034/registers"
+IRQ_SAVED=""
+
+pmic_read() {
+    awk -v r="$1:" '$1 == r { print $2; exit }' "$PMIC_REGS" 2>/dev/null
+}
+
+pmic_write() {
+    printf '%s %s\n' "$1" "$2" > "$PMIC_REGS" 2>/dev/null
+}
+
+wake_irqs_mask() {
+    pek=$(pmic_read 41)
+    # Never risk a device that cannot be woken: leave everything alone unless the power key bits
+    # are where we expect them
+    if [ -z "$pek" ] || [ $((0x$pek & 0x0f)) -eq 0 ]; then
+        log_msg "PMIC wake mask skipped (reg41='$pek')"
+        return
+    fi
+    for r in 40 41 42 43 44; do
+        v=$(pmic_read "$r")
+        [ -n "$v" ] || continue
+        keep=00
+        [ "$r" = "41" ] && keep=$(printf '%02x' $((0x$v & 0x0f)))
+        IRQ_SAVED="$IRQ_SAVED $r:$v"
+        pmic_write "$r" "$keep"
+    done
+    log_msg "PMIC wake mask: saved$IRQ_SAVED"
+}
+
+wake_irqs_restore() {
+    for e in $IRQ_SAVED; do
+        pmic_write "${e%:*}" "${e#*:}"
+    done
+    IRQ_SAVED=""
 }
 
 echo "=== deep_sleep enter $(date 2>/dev/null || echo now) ===" > "$LOGF"
@@ -177,6 +218,10 @@ killall -TERM syncthing sftpgo dropbear MtpDaemon adbd 2>/dev/null || true
 sleep 0.2 2>/dev/null || true
 sync
 
+wake_irqs_mask
+IRQ_BEFORE="/tmp/brick_deepsleep.irq"
+cat /proc/interrupts > "$IRQ_BEFORE" 2>/dev/null || true
+
 # The foreground app creates this when the power key is pressed while we are still getting ready
 CANCEL_F="/tmp/brick_sleep_cancel"
 SLEEP_RC=0
@@ -199,6 +244,11 @@ if [ "$SLEEP_RC" -ne 0 ]; then
     fi
 fi
 log_msg "Resumed from S3 (rc=$SLEEP_RC)"
+# What woke us: interrupt counters that moved, for the wake-ups nobody asked for
+[ -r /sys/power/pm_wakeup_irq ] && log_msg "wakeup irq: $(cat /sys/power/pm_wakeup_irq 2>/dev/null)"
+grep -vxFf "$IRQ_BEFORE" /proc/interrupts >> "$LOGF" 2>/dev/null || true
+rm -f "$IRQ_BEFORE"
+wake_irqs_restore
 
 # Immediate post-wake restore
 sleep 0.25 2>/dev/null || true
