@@ -145,14 +145,16 @@ static int out_pill(int x, int y, const char *t, int on) {
     return x + w + 10;
 }
 
-/* In place of the meters while still(). Its own dark faces, so it reads the same in every theme. */
+/* In place of the meters while still(): two panels in the colours of the theme. */
 static void meters_off(int y0, int y1, int h) {
-    BuColor face = { 14, 14, 16, 255 }, ink = { 238, 238, 238, 255 }, dim = { 176, 176, 180, 255 };
-    BuColor title = mix(bu_theme_color(BU_COL_ACCENT), ink, 0.6f);
+    BuColor face = bu_theme_color(BU_COL_CARD_SEL), edge = bu_theme_color(BU_COL_CARD_BORDER);
+    BuColor title = bu_theme_color(BU_COL_ACCENT), ink = bu_theme_color(BU_COL_TEXT), dim = bu_theme_color(BU_COL_TEXT_SUB);
     char in[16], out[16], b[64];
     int c0 = y0 + h / 2, c1 = y1 + h / 2;
     bu_fill_round_rect(53, y0, 506, h, 12, face);
     bu_fill_round_rect(53, y1, 506, h, 12, face);
+    bu_draw_round_outline(53, y0, 506, h, 12, 1, edge);
+    bu_draw_round_outline(53, y1, 506, h, 12, 1, edge);
     bu_draw_text_vcenter(BU_FONT_XL, bu_tr("电平表已暂停", "Meters paused"), 63, c0 - 60, 56, 486, BU_ALIGN_CENTER, title);
     bu_draw_text_vcenter(BU_FONT_S, bu_tr("高采样率下刷新画面可能引起破音", "Drawing could cause crackle at this rate"), 63, c0 + 4, 34, 486, BU_ALIGN_CENTER, ink);
     bu_draw_text_vcenter(BU_FONT_S, bu_tr("声音照常播放", "The sound is not affected"), 63, c0 + 40, 34, 486, BU_ALIGN_CENTER, ink);

@@ -276,7 +276,7 @@ void high_ask(int what, void (*answer)(int yes)) {
     s_high_answer = answer;
     bu_modal_open(&s_high, BU_MODAL_CONFIRM, what == HIGH_AUTO ? bu_tr("采样率跟随电脑？", "Let the computer pick the rate?")
                                                             : bu_tr("使用高采样率？", "Use a high sample rate?"),
-                  what == HIGH_AUTO ? bu_tr("电脑切到 192 kHz 以上时，电平表会变黑并显示提醒，画面静止，以免干扰声音。声音照常播放，会更耗电。",
+                  what == HIGH_AUTO ? bu_tr("电脑切到 192 kHz 以上时，电平表会换成提醒文字，画面静止，以免干扰声音。声音照常播放，会更耗电。",
                                             "Above 192 kHz a note replaces the meters and the picture stands still, so that it cannot disturb the sound.")
                   : what == HIGH_OUT ? bu_tr("小尾巴支持时会升到 352.8 / 384 kHz。播放时画面静止，以免干扰声音。按键时仍可能有轻微杂音，息屏最稳。",
                                  "Up to 384 kHz if the USB DAC can. The picture stands still meanwhile; buttons may cause faint clicks.")
