@@ -127,6 +127,7 @@ void       engine_set_effects(const EngineEffects *fx);
  * Off otherwise: the deep buffer is what rides out Wi-Fi drops. */
 void       engine_set_tuning(int on);
 int        engine_tube_active(void);          /* the audio being decoded went through Tube H2 */
+unsigned   engine_underruns(void);            /* times playback ran dry since start */
 void       engine_set_vu_enabled(int enabled);
 void       engine_tick(unsigned int now_ms);
 void       engine_snapshot(EngineSnap *out);

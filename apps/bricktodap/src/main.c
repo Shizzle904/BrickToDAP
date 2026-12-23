@@ -394,6 +394,7 @@ static int desk_launch(const BtAppEntry *app, const char *arg1, const HvCard *lo
     home_view_card_glyph(look, glyph);
     int has = from_card && desk_origin(app->id, &from);
     snprintf(g_desk.back_id, sizeof(g_desk.back_id), "%s", app->id);
+    bi_powertuner_adapt(0, 0, 0); /* the app being started speaks for itself */
     int rc = app_launch_handoff(app, arg1, has ? &from : NULL, glyph);
     g_desk.back = 1;
     return rc;
@@ -588,6 +589,9 @@ int main(int argc, char **argv) {
         if (home_frame_ms > 0 && home_frame_ms < timeout) timeout = home_frame_ms;
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         uint32_t now = bp_now_ms();
+        /* Adaptive clock: the desktop needs little, and a burst while keys are pressed */
+        bi_powertuner_adapt(408000, 2, 1);
+        if (n > 0) bi_powertuner_adapt_boost(1200000, 1500);
 
         if ((now - last_scr_chk_ms) >= 250u) {
             int cur_scr = bp_is_screen_off();

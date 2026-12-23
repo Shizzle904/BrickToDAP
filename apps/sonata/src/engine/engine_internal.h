@@ -125,6 +125,7 @@ typedef struct {
 
     /* Diagnostics & visualizer sync (protected by mu) */
     int               dbg_underruns;
+    unsigned          underruns_total; /* never reset: the adaptive clock sends the increments */
     int               dbg_late;
     int               dbg_late_max;
     int               dbg_lockwait;

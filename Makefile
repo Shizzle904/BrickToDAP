@@ -233,6 +233,12 @@ host-tests:
 		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c libs/brick_platform/src/bp_idle_conf.c \
 		-o $(OUT_DIR)/tests/test_idle_policy
 	@$(OUT_DIR)/tests/test_idle_policy
+	@echo "[HOST_CC] tests/test_adaptive_daemon.c -> $(OUT_DIR)/tests/test_adaptive_daemon"
+	@$(HOST_CC) -std=c99 -O1 -pthread -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -DPOWERTUNER_HEADLESS_DAEMON=1 -Itests/stubs/sdl \
+		-Idaemons/powertuner/src -Ilibs/brick_platform/include -Ilibs/brick_ui/include -Ilibs/brick_ipc/include \
+		tests/test_adaptive_daemon.c daemons/powertuner/src/adaptive.c daemons/powertuner/src/charge_limit.c libs/brick_ipc/src/*.c \
+		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_adaptive_daemon
+	@$(OUT_DIR)/tests/test_adaptive_daemon
 	@echo "[HOST_CC] tests/test_charge_limit.c -> $(OUT_DIR)/tests/test_charge_limit"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src \
@@ -334,6 +340,11 @@ host-tests:
 			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
 			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
 		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \
+		echo "[HOST_CC] tests/test_adaptive.c -> $(OUT_DIR)/tests/test_adaptive"; \
+		$(HOST_CC) $(HOST_CFLAGS) -DBRICK_HOST_NO_CXX=1 -Wno-unused-result -Idaemons/powertuner/src -Ilibs/brick_audio/oversample \
+			-I$(HOST_DEPS)/include tests/test_adaptive.c daemons/powertuner/src/adaptive.c tests/os_r8b_host_stub.c \
+			libs/brick_audio/oversample/*.c -L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_adaptive || exit 1; \
+		$(OUT_DIR)/tests/test_adaptive || exit 1; \
 	else \
 		echo "ERROR: Missing x86_64 libsoxr.a in $(HOST_DEPS)/lib"; exit 1; \
 	fi

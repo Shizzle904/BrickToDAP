@@ -3835,6 +3835,18 @@ int main(void) {
         }
         bi_powertuner_audio_floor(floor_khz, 4);
 
+        /* Adaptive clock: full speed for video (decoded even behind a dark panel), little for lists */
+        {
+            int need_khz = 408000, need_cores = 2;
+            if (g_scr == SCR_PLAYER) {
+                VPlayerState vp_need;
+                vplayer_get_state(&vp_need);
+                if (vp_need.active && !vp_need.paused) { need_khz = 1608000; need_cores = 4; }
+            }
+            bi_powertuner_adapt(need_khz, need_cores, 1);
+            if (nev > 0) bi_powertuner_adapt_boost(1200000, 1500);
+        }
+
         if (bp_is_screen_off() || g_scr == SCR_PLAYER || g_scr != prev_scr || bp_input_is_hold_active()) {
             held_dir = -1;
             prev_scr = g_scr;

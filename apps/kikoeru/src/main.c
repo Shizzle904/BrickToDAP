@@ -5833,8 +5833,20 @@ static void hw_cb_set_os_cfg(OsOutMode om, OsFilter fl, OsMult m, int hr) {
 static void hold_audio_cpu(const EngineSnap *s) {
     EngineAudioInfo ai;
     engine_get_audio_info(&ai);
-    platform_cpu_audio_floor(s->valid && !s->paused && !s->ended
-                                 ? os_cpu_floor_khz(ai.os_out_mode, ai.os_filter) : 0);
+    int playing = s->valid && !s->paused && !s->ended;
+    platform_cpu_audio_floor(playing ? os_cpu_floor_khz(ai.os_out_mode, ai.os_filter) : 0);
+
+    /* Adaptive clock: what this process needs right now (the daemon ignores it unless on) */
+    int need_khz = 0, need_cores = 0;
+    if (playing) {
+        os_adaptive_need(ai.os_out_mode, ai.os_filter, engine_tube_active(), ai.src_sample_rate,
+                         &need_khz, &need_cores);
+    } else if (!g_bg) {
+        need_khz = 408000;
+        need_cores = 2;
+    }
+    bi_powertuner_adapt(need_khz, need_cores, !g_bg);
+    bi_powertuner_adapt_xruns(engine_underruns());
 }
 
 int main(int argc, char **argv) {
@@ -6051,6 +6063,7 @@ int main(int argc, char **argv) {
         Button btns[16];
         int rep_mask[4] = { 0, 0, 0, 0 };
         int nbtns = platform_poll_buttons(btns, 16, rep_mask);
+        if (nbtns > 0) bi_powertuner_adapt_boost(1200000, 1500);
         for (int bi = 0; bi < nbtns; bi++) {
             Button b = btns[bi];
             if (b == BT_QUIT) {

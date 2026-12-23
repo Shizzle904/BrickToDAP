@@ -357,6 +357,7 @@ void platform_led_update(SDL_Color accent, float vu_l, float vu_r, int playing,
 /* ---------------- CPU DVFS, Undervolting & Eco Mode ---------------- */
 
 void platform_cpu_shutdown(void) {
+    bi_powertuner_adapt(0, 0, 0);
     if (!g_bp_started) return;
     if (pt_daemon_alive()) {
         pt_request_app_tune(0, 0, 0);

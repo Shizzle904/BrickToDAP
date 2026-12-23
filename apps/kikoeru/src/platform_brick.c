@@ -165,6 +165,7 @@ void platform_shutdown(void) {
     if (!g_inited) return;
     g_inited = 0;
     platform_cpu_audio_floor(0);
+    bi_powertuner_adapt(0, 0, 0);
     if (pt_daemon_alive()) pt_request_app_tune(0, 0, 0);
     clear_dir_repeat();
     if (g_keep_awake) {

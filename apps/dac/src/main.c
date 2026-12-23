@@ -418,6 +418,9 @@ static void cpu_floor(void) {
         if (khz < own) khz = own;
     }
     bi_powertuner_audio_floor(khz, khz ? 2 : 0);
+    /* Adaptive clock: the measured floor for the filter, never under 816 MHz while receiving */
+    bi_powertuner_adapt(s_st.receiving ? (khz > 816000 ? khz : 816000) : 408000, 2, 1);
+    bi_powertuner_adapt_xruns(s_st.dropouts);
 }
 
 static void farewell(const char *msg) {
@@ -510,6 +513,7 @@ int main(int argc, char **argv) {
             held_awake = awake;
         }
         cpu_floor();
+        if (n > 0) bi_powertuner_adapt_boost(1200000, 1500);
         if (now - last_poll >= 1000u) { last_poll = now; panel_poll(); }
         if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); if (!still()) dirty = 1; }
 
@@ -636,6 +640,7 @@ int main(int argc, char **argv) {
     if (!poweroff && !bp_is_screen_off()) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     if (!bp_is_screen_off()) farewell(bt_mode() ? bu_tr("正在切回耳机模式…", "Restoring Bluetooth...") : bu_tr("正在断开电脑…", "Disconnecting..."));
     bi_powertuner_audio_floor(0, 0);
+    bi_powertuner_adapt(0, 0, 0);
     remote_release();
     engine_stop();
     panel_shutdown();

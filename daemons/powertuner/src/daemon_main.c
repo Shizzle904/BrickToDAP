@@ -14,6 +14,7 @@
 #include "cJSON.h"
 #include "osd_render.h"
 #include "charge_limit.h"
+#include "adaptive.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -91,6 +92,11 @@ typedef struct {
     int           au_khz;
     int           au_cores;
     int           au_pid;
+    /* Adaptive clock: a switch on top of screen_on_preset, which stays the fallback */
+    int           adaptive;
+    int           ad_applied;       /* the adaptive clock owns the CPU right now */
+    int           ad_khz, ad_cores; /* what was last written */
+    AdState       ad;
     ChargeCfg     chg;
     int           chg_holding;      /* the charger is switched off by us */
     int           chg_broken;       /* hardware did not obey: leave it alone until restart */
@@ -112,6 +118,7 @@ static void load_power_conf(DaemonCtx *ctx) {
     if (!fp) return;
     ctx->has_custom_tune = 0;
     ctx->has_manual_uv = 0;
+    ctx->adaptive = 0;
     ctx->uv_tier = BP_UV_RECOMMENDED;
     ctx->custom_freq_step = 0;
     ctx->custom_cores = 4;
@@ -127,6 +134,8 @@ static void load_power_conf(DaemonCtx *ctx) {
             ctx->has_manual_uv = (val != 0);
         } else if (sscanf(line, "eco_mode=%d", &val) == 1) {
             if (val >= 0 && val < BP_ECO_COUNT) ctx->eco_mode = (BpEcoMode)val;
+        } else if (sscanf(line, "adaptive=%d", &val) == 1) {
+            ctx->adaptive = (val != 0);
         } else if (sscanf(line, "thermal_mode=%d", &val) == 1) {
             if (val >= 0 && val < BP_THERMAL_COUNT) ctx->thermal_mode = (BpThermalMode)val;
         } else if (sscanf(line, "custom_freq_step=%d", &val) == 1) {
@@ -168,10 +177,11 @@ static void save_charge_conf(const DaemonCtx *ctx) {
 
 static void write_powertuner_state_json(const DaemonCtx *ctx) {
     if (!ctx) return;
-    char buf[384];
+    char buf[512];
     int n = snprintf(buf, sizeof(buf),
                      "{\"preset\":%d,\"uv_tier\":%d,\"freq_step\":%d,\"cores\":%d,\"uv_steps\":%d,\"eco_mode\":%d,\"thermal_mode\":%d,"
-                     "\"charge_stop\":%d,\"charge_hold\":%d,\"charge_ok\":%d}\n",
+                     "\"charge_stop\":%d,\"charge_hold\":%d,\"charge_ok\":%d,"
+                     "\"adaptive\":%d,\"ad_active\":%d,\"ad_khz\":%d,\"ad_cores\":%d,\"ad_bump\":%d,\"xruns\":%d}\n",
                      (int)ctx->screen_on_preset,
                      (int)ctx->uv_tier,
                      bp_cpu_freq_get_step(),
@@ -181,7 +191,13 @@ static void write_powertuner_state_json(const DaemonCtx *ctx) {
                      (int)ctx->thermal_mode,
                      ctx->chg.stop_pct,
                      ctx->chg_holding,
-                     !ctx->chg_broken);
+                     !ctx->chg_broken,
+                     ctx->adaptive,
+                     ctx->ad_applied,
+                     ctx->ad_applied ? ctx->ad_khz : 0,
+                     ctx->ad_applied ? ctx->ad_cores : 0,
+                     ad_bump(&ctx->ad),
+                     ctx->ad.xruns);
     if (n > 0 && (size_t)n < sizeof(buf)) {
         (void)bi_write_file_atomic(PT_STATE_PATH, buf, (size_t)n);
     }
@@ -282,6 +298,7 @@ static int nearest_freq_step(int khz) {
 }
 
 static void apply_screen_on_tune(DaemonCtx *ctx) {
+    if (ctx->ad_applied) return;
     if (ctx->app_khz > 0) {
         int st = nearest_freq_step(ctx->app_khz);
         (void)bp_cpu_uv_set_steps(0);
@@ -322,7 +339,7 @@ static void save_power_conf(const DaemonCtx *ctx) {
         (void)mkdir(PT_CONF_SD_DIR, 0755);
         path = PT_CONF_SD_PATH;
     }
-    char data[360];
+    char data[380];
     int n;
     if (ctx->screen_on_preset == BP_TUNE_CUSTOM && ctx->has_custom_tune) {
         n = snprintf(data, sizeof(data),
@@ -337,6 +354,11 @@ static void save_power_conf(const DaemonCtx *ctx) {
                      (int)ctx->screen_on_preset, (int)ctx->uv_tier, (int)ctx->eco_mode, (int)ctx->thermal_mode);
     }
     if (n <= 0 || (size_t)n >= sizeof(data)) return;
+    if (ctx->adaptive) {
+        int m = snprintf(data + n, sizeof(data) - (size_t)n, "adaptive=1\n");
+        if (m <= 0 || (size_t)(n + m) >= sizeof(data)) return;
+        n += m;
+    }
     if (bi_write_file_atomic(path, data, (size_t)n) != 0 && strcmp(path, PT_CONF_TMP_PATH) != 0) {
         (void)bi_write_file_atomic(PT_CONF_TMP_PATH, data, (size_t)n);
     }
@@ -372,6 +394,7 @@ static void preset_base_floor(const DaemonCtx *ctx, int *out_khz, int *out_cores
 static void sync_screen_on_bt_floor(DaemonCtx *ctx, int force_check) {
     static time_t s_on_bt_mtime = 0;
     static off_t  s_on_bt_size  = -1;
+    if (ctx->ad_applied) return; /* adapt_step() takes the stream floor itself */
     struct stat bst;
     time_t mt = 0;
     off_t  sz = -1;
@@ -415,6 +438,10 @@ static void check_screen_eco(DaemonCtx *ctx, int bl) {
     static time_t s_bt_mtime = 0;
     static off_t  s_bt_size  = -1;
     int now_off = (bl == 0);
+    if (ctx->ad_applied) {
+        ctx->screen_is_off = now_off;
+        return;
+    }
     if (now_off && !ctx->screen_is_off) {
         ctx->screen_is_off = 1;
         ctx->bt_screen_on_boosted = 0;
@@ -502,6 +529,7 @@ static void set_audio_floor(DaemonCtx *ctx, int khz, int cores, int pid) {
     ctx->au_khz   = khz;
     ctx->au_cores = cores;
     bp_eco_set_audio_floor(khz, cores);
+    if (ctx->ad_applied) return;
     if (can_apply_tune_now(ctx)) {
         ctx->bt_screen_on_boosted = 0;
         apply_screen_on_tune(ctx);
@@ -512,8 +540,117 @@ static void set_audio_floor(DaemonCtx *ctx, int khz, int cores, int pid) {
     }
 }
 
+/* Validated undervolt points only; the clocks in between run at stock voltage */
+static int uv_tested_khz(int khz) {
+    return khz == 408000 || khz == 600000 || khz == 816000 || khz == 1200000 || khz == 2000000;
+}
+
+static void adapt_apply(DaemonCtx *ctx, int khz, int cores) {
+    int st = nearest_freq_step(khz);
+    (void)bp_cpu_uv_set_steps(0);      /* back to stock voltage before the clock moves */
+    bp_cpu_cores_set(cores);
+    bp_cpu_freq_set_step(st);
+    int real = bp_cpu_freq_step_khz(st);
+    if (uv_tested_khz(real)) {
+        int uv = bp_cpu_uv_steps_for_tier(real, ctx->uv_tier);
+        if (uv > 0) (void)bp_cpu_uv_set_steps(uv);
+    }
+}
+
+/* Hand the CPU back to the preset / eco / floor logic */
+static void adapt_release(DaemonCtx *ctx) {
+    ctx->ad_applied = 0;
+    ctx->ad.khz = ctx->ad.cores = 0;
+    ctx->bt_screen_on_boosted = 0;
+    if (ctx->screen_is_off && ctx->eco_mode != BP_ECO_OFF) {
+        bp_eco_apply_screen_off();
+    } else {
+        apply_screen_on_tune(ctx);
+        if (ctx->screen_on_preset == BP_TUNE_CUSTOM && !ctx->has_custom_tune) bp_tune_apply_preset(BP_TUNE_STOCK);
+        sync_screen_on_bt_floor(ctx, 1);
+    }
+    if (bp_thermal_get_mode() != ctx->thermal_mode) bp_thermal_set_mode(ctx->thermal_mode);
+    write_powertuner_state_json(ctx);
+}
+
+static void adapt_step(DaemonCtx *ctx) {
+    int khz = 0, cores = 0, on = 0;
+    /* A clock the user picked inside a player wins over the automatic one */
+    if (ctx->adaptive && ctx->app_khz <= 0) {
+        int dark = ctx->screen_is_off || bp_dim_is_active();
+        int bt_khz = 0, bt_cores = 0;
+        if (!bp_bt_stream_floor_check(&bt_khz, &bt_cores)) bt_khz = bt_cores = 0;
+        /* A player that only knows audio_floor keeps its floor */
+        if (ctx->au_khz > 0 && !ad_has_pid(&ctx->ad, ctx->au_pid)) {
+            if (ctx->au_khz > bt_khz)     bt_khz = ctx->au_khz;
+            if (ctx->au_cores > bt_cores) bt_cores = ctx->au_cores;
+        }
+        on = ad_step(&ctx->ad, dark, bt_khz, bt_cores, bp_now_ms(), &khz, &cores);
+    }
+    if (!on) {
+        if (ctx->ad_applied) adapt_release(ctx);
+        return;
+    }
+    if (!ctx->ad_applied) {
+        /* Eco keeps a saved copy of the old settings: give it back before writing our own */
+        bp_eco_restore_screen_on(ctx->screen_on_preset);
+        ctx->ad_applied = 1;
+        ctx->ad_khz = ctx->ad_cores = 0;
+    }
+    if (khz == ctx->ad_khz && cores == ctx->ad_cores) return;
+    ctx->ad_khz = khz;
+    ctx->ad_cores = cores;
+    adapt_apply(ctx, khz, cores);
+    write_powertuner_state_json(ctx);
+}
+
+static void set_adaptive(DaemonCtx *ctx, int on) {
+    ctx->adaptive = on != 0;
+    adapt_step(ctx);
+    save_power_conf(ctx);
+    write_powertuner_state_json(ctx);
+}
+
+/* Picking a preset anywhere turns the adaptive mode off */
+static void leave_adaptive(DaemonCtx *ctx) {
+    if (!ctx->adaptive && !ctx->ad_applied) return;
+    ctx->adaptive = 0;
+    if (ctx->ad_applied) adapt_release(ctx);
+}
+
+/* OSD preset list: the five presets, then the adaptive mode as one more entry */
+#define OSD_TUNE_ADAPTIVE ((int)BP_TUNE_COUNT)
+#define OSD_TUNE_CHOICES  (OSD_TUNE_ADAPTIVE + 1)
+
+static int osd_tune_index(const DaemonCtx *ctx) {
+    if (ctx->adaptive) return OSD_TUNE_ADAPTIVE;
+    int cur = (int)ctx->screen_on_preset;
+    return (cur < 0 || cur >= BP_TUNE_COUNT) ? 0 : cur;
+}
+
+static void osd_pick_tune(DaemonCtx *ctx, int idx) {
+    if (idx == OSD_TUNE_ADAPTIVE) {
+        ctx->app_khz = 0;
+        set_adaptive(ctx, 1);
+        return;
+    }
+    leave_adaptive(ctx);
+    ctx->screen_on_preset = (BpTunePreset)idx;
+    ctx->app_khz = 0;
+    ctx->has_custom_tune = 0;
+    ctx->has_manual_uv = 0;
+    (void)bp_cpu_uv_set_tier(ctx->uv_tier);
+    bp_tune_apply_preset(ctx->screen_on_preset);
+    ctx->thermal_mode = bp_thermal_get_mode();
+    save_power_conf(ctx);
+}
+
 /* A player that crashed or was killed cannot send its release */
 static void reap_app_tune(DaemonCtx *ctx) {
+    for (int i = 0; i < AD_SLOTS; i++) {
+        int pid = ctx->ad.decl[i].pid;
+        if (pid > 1 && kill((pid_t)pid, 0) != 0 && errno == ESRCH) ad_declare(&ctx->ad, pid, 0, 0, 0, 0);
+    }
     if (ctx->au_khz > 0 && kill((pid_t)ctx->au_pid, 0) != 0 && errno == ESRCH) {
         set_audio_floor(ctx, 0, 0, ctx->au_pid);
     }
@@ -572,6 +709,7 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         bu_lang_reload();
         if (bu_theme_reload_if_changed() > 0) osd_render_invalidate_fonts();
         load_power_conf(ctx);
+        ctx->ad_khz = 0; /* adaptive: write the clock again in case the UV tier changed */
         load_charge_conf(ctx);
         charge_tick(ctx);
         if (!ctx->screen_is_off) {
@@ -605,6 +743,7 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
     } else if (strncmp(line, "tune ", 5) == 0 || strncmp(line, "on_preset ", 10) == 0) {
         const char *sp = strchr(line, ' ');
         if (sp && parse_strict_int(sp + 1, &iv) == 0 && iv >= 0 && iv < BP_TUNE_COUNT) {
+            leave_adaptive(ctx);
             ctx->screen_on_preset = (BpTunePreset)iv;
             ctx->app_khz = 0;
             ctx->has_custom_tune = 0;
@@ -622,7 +761,8 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         if (parse_strict_int(line + 8, &iv) == 0 && iv >= 0 && iv < BP_UV_TIER_COUNT) {
             ctx->uv_tier = (BpUvTier)iv;
             ctx->has_manual_uv = 0;
-            if (!ctx->screen_is_off) {
+            ctx->ad_khz = 0; /* adaptive: write the clock again with the new tier */
+            if (!ctx->screen_is_off && !ctx->ad_applied) {
                 (void)bp_cpu_uv_set_tier(ctx->uv_tier);
                 ctx->custom_uv_steps = bp_cpu_uv_get_steps();
             }
@@ -630,6 +770,7 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         }
     } else if (strncmp(line, "uv ", 3) == 0) {
         if (parse_strict_int(line + 3, &iv) == 0 && iv >= 0 && iv <= bp_cpu_uv_max_steps()) {
+            leave_adaptive(ctx);
             if (!ctx->screen_is_off && bp_cpu_uv_set_steps(iv) == 0) {
                 ctx->screen_on_preset = BP_TUNE_CUSTOM;
                 ctx->has_custom_tune = 1;
@@ -648,10 +789,28 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
     } else if (strncmp(line, "audio_floor ", 12) == 0) {
         int khz = 0, cores = 0, pid = 0;
         if (sscanf(line + 12, "%d %d %d", &khz, &cores, &pid) == 3) set_audio_floor(ctx, khz, cores, pid);
+    } else if (strncmp(line, "adapt ", 6) == 0) {
+        int pid = 0, fg = 0, khz = 0, cores = 0;
+        if (sscanf(line + 6, "%d %d %d %d", &pid, &fg, &khz, &cores) == 4 && khz <= 2100000) {
+            ad_declare(&ctx->ad, pid, fg, khz, cores, bp_now_ms());
+        }
+    } else if (strncmp(line, "adapt_xrun ", 11) == 0) {
+        int pid = 0, count = 0;
+        if (sscanf(line + 11, "%d %d", &pid, &count) == 2 && count > 0 && count < 1000000) {
+            ad_xrun(&ctx->ad, pid, count, bp_now_ms());
+            write_powertuner_state_json(ctx);
+        }
+    } else if (strncmp(line, "adapt_boost ", 12) == 0) {
+        int khz = 0, ms = 0;
+        if (sscanf(line + 12, "%d %d", &khz, &ms) == 2 && khz <= 2000000) ad_boost(&ctx->ad, khz, ms, bp_now_ms());
+    } else if (strncmp(line, "adaptive ", 9) == 0) {
+        if (parse_strict_int(line + 9, &iv) == 0) set_adaptive(ctx, iv);
     } else if (strcmp(line, "check_screen") == 0) {
         int bl = bp_disp_get_brightness();
         check_screen_eco(ctx, bl);
-        if (!ctx->screen_is_off) {
+        if (ctx->ad_applied) {
+            /* adapt_step() runs right after the control pipe is drained */
+        } else if (!ctx->screen_is_off) {
             sync_screen_on_bt_floor(ctx, 1);
         } else if (ctx->eco_mode != BP_ECO_OFF) {
             bp_eco_apply_screen_off();
@@ -661,7 +820,9 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         if (parse_strict_int(line + 4, &iv) == 0 && iv >= 0 && iv < BP_ECO_COUNT) {
             ctx->eco_mode = (BpEcoMode)iv;
             bp_eco_set_mode(ctx->eco_mode);
-            if (ctx->eco_mode == BP_ECO_OFF && ctx->screen_is_off) {
+            if (ctx->ad_applied) {
+                /* kept for when the adaptive clock lets go */
+            } else if (ctx->eco_mode == BP_ECO_OFF && ctx->screen_is_off) {
                 bp_eco_restore_screen_on(ctx->screen_on_preset);
                 if (ctx->app_khz > 0 ||
                     (ctx->screen_on_preset == BP_TUNE_CUSTOM && ctx->has_custom_tune)) {
@@ -941,6 +1102,15 @@ static void build_overlay_rows(const DaemonCtx *ctx,
     rows[4].is_choice = 1;
     tune_disp_name(tp, ctx->uv_tier, rows[4].value, sizeof(rows[4].value));
     rows[4].tone = (tp == BP_TUNE_STOCK) ? 0 : 1;
+    if (ctx->adaptive) {
+        if (ctx->ad_applied) {
+            snprintf(rows[4].value, sizeof(rows[4].value), "%s · %dM×%d",
+                     bu_tr("自适应", "Adaptive"), ctx->ad_khz / 1000, ctx->ad_cores);
+        } else {
+            snprintf(rows[4].value, sizeof(rows[4].value), "%s", bu_tr("自适应", "Adaptive"));
+        }
+        rows[4].tone = 1;
+    }
 
     /* 5. SoC Undervolt Tier (Tested Conservative / Recommended / Aggressive) */
     int uvs = bp_cpu_uv_get_steps();
@@ -1095,16 +1265,7 @@ static void adjust_overlay_row(DaemonCtx *ctx, int idx, int delta, int is_press_
         break;
     }
     case 4: { /* SoC Undervolt Preset */
-        int cur = (int)ctx->screen_on_preset;
-        if (cur < 0 || cur >= BP_TUNE_COUNT) cur = 0;
-        ctx->screen_on_preset = (BpTunePreset)((cur + delta + BP_TUNE_COUNT) % BP_TUNE_COUNT);
-        ctx->app_khz = 0;
-        ctx->has_custom_tune = 0;
-        ctx->has_manual_uv = 0;
-        (void)bp_cpu_uv_set_tier(ctx->uv_tier);
-        bp_tune_apply_preset(ctx->screen_on_preset);
-        ctx->thermal_mode = bp_thermal_get_mode();
-        save_power_conf(ctx);
+        osd_pick_tune(ctx, (osd_tune_index(ctx) + delta + OSD_TUNE_CHOICES) % OSD_TUNE_CHOICES);
         break;
     }
     case 5: { /* SoC Undervolt Tier (Tested Off / Conservative / Recommended / Aggressive) */
@@ -1113,6 +1274,7 @@ static void adjust_overlay_row(DaemonCtx *ctx, int idx, int delta, int is_press_
         ctx->has_manual_uv = 0;
         int rc = bp_cpu_uv_set_tier(nxt);
         ctx->custom_uv_steps = bp_cpu_uv_get_steps();
+        ctx->ad_khz = 0; /* adaptive: adapt_step() writes clock and voltage again */
         save_power_conf(ctx);
         if (rc == 1) {
             osd_render_notice(bu_tr("已设降压挡位，选稳压预设后生效", "Tier saved; pick SoC preset to apply"), 1800);
@@ -1339,25 +1501,16 @@ static void open_row_subpopup(DaemonCtx *ctx, int row_idx, int *out_close_all) {
     }
     case 4: { /* SoC Undervolt Preset */
         char bufs[BP_TUNE_COUNT][64];
-        const char *opts[BP_TUNE_COUNT];
+        const char *opts[OSD_TUNE_CHOICES];
         for (int i = 0; i < BP_TUNE_COUNT; i++) {
             tune_disp_name((BpTunePreset)i, ctx->uv_tier, bufs[i], sizeof(bufs[i]));
             opts[i] = bufs[i];
         }
-        int cur = (int)ctx->screen_on_preset;
-        if (cur < 0 || cur >= BP_TUNE_COUNT) cur = 0;
+        opts[OSD_TUNE_ADAPTIVE] = bu_tr("自适应 (按应用负载)", "Adaptive (by app load)");
+        int cur = osd_tune_index(ctx);
         int ch = run_subpopup_menu(bu_tr("SoC 稳压预设 (含 tcs4838 降压)", "SoC Undervolt Presets"),
-                                   opts, BP_TUNE_COUNT, cur, cur, out_close_all);
-        if (ch >= 0) {
-            ctx->screen_on_preset = (BpTunePreset)ch;
-            ctx->app_khz = 0;
-            ctx->has_custom_tune = 0;
-            ctx->has_manual_uv = 0;
-            (void)bp_cpu_uv_set_tier(ctx->uv_tier);
-            bp_tune_apply_preset(ctx->screen_on_preset);
-            ctx->thermal_mode = bp_thermal_get_mode();
-            save_power_conf(ctx);
-        }
+                                   opts, OSD_TUNE_CHOICES, cur, cur, out_close_all);
+        if (ch >= 0) osd_pick_tune(ctx, ch);
         break;
     }
     case 5: { /* SoC Undervolt Tier (Tested Off / Conservative / Recommended / Aggressive) */
@@ -1378,6 +1531,7 @@ static void open_row_subpopup(DaemonCtx *ctx, int row_idx, int *out_close_all) {
             ctx->has_manual_uv = 0;
             int rc = bp_cpu_uv_set_tier(ctx->uv_tier);
             ctx->custom_uv_steps = bp_cpu_uv_get_steps();
+            ctx->ad_khz = 0; /* adaptive: adapt_step() writes clock and voltage again */
             save_power_conf(ctx);
             if (rc == 1) {
                 osd_render_notice(bu_tr("已设降压挡位，选稳压预设后生效", "Tier saved; pick SoC preset to apply"), 1800);
@@ -1877,6 +2031,7 @@ int main(int argc, char **argv) {
         }
 
         poll_ctl_fifo(&ctx);
+        adapt_step(&ctx);
 
         now = bp_now_ms();
         osd_render_tick(now);
@@ -1910,6 +2065,7 @@ int main(int argc, char **argv) {
     ctl_fifo_shutdown();
     bp_pmic_sampler_stop();
     charge_release(&ctx);
+    (void)bp_cpu_uv_set_steps(0);
     bp_tune_apply_preset(BP_TUNE_STOCK);
     bp_thermal_set_mode(BP_THERMAL_STOCK);
     (void)bp_pmic_set_chgled(BP_CHGLED_AUTO);

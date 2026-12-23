@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
+#include "brick_ipc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,7 @@ void process_event(const SDL_Event *e) {
     if (e->type == ev_base) { handle_cmd_code(e->user.code); return; }
     if (__atomic_load_n(&bg, __ATOMIC_ACQUIRE)) return;
     last_input = SDL_GetTicks();
+    bi_powertuner_adapt_boost(1200000, 1500); /* keeps the UI quick on the adaptive clock */
     if (dbg) {
         FILE *f = fopen("input.log", "a");
         if (f) {

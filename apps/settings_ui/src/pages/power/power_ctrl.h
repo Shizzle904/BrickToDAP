@@ -19,6 +19,7 @@ typedef struct {
     int           custom_freq_step;
     int           custom_cores;
     int           custom_uv_steps;
+    int           adaptive;        /* daemon picks the clock from app load; screen_on_preset is the fallback */
 } PowerConf;
 
 typedef struct {
@@ -55,6 +56,8 @@ int  power_ctrl_conf_save(const PowerConf *cfg);
 void power_ctrl_sync_persist_flag(void);
 
 void power_ctrl_apply_tune_preset(BpTunePreset p);
+void power_ctrl_apply_adaptive(void); /* needs the daemon */
+int  power_ctrl_get_adaptive(void);
 void power_ctrl_apply_eco_mode(BpEcoMode m);
 void power_ctrl_apply_thermal_mode(BpThermalMode m);
 void power_ctrl_set_cpu_freq_step(int step);

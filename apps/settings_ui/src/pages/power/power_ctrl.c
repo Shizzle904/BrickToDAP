@@ -260,6 +260,8 @@ void power_ctrl_conf_load(PowerConf *out) {
                 if (val >= 0 && val < BP_ECO_COUNT) cfg.eco_mode = (BpEcoMode)val;
             } else if (sscanf(line, "thermal_mode=%d", &val) == 1) {
                 if (val >= 0 && val < BP_THERMAL_COUNT) cfg.thermal_mode = (BpThermalMode)val;
+            } else if (sscanf(line, "adaptive=%d", &val) == 1) {
+                cfg.adaptive = (val != 0);
             } else if (sscanf(line, "has_manual_uv=%d", &val) == 1) {
                 cfg.has_manual_uv = (val != 0);
             } else if (sscanf(line, "custom_freq_step=%d", &val) == 1) {
@@ -300,6 +302,8 @@ void power_ctrl_conf_load(PowerConf *out) {
                 if (cJSON_IsNumber(jf) && jf->valueint >= 0) cfg.custom_freq_step = jf->valueint;
                 if (cJSON_IsNumber(jc) && jc->valueint >= 1 && jc->valueint <= 4) cfg.custom_cores = jc->valueint;
                 if (cJSON_IsNumber(ju) && ju->valueint >= 0) cfg.custom_uv_steps = ju->valueint;
+                cJSON *ja  = cJSON_GetObjectItemCaseSensitive(root, "adaptive");
+                if (cJSON_IsNumber(ja)) cfg.adaptive = (ja->valueint != 0);
                 cJSON *jmu = cJSON_GetObjectItemCaseSensitive(root, "has_manual_uv");
                 if (cJSON_IsBool(jmu)) cfg.has_manual_uv = cJSON_IsTrue(jmu) ? 1 : 0;
                 else if (cJSON_IsNumber(jmu)) cfg.has_manual_uv = (jmu->valueint != 0);
@@ -342,6 +346,11 @@ int power_ctrl_conf_save(const PowerConf *cfg) {
                      (int)c.screen_on_preset, (int)c.uv_tier, (int)c.eco_mode, (int)c.thermal_mode);
     }
     if (n <= 0 || (size_t)n >= sizeof(data)) return -1;
+    if (c.adaptive) {
+        int m = snprintf(data + n, sizeof(data) - (size_t)n, "adaptive=1\n");
+        if (m <= 0 || (size_t)(n + m) >= sizeof(data)) return -1;
+        n += m;
+    }
     int rc = bi_write_file_atomic(path, data, (size_t)n);
     if (rc != 0 && strcmp(path, PT_CONF_TMP_PATH) != 0) {
         rc = bi_write_file_atomic(PT_CONF_TMP_PATH, data, (size_t)n);
@@ -432,6 +441,7 @@ void power_ctrl_apply_tune_preset(BpTunePreset p) {
     if (p < 0 || p >= BP_TUNE_COUNT) return;
     g_conf.screen_on_preset = p;
     g_conf.has_custom_tune = 0;
+    g_conf.adaptive = 0;
     preset_defaults(p, g_conf.uv_tier, &g_conf.custom_freq_step, &g_conf.custom_cores, &g_conf.custom_uv_steps, &g_conf.thermal_mode);
     if (power_ctrl_powertuner_alive()) {
         (void)power_ctrl_conf_save(&g_conf);
@@ -443,6 +453,15 @@ void power_ctrl_apply_tune_preset(BpTunePreset p) {
     }
     power_ctrl_sync_persist_flag();
 }
+
+void power_ctrl_apply_adaptive(void) {
+    if (!power_ctrl_powertuner_alive()) return;
+    g_conf.adaptive = 1;
+    (void)power_ctrl_conf_save(&g_conf);
+    power_ctrl_sync_persist_flag();
+}
+
+int power_ctrl_get_adaptive(void) { return g_conf.adaptive; }
 
 void power_ctrl_apply_eco_mode(BpEcoMode m) {
     if (m < 0 || m >= BP_ECO_COUNT) return;
@@ -464,6 +483,7 @@ void power_ctrl_set_cpu_freq_step(int step) {
     if (step < 0) step = 0;
     if (power_ctrl_powertuner_alive()) {
         g_conf.screen_on_preset = BP_TUNE_CUSTOM;
+        g_conf.adaptive = 0;
         g_conf.has_custom_tune = 1;
         g_conf.custom_freq_step = step;
         g_conf.custom_uv_steps = (step > 0) ? bp_cpu_uv_steps_for_tier(bp_cpu_freq_step_khz(step), g_conf.uv_tier) : 0;
@@ -483,6 +503,7 @@ void power_ctrl_set_cpu_cores(int cores) {
     if (cores > 4) cores = 4;
     if (power_ctrl_powertuner_alive()) {
         g_conf.screen_on_preset = BP_TUNE_CUSTOM;
+        g_conf.adaptive = 0;
         g_conf.has_custom_tune = 1;
         g_conf.custom_cores = cores;
         (void)power_ctrl_conf_save(&g_conf);
@@ -501,6 +522,7 @@ int power_ctrl_set_cpu_uv_steps(int steps) {
     if (power_ctrl_powertuner_alive()) {
         if (steps > 0 && g_conf.custom_freq_step == 0) return -2;
         g_conf.screen_on_preset = BP_TUNE_CUSTOM;
+        g_conf.adaptive = 0;
         g_conf.has_custom_tune = 1;
         g_conf.has_manual_uv = 1;
         g_conf.custom_uv_steps = steps;

@@ -567,8 +567,19 @@ int main(int argc, char **argv) {
         {
             EngineAudioInfo fi;
             engine_get_audio_info(&fi);
-            platform_cpu_audio_floor(sn.valid && !sn.paused && !sn.ended
-                                         ? os_cpu_floor_khz(fi.os_out_mode, fi.os_filter) : 0);
+            int playing = sn.valid && !sn.paused && !sn.ended;
+            platform_cpu_audio_floor(playing ? os_cpu_floor_khz(fi.os_out_mode, fi.os_filter) : 0);
+            /* Adaptive clock: what this process needs right now (the daemon ignores it unless on) */
+            int need_khz = 0, need_cores = 0;
+            if (playing) {
+                os_adaptive_need(fi.os_out_mode, fi.os_filter, engine_tube_active(), fi.src_sample_rate,
+                                 &need_khz, &need_cores);
+            } else if (!bg) {
+                need_khz = 408000;
+                need_cores = 2;
+            }
+            bi_powertuner_adapt(need_khz, need_cores, !bg);
+            bi_powertuner_adapt_xruns(engine_underruns());
         }
         sleep_tick(now);
         seek_commit_if_due(now);
@@ -580,6 +591,7 @@ int main(int argc, char **argv) {
         resume_tick();
         int track_chg = __atomic_exchange_n(&g_track_changed, 0, __ATOMIC_ACQ_REL);
         publish_sonata_ipc(&sn, (uint64_t)now, track_chg);
+        if (track_chg) bi_powertuner_adapt_boost(1608000, 2000);
         if (!bg) {
             static Uint32 s_last_theme_chk = 0;
             if ((now - s_last_theme_chk) >= 1000u) {
