@@ -38,7 +38,9 @@ off() {
     for a in $ATTRS; do cat "$SAVE/$(echo $a | tr / _)" > $G/$a; done
     for f in $(cat $SAVE/links); do [ -e $CFG/$f ] || ln -s $G/functions/$f $CFG/$f; done
     for m in usb_f_uac2 usb_f_brick_keys; do grep -q "^$m " /proc/modules && rmmod $m; done
-    [ -n "$(cat $SAVE/udc)" ] && cat $SAVE/udc > $G/UDC
+    grep -q ffs.adb $SAVE/links && ! pidof adbd > /dev/null && /etc/init.d/adbd start 2>/dev/null
+    # adbd binds the gadget itself, sometimes before this line does.
+    [ -n "$(cat $G/UDC)" ] || cat $SAVE/udc > $G/UDC
     case "$(cat $SAVE/mode)" in
         dock) /usr/trimui/bin/usb_dock.sh ;;
         host) /usr/trimui/bin/usb_host.sh ;;
@@ -65,7 +67,8 @@ on() {
     mkdir -p $SAVE
     for a in $ATTRS; do cat $G/$a > "$SAVE/$(echo $a | tr / _)"; done
     for l in $CFG/*; do [ -L "$l" ] && echo "${l##*/}"; done > $SAVE/links
-    cat $G/UDC > $SAVE/udc
+    # Not what is bound now: right after an "off" adbd may not have taken the port back yet.
+    echo "$UDC" > $SAVE/udc
     usb_mode > $SAVE/mode
     : > $SAVE/ready
 
