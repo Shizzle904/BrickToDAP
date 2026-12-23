@@ -2,6 +2,7 @@
 
     python tools/devtest/screenoff.py pcm     built-in output, nothing to plug in (about 12 min)
     python tools/devtest/screenoff.py dsd     USB DAC plugged in (about 20 min, estimate)
+    python tools/devtest/screenoff.py bt      Bluetooth headphones connected (about 8 min, estimate)
 
 An isolated Sonata plays generated tones from /tmp; the user's library and settings are not touched.
 The powertuner daemon is stopped for the run so that this script is the only one setting the clock
@@ -26,8 +27,10 @@ OPP = (408000, 600000, 816000, 1008000, 1200000, 1416000, 1608000, 1800000, 2000
 T = "/tmp/screenoff"
 APP = core.SD + "/Apps/SonataBrick"
 CONF = core.SYS + "/power.conf"
+INPUT_CONF = core.SYS + "/input.conf"
 CPUS = "/sys/devices/system/cpu"
 MIN_CORES = 2
+USB_VOLUME = "amixer -c1 cset name='PCM Playback Volume'"  # a DAC may be on somebody's ears
 RUN_S, SOAK_S, SETTLE_S = 40, 60, 6
 
 # name, os_out, os_filter (os_engine.h), source rate, bits, starting clock, cores (the adaptive table)
@@ -38,12 +41,19 @@ PCM = (
     ("PCM Gauss 44.1k", 1, 9, 44100, 16, 600000, 2),
     ("原始 192k", 0, 5, 192000, 24, 816000, 2),
 )
-DSD = (
-    ("DSD64 SoXR", 2, 5, 44100, 16, 1008000, 4),
-    ("DSD64-EC SoXR", 3, 5, 44100, 16, 1200000, 4),
-    ("DSD128 SoXR", 4, 5, 44100, 16, 1416000, 4),
-    ("DSD128-EC SoXR", 5, 5, 44100, 16, 1800000, 4),
-    ("DSD256", 6, 5, 44100, 16, 2000000, 4),
+DSD = (  # filter 11: the direct path the DSD presets use
+    ("DSD64 直通", 2, 11, 44100, 16, 816000, 3),
+    ("DSD64-EC 直通", 3, 11, 44100, 16, 1008000, 3),
+    ("DSD128 直通", 4, 11, 44100, 16, 1200000, 3),
+    ("DSD128-EC 直通", 5, 11, 44100, 16, 1608000, 3),
+    ("DSD256 直通", 6, 11, 44100, 16, 2000000, 4),
+)
+
+
+BT = (
+    ("蓝牙 原始 44.1k", 0, 5, 44100, 16, 600000, 2),
+    ("蓝牙 PCM SoXR 44.1k", 1, 5, 44100, 16, 600000, 2),
+    ("蓝牙 原始 192k", 0, 5, 192000, 24, 816000, 2),
 )
 
 
@@ -96,7 +106,25 @@ def clock_is(dev, khz, cores):
     return got[:1] == [str(khz)] and got[1:4].count("1") == cores - 1 and len(got) == 4
 
 
-def playing(dev):
+def backlight(dev):
+    got = re.search(r"backlight\(\s*(\d+)\)", dev.out("grep backlight /sys/class/disp/disp/attr/sys; true"))
+    return int(got.group(1)) if got else None
+
+
+def tracks_started(log):
+    return log.count("] track: ")
+
+
+def bt_position(dev):
+    got = re.search(r'"position_ms":(\d+)', dev.read("/tmp/vibe_state.json") or "")
+    return int(got.group(1)) if got else None
+
+
+def playing(dev, by_position=False):
+    if by_position:  # Bluetooth and direct USB DSD have no ALSA hw_ptr to watch
+        first = bt_position(dev)
+        time.sleep(1.5)
+        return first is not None and bt_position(dev) != first
     cmd = "grep -h hw_ptr /proc/asound/card*/pcm*p/sub*/status 2>/dev/null"
     first = dev.out(cmd)
     time.sleep(1.5)
@@ -112,9 +140,9 @@ class Player:
     def stop(self):
         self.dev.sh(f"p=$(cat {T}/pid 2>/dev/null) && kill $p 2>/dev/null; sleep 2; rm -f {T}/pid /tmp/vibe.ui")
 
-    def start(self, os_out, os_filter, track):
+    def start(self, os_out, os_filter, track, usb):
         self.stop()
-        own = {"os_out_mode": os_out, "os_filter": os_filter, "os_mult": 2, "cpu_mode": 0, "eco_mode": 0,
+        own = {"usb_link_enabled": int(usb), "os_out_mode": os_out, "os_filter": os_filter, "os_mult": 2, "cpu_mode": 0, "eco_mode": 0,
                "keep_awake": 1, "led": 0, "lrc_view": 0}
         kept = [l for l in self.base.splitlines() if l.split("=")[0] not in own]
         cfg = "\n".join(kept + [f"{k}={v}" for k, v in own.items()]) + "\n"
@@ -124,7 +152,7 @@ class Player:
         self.dev.check(
             f"cd {T}/app && rm -f audio.log audio.log.old && touch /tmp/vibe.ui && "
             f"export LD_LIBRARY_PATH=/usr/trimui/lib:{APP}/lib SDL_NOMOUSE=1 BRICK_FONT_DIR={core.SD}/System/fonts "
-            f"BRICK_THEME_DIR={core.SYS}/themes BRICK_CONFIG_DIR={T}/cfg MUSIC_DIR={T}/music; "
+            f"BRICK_THEME_DIR={core.SYS}/themes BRICK_CONFIG_DIR={T}/cfg MUSIC_DIR={track.rsplit('/', 1)[0]}; "
             f"{APP}/vibe > app.log 2>&1 < /dev/null & echo $! > {T}/pid", "start test player")
         time.sleep(6)
 
@@ -132,24 +160,48 @@ class Player:
         return self.dev.read(f"{T}/app/audio.log") or ""
 
 
-def measure(dev, player, khz, cores, seconds):
-    """True = played the whole time without an underrun at exactly this clock."""
+def measure(dev, player, khz, cores, seconds, by_position=False):
+    """True = played the whole time, screen off, without an underrun at exactly this clock."""
     set_clock(dev, khz, cores)
     time.sleep(SETTLE_S)
-    before = underruns(player.log())
-    ok = playing(dev)
-    end = time.time() + seconds
-    while ok and time.time() < end:
-        time.sleep(8)
-        if not clock_is(dev, khz, cores):
-            raise core.DevError(f"something else changed the clock during {khz // 1000} MHz x {cores}")
-        ok = playing(dev) and underruns(player.log()) == before
-    lost = underruns(player.log()) - before
-    print(f"    {khz // 1000:4d} MHz x {cores}: {'通过' if ok and not lost else f'断音 {lost}'}", flush=True)
-    return ok and not lost
+    for _ in range(3):
+        log = player.log()
+        started, before = tracks_started(log), underruns(log)
+        ok = playing(dev, by_position)
+        end = time.time() + seconds
+        while ok and time.time() < end:
+            time.sleep(8)
+            if not clock_is(dev, khz, cores):
+                raise core.DevError(f"something else changed the clock during {khz // 1000} MHz x {cores}")
+            if backlight(dev) != 0:
+                raise core.DevError("屏幕亮了，熄屏数据不可信")
+            ok = playing(dev, by_position) and underruns(player.log()) == before
+        time.sleep(3)  # the player logs a track change just after the underrun it causes
+        log = player.log()
+        if tracks_started(log) != started:
+            print(f"    {khz // 1000:4d} MHz x {cores}: 测量中换曲，重测", flush=True)
+            continue
+        lost = underruns(log) - before
+        print(f"    {khz // 1000:4d} MHz x {cores}: {'通过' if ok and not lost else f'断音 {lost}'}", flush=True)
+        return ok and not lost
+    raise core.DevError("连续三次在测量中换曲")
 
 
-def run(dev, setups):
+def on_card(dev, card):
+    return "RUNNING" in dev.out(f"cat /proc/asound/card{card}/pcm0p/sub0/status 2>/dev/null; true")
+
+
+def routed(dev, usb, bt):
+    """Is the sound going where this run means it to?"""
+    if bt:
+        routes = re.findall(r"SDL driver=.*? route=(\d+)", dev.read(f"{T}/app/app.log") or "")
+        return bool(routes) and routes[-1] == "3"
+    if usb:  # the player drives the DAC itself, taking it away from ALSA
+        return "[USB-DSD] Opened" in (dev.read(f"{T}/app/app.log") or "") or on_card(dev, 1)
+    return on_card(dev, 0)
+
+
+def run(dev, setups, usb, bt=False):
     if playing(dev):
         raise core.DevError("掌机正在放声音，先停下再测")
     if dev.sh("pidof vibe kikoeru jellyfin brick_dac >/dev/null")[0] == 0:
@@ -159,10 +211,20 @@ def run(dev, setups):
         raise core.DevError("BrickToDAP 桌面没有在运行")
     desk = desk[0]
     volume = dev.out("amixer -c0 cget name='digital volume' | sed -n 's/.*: values=//p'")
+    usb_volume = dev.out("amixer -c1 cget name='PCM Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p'; true")
+    if usb and not usb_volume:
+        raise core.DevError("没有检测到小尾巴")
     conf = dev.read(CONF)
     base = dev.read(f"{APP}/settings.cfg") or ""
     buttons = (dev.read(f"{APP}/buttons.ini") or "") + "\naudio_log=1\n"
-    restore = (f"sh {PT_SH} restart; kill -CONT {desk}; amixer -c0 cset name='digital volume' {volume} >/dev/null")
+    idle = dev.out("pidof brick_idle; true")  # it would dim the panel on its own
+    keys = dev.read(INPUT_CONF)
+    if conf is None or keys is None:
+        raise core.DevError("读不到电源或按键设置")
+    restore = (f"cp {T}/power.conf.orig {CONF}; cp {T}/input.conf.orig {INPUT_CONF}; sh {PT_SH} restart; "
+               f"kill -CONT {desk} {idle}; amixer -c0 cset name='digital volume' {volume} >/dev/null")
+    if usb_volume:
+        restore += f"; {USB_VOLUME} {usb_volume} >/dev/null"
     results = []
     dog = None
     dark = False
@@ -171,47 +233,54 @@ def run(dev, setups):
         dev.mkdir(f"{T}/app")
         dev.mkdir(f"{T}/cfg")
         dev.put_verified(buttons.encode(), f"{T}/app/buttons.ini")
+        dev.put_verified(conf.encode(), f"{T}/power.conf.orig")
+        dev.put_verified(keys.encode(), f"{T}/input.conf.orig")
         tracks = {}
-        for rate, bits, secs in sorted({(s[3], s[4], 60 if s[3] > 48000 else 120) for s in setups}):
+        for rate, bits, secs in sorted({(s[3], s[4], 150 if s[3] > 48000 else 360) for s in setups}):
             tracks[rate] = f"{T}/music/tone{rate}/tone.wav"
             dev.put_verified(tone(rate, bits, secs), tracks[rate])
         dog = dev.out(f"(sleep 3600; {restore}) >/dev/null 2>&1 < /dev/null & echo $!")
-        dev.check(f"kill -STOP {desk}; amixer -c0 cset name='digital volume' 0 >/dev/null", "pause desktop, mute")
+        dev.check(f"kill -STOP {desk} {idle}; amixer -c0 cset name='digital volume' 0 >/dev/null", "pause desktop, mute")
+        if usb_volume:
+            dev.check(f"{USB_VOLUME} 40 >/dev/null", "lower the DAC volume")
+        # The stopped desktop still holds the power key, so F1 turns the panel off and SELECT wakes it
+        f1 = re.sub(r"(?m)^f1_action\s*=.*$", "f1_action = screen_off", keys)
+        dev.put_verified(f1.encode(), INPUT_CONF)
         pt_send(dev, "tune 0")  # stock clock and voltage before the daemon goes away
         time.sleep(2)
         dev.check(f"sh {PT_SH} stop", "stop daemon", timeout=30)
         for name, os_out, os_filter, rate, bits, khz, cores in setups:
             print(f">>> {name}", flush=True)
             set_clock(dev, 2000000, 4)
-            player.start(os_out, os_filter, tracks[rate])
+            player.start(os_out, os_filter, tracks[rate], usb)
             core.press(dev, "start", "vibe")
             time.sleep(4)
-            mode = re.findall(r"track plan: .*? mode=(\d+)", player.log())
-            if not playing(dev) or not mode or int(mode[-1]) != os_out:
+            mode = re.findall(r"track plan: .*? mode=(\d+)", dev.read(f"{T}/app/app.log") or "")
+            if not playing(dev, bt or usb) or not routed(dev, usb, bt) or not mode or int(mode[-1]) != os_out:
                 results.append((name, f"跳过：没有按这个组合播放（mode={mode[-1:] or '无'}）"))
                 continue
-            core.press(dev, "power", "vibe")
+            core.press(dev, "f1", "vibe")
             dark = True
-            found = search(lambda k, c: measure(dev, player, k, c, RUN_S), khz, cores)
-            while found and not measure(dev, player, found[0], found[1], SOAK_S):
+            time.sleep(2)
+            if backlight(dev) != 0:
+                raise core.DevError(f"屏幕没有熄灭（背光 {backlight(dev)}）")
+            found = search(lambda k, c: measure(dev, player, k, c, RUN_S, bt or usb), khz, cores)
+            while found and not measure(dev, player, found[0], found[1], SOAK_S, bt or usb):
                 up = OPP.index(found[0]) + 1
                 found = (OPP[up], found[1]) if up < len(OPP) else None
             results.append((name, f"{found[0] // 1000} MHz x {found[1]}（表内起点 {khz // 1000} x {cores}）"
                             if found else "最高频仍断音"))
-            core.press(dev, "power", "vibe")
+            core.press(dev, "select", "vibe")
             dark = False
     finally:
         # Each step on its own: a failure in one must not leave the daemon or the desktop stopped
-        try:
-            if dark:
-                core.press(dev, "power", "vibe")  # light the panel again while the player still runs
-            player.stop()
-            if conf is not None:
-                dev.put_verified(conf.encode(), CONF)
-            set_clock(dev, 2000000, 4)
-        except core.DevError as e:
-            print(f"收尾时出错: {e}")
-        dev.check(restore, "restore", timeout=60)
+        steps = [lambda: core.press(dev, "select", "vibe")] if dark else []  # wake while the player runs
+        steps += [player.stop, lambda: set_clock(dev, 2000000, 4), lambda: dev.check(restore, "restore", timeout=60)]
+        for step in steps:
+            try:
+                step()
+            except core.DevError as e:
+                print(f"收尾时出错: {e}")
         if dog:
             dev.sh(f"kill {int(dog)} 2>/dev/null")
         for name, value in results:
@@ -220,8 +289,9 @@ def run(dev, setups):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("pcm", "dsd"))
-    run(core.SshDevice(), PCM if ap.parse_args().what == "pcm" else DSD)
+    ap.add_argument("what", choices=("pcm", "dsd", "bt"))
+    what = ap.parse_args().what
+    run(core.SshDevice(), {"pcm": PCM, "dsd": DSD, "bt": BT}[what], what == "dsd", what == "bt")
 
 
 if __name__ == "__main__":
