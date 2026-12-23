@@ -22,6 +22,11 @@ int main(void) {
     assert(!strcmp(node, "player0"));
     assert(!bt_parse_player_node("<node><node name=\"sep1\"/></node>", node, sizeof(node)));
 
+    assert(bt_parse_addressed_player("method return\n   variant       object path \"/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/player12\"\n",
+                                     node, sizeof(node)) && !strcmp(node, "player12"));
+    assert(!bt_parse_addressed_player("   variant  object path \"/org/bluez/hci0/dev_AA/player1;reboot\"\n", node, sizeof(node)));
+    assert(!bt_parse_addressed_player("Error org.freedesktop.DBus.Error.InvalidArgs: No such property\n", node, sizeof(node)));
+
     BtTrack t;
     bt_parse_player("method return time=1.0 sender=:1.3\n"
                     "   array [\n"
@@ -51,6 +56,15 @@ int main(void) {
     assert(!strcmp(t.title, "Say \"Hi\" 晚风") && t.artist[0] == '\0');
     bt_parse_player("Error org.freedesktop.DBus.Error.UnknownObject\n", &t);
     assert(t.status[0] == '\0');
+
+    /* A title longer than a screen line, and one with a line break in it: neither is lost. */
+    static char reply[2048], longer[700];
+    memset(longer, 'x', sizeof(longer) - 1);
+    snprintf(reply, sizeof(reply), "         string \"Title\"\n         variant  string \"%s\"\n      )\n"
+                                   "         string \"Artist\"\n         variant  string \"two\nlines\"\n      )\n"
+                                   "         string \"Duration\"\n         variant  uint32 5\n      )\n", longer);
+    bt_parse_player(reply, &t);
+    assert(strlen(t.title) == sizeof(t.title) - 1 && !strcmp(t.artist, "two lines") && t.duration_ms == 5);
 
     printf("[PASS] test_btparse\n");
     return 0;

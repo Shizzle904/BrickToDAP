@@ -49,6 +49,20 @@ int bt_parse_pcm_info(const char *info, char *codec, int codec_cap) {
     return rate >= 8000 && rate <= 192000 ? rate : 0;
 }
 
+/* `object path "/org/bluez/hciX/dev_.../playerN"`; only the last part is returned. */
+int bt_parse_addressed_player(const char *reply, char *out, int cap) {
+    const char *p = strstr(reply, "object path \"");
+    const char *end = p ? strchr(p + 13, '"') : NULL;
+    if (!end) return 0;
+    const char *name = end;
+    while (name > p + 13 && name[-1] != '/') name--;
+    if (end - name <= 6 || strncmp(name, "player", 6) != 0) return 0;
+    for (const char *d = name + 6; d < end; d++) if (!isdigit((unsigned char)*d)) return 0;
+    if (end - name >= cap) return 0;
+    snprintf(out, (size_t)cap, "%.*s", (int)(end - name), name);
+    return 1;
+}
+
 int bt_parse_player_node(const char *xml, char *out, int cap) {
     const char *p = strstr(xml, "<node name=\"player");
     if (!p) return 0;
@@ -59,42 +73,50 @@ int bt_parse_player_node(const char *xml, char *out, int cap) {
     return 1;
 }
 
-/* `string "..."`: everything between the first and the last quote of the line. */
-static void quoted(const char *line, char *out, size_t cap) {
-    const char *a = strchr(line, '"'), *b = strrchr(line, '"');
-    if (!a || b <= a) { out[0] = '\0'; return; }
-    size_t n = (size_t)(b - a - 1);
+/* dbus-send prints a string value as it is, so it may be long or hold line breaks. It ends at the
+ * quote that closes its dict entry: the next line is ")". Returns where to go on reading. */
+static const char *value_string(const char *open, char *out, size_t cap) {
+    const char *a = open + 1, *b = a;
+    while ((b = strchr(b, '"')) != NULL) {
+        const char *q = b + 1;
+        q += strspn(q, " \t\r\n");
+        if (*q == ')' || !*q) break;
+        b++;
+    }
+    size_t n = b ? (size_t)(b - a) : 0;
     if (n >= cap) {             /* cut on a UTF-8 character boundary */
         n = cap - 1;
-        while (n > 0 && ((unsigned char)a[1 + n] & 0xC0) == 0x80) n--;
+        while (n > 0 && ((unsigned char)a[n] & 0xC0) == 0x80) n--;
     }
-    memcpy(out, a + 1, n);
+    for (size_t i = 0; i < n; i++) out[i] = a[i] == '\n' || a[i] == '\r' ? ' ' : a[i];
     out[n] = '\0';
+    return b ? b + 1 : NULL;
 }
 
 void bt_parse_player(const char *reply, BtTrack *t) {
     memset(t, 0, sizeof(*t));
     char key[32] = "";
     for (const char *p = reply; p && *p;) {
-        const char *end = strchr(p, '\n');
-        int len = end ? (int)(end - p) : (int)strlen(p);
-        char line[512];
-        if (len >= (int)sizeof(line)) len = (int)sizeof(line) - 1;
-        memcpy(line, p, (size_t)len);
-        line[len] = '\0';
+        const char *s = p + strspn(p, " \t");
+        const char *end = strchr(s, '\n');
         p = end ? end + 1 : NULL;
 
-        char *s = line + strspn(line, " \t");
-        if (strncmp(s, "string \"", 8) == 0) {
-            quoted(s, key, sizeof(key));
+        if (strncmp(s, "string \"", 8) == 0) {             /* a dictionary key */
+            const char *q = strchr(s + 8, '"');
+            int n = q ? (int)(q - (s + 8)) : 0;
+            snprintf(key, sizeof(key), "%.*s", n, s + 8);
         } else if (strncmp(s, "variant", 7) == 0) {
             s += 7;
             s += strspn(s, " \t");
-            if (strncmp(s, "string ", 7) == 0) {
-                if (!strcmp(key, "Status")) quoted(s, t->status, sizeof(t->status));
-                else if (!strcmp(key, "Title")) quoted(s, t->title, sizeof(t->title));
-                else if (!strcmp(key, "Artist")) quoted(s, t->artist, sizeof(t->artist));
-                else if (!strcmp(key, "Album")) quoted(s, t->album, sizeof(t->album));
+            if (strncmp(s, "string \"", 8) == 0) {
+                char *dst = NULL;
+                size_t cap = 0;
+                if (!strcmp(key, "Status")) { dst = t->status; cap = sizeof(t->status); }
+                else if (!strcmp(key, "Title")) { dst = t->title; cap = sizeof(t->title); }
+                else if (!strcmp(key, "Artist")) { dst = t->artist; cap = sizeof(t->artist); }
+                else if (!strcmp(key, "Album")) { dst = t->album; cap = sizeof(t->album); }
+                char skip[1];
+                p = value_string(s + 7, dst ? dst : skip, dst ? cap : sizeof(skip));
             } else if (strncmp(s, "uint32 ", 7) == 0) {
                 unsigned v = (unsigned)strtoul(s + 7, NULL, 10);
                 if (v == 0xFFFFFFFFu) v = 0;            /* AVRCP "unknown" */
