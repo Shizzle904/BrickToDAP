@@ -271,6 +271,8 @@ void bi_powertuner_adapt_boost(int khz, int ms);
 /* What the running daemon currently has applied (BpTunePreset / BpEcoMode values). The CPU settings belong
  * to the daemon, so a UI must not show its own process-local bp_*_get_*() while this succeeds.
  * Returns 0 on success; -1 (outputs untouched) when the daemon is not running or publishes no state. */
+/* 1 = the adaptive clock is switched on, 0 = off, -1 = no daemon that has it */
+int bi_powertuner_adaptive_read(void);
 int bi_powertuner_state_read(int *preset, int *eco_mode);
 int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path, int duration_ms);
 

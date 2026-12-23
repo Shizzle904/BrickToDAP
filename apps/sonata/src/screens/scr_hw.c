@@ -288,6 +288,12 @@ static void apply_power_eco(EcoMode next) {
 
 static void apply_power_cpu(CpuMode next) {
     char msg[120];
+    if (next == CPU_MODE_COUNT) { /* the extra entry */
+        platform_cpu_enable_adaptive();
+        settings_save();
+        ui_toast(TR("已开启自适应降频（整机生效）", "Adaptive clock on (system-wide)"));
+        return;
+    }
     platform_cpu_set_mode(next);
     settings_save();
     if (os_check_tier_deficit(g_os_out_mode, g_os_filter, NULL, NULL, NULL, NULL)) {
@@ -343,17 +349,19 @@ static void step_power_item(int idx, int d, int is_a_press) {
             apply_power_eco(next);
         }
         break;
-    case 4:
+    case 4: {
+        const char *opts[CPU_MODE_COUNT + 1];
+        int n = CPU_MODE_COUNT;
+        for (int i = 0; i < CPU_MODE_COUNT; i++) opts[i] = platform_cpu_mode_label((CpuMode)i);
+        if (platform_cpu_can_enable_adaptive()) opts[n++] = TR("开启自适应降频（整机）", "Turn on adaptive (system)");
         if (is_a_press) {
-            const char *opts[CPU_MODE_COUNT];
-            for (int i = 0; i < CPU_MODE_COUNT; i++) opts[i] = platform_cpu_mode_label((CpuMode)i);
             opt_popup_open(HWPOP_CPU, TR("亮屏 CPU 性能档位", "Bright-Screen CPU Mode"),
-                           opts, CPU_MODE_COUNT, (int)platform_cpu_get_mode());
+                           opts, n, (int)platform_cpu_get_mode());
         } else {
-            CpuMode next = (CpuMode)(((int)platform_cpu_get_mode() + d + CPU_MODE_COUNT) % CPU_MODE_COUNT);
-            apply_power_cpu(next);
+            apply_power_cpu((CpuMode)(((int)platform_cpu_get_mode() + d + n) % n));
         }
         break;
+    }
     case 5:
         if (!platform_cpu_uv_available()) {
             ui_toast(TR("未检测到 tcs4838 降压接口", "tcs4838 undervolt unavailable"));

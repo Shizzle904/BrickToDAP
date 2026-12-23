@@ -59,6 +59,9 @@ void platform_cpu_audio_floor(int need_khz); /* CPU the running playback needs, 
 void        platform_cpu_set_mode(CpuMode mode);
 CpuMode     platform_cpu_get_mode(void);
 const char *platform_cpu_mode_label(CpuMode mode);
+/* Offered as one more entry after the modes while the system-wide adaptive clock is off */
+int         platform_cpu_can_enable_adaptive(void);
+void        platform_cpu_enable_adaptive(void);
 int         platform_cpu_applied_mhz(void);
 
 /* CPU independent undervolting (tcs4838 @ 6-0041 REG 0x00, 12.5 mV/step) */

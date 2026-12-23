@@ -895,6 +895,17 @@ int bi_powertuner_state_read(int *preset, int *eco_mode) {
     return 0;
 }
 
+int bi_powertuner_adaptive_read(void) {
+    char p[BI_MAX_PATH], buf[512];
+    int pid = 0, on = 0;
+    make_rt_path(p, sizeof(p), "powertuner_daemon.pid");
+    if (read_int_file(p, &pid) != 0 || !pid_alive_in_proc(pid, "powertuner")) return -1;
+    make_rt_path(p, sizeof(p), "powertuner_state.json");
+    if (bi_read_file_cached(p, NULL, buf, sizeof(buf), NULL) != 0) return -1;
+    if (json_uint(buf, "\"adaptive\"", &on) != 0) return -1; /* a daemon without the adaptive clock */
+    return on != 0;
+}
+
 int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path, int duration_ms) {
     char p[BI_MAX_PATH];
     make_rt_path(p, sizeof(p), "trimui_osd/osd_toast_msg");

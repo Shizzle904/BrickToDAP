@@ -379,14 +379,45 @@ CpuMode platform_cpu_get_mode(void) {
     return g_cpu_mode;
 }
 
+/* "System Default" means little on its own: say what the system is set to */
+static const char *system_default_label(void) {
+    static char buf[64];
+    int preset = -1, eco = 0;
+    const char *now_is = NULL;
+    if (bi_powertuner_adaptive_read() == 1) {
+        now_is = TR("自适应", "Adaptive");
+    } else if (bi_powertuner_state_read(&preset, &eco) == 0) {
+        switch (preset) {
+        case BP_TUNE_STOCK:     now_is = TR("原厂", "Stock"); break;
+        case BP_TUNE_ULTRA_ECO: now_is = "600M"; break;
+        case BP_TUNE_RETRO:     now_is = "1.2G"; break;
+        case BP_TUNE_BALANCED:  now_is = "1.6G"; break;
+        case BP_TUNE_FULL_PERF: now_is = "2.0G"; break;
+        case BP_TUNE_CUSTOM:    now_is = TR("自定义", "Custom"); break;
+        default: break;
+        }
+    }
+    if (!now_is) return TR("系统默认", "System Default");
+    snprintf(buf, sizeof(buf), "%s (%s)", TR("系统默认", "System Default"), now_is);
+    return buf;
+}
+
+int platform_cpu_can_enable_adaptive(void) { return bi_powertuner_adaptive_read() == 0; }
+
+/* Adaptive is a system-wide setting; the player then has to stay out of its way */
+void platform_cpu_enable_adaptive(void) {
+    platform_cpu_set_mode(CPU_MODE_DEFAULT);
+    (void)bi_powertuner_send_cmd("adaptive 1");
+}
+
 const char *platform_cpu_mode_label(CpuMode mode) {
     switch (mode) {
-    case CPU_MODE_DEFAULT:   return TR("系统默认", "System Default");
+    case CPU_MODE_DEFAULT:   return system_default_label();
     case CPU_MODE_ULTRA_LOW: return TR("极度省电 600M", "Ultra Low 600M");
     case CPU_MODE_LOW:       return TR("省电降温 816M", "Low Power 816M");
     case CPU_MODE_BALANCED:  return TR("均衡模式 1.2G", "Balanced 1.2G");
     case CPU_MODE_PERF:      return TR("高性能 (最高频)", "Performance (Max)");
-    default:                 return TR("系统默认", "System Default");
+    default:                 return system_default_label();
     }
 }
 

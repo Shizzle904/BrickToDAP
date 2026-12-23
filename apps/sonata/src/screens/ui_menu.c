@@ -971,6 +971,12 @@ static void menu_apply_choice(int id, int val) {
         break;
     }
     case M_CPU: {
+        if (val == CPU_MODE_COUNT) {
+            platform_cpu_enable_adaptive();
+            settings_save();
+            ui_toast(TR("已开启自适应降频（整机生效）", "Adaptive clock on (system-wide)"));
+            break;
+        }
         platform_cpu_set_mode((CpuMode)val);
         settings_save();
         int mhz = platform_cpu_applied_mhz();
@@ -1208,15 +1214,18 @@ static void menu_step_item(int id, int d, int is_a) {
             menu_apply_choice(M_ECO, ((int)platform_eco_get_mode() + d + ECO_MODE_COUNT) % ECO_MODE_COUNT);
         }
         break;
-    case M_CPU:
+    case M_CPU: {
+        const char *opts[CPU_MODE_COUNT + 1];
+        int n = CPU_MODE_COUNT;
+        for (int i = 0; i < CPU_MODE_COUNT; i++) opts[i] = platform_cpu_mode_label((CpuMode)i);
+        if (platform_cpu_can_enable_adaptive()) opts[n++] = TR("开启自适应降频（整机）", "Turn on adaptive (system)");
         if (is_a) {
-            const char *opts[CPU_MODE_COUNT];
-            for (int i = 0; i < CPU_MODE_COUNT; i++) opts[i] = platform_cpu_mode_label((CpuMode)i);
-            opt_popup_open(M_CPU, TR("亮屏 CPU 性能档位", "Bright-Screen CPU Mode"), opts, CPU_MODE_COUNT, (int)platform_cpu_get_mode());
+            opt_popup_open(M_CPU, TR("亮屏 CPU 性能档位", "Bright-Screen CPU Mode"), opts, n, (int)platform_cpu_get_mode());
         } else {
-            menu_apply_choice(M_CPU, ((int)platform_cpu_get_mode() + d + CPU_MODE_COUNT) % CPU_MODE_COUNT);
+            menu_apply_choice(M_CPU, ((int)platform_cpu_get_mode() + d + n) % n);
         }
         break;
+    }
     case M_CPU_UV:
         if (!platform_cpu_uv_available()) {
             ui_toast(TR("未检测到 tcs4838 降压芯片", "tcs4838 regulator not detected"));
