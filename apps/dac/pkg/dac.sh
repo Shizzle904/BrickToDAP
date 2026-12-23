@@ -12,8 +12,24 @@ ATTRS="idVendor idProduct bDeviceClass bDeviceSubClass bDeviceProtocol strings/0
 
 usb_mode() { /usr/trimui/bin/systemval usbmode 2>/dev/null; }
 
+# The controller holds two packets at most, 0.5 ms of sound at 384 kHz / 32 bit, and its interrupt has to
+# fetch each one in time. By default it shares CPU 0 with the port of the USB DAC: give it CPU 1.
+udc_irq() { sed -n 's/^ *\([0-9][0-9]*\):.*sunxi_usb_udc *$/\1/p' /proc/interrupts | head -n 1; }
+irq_apart() {
+    n=$(udc_irq)
+    [ -n "$n" ] || return 0
+    cat /proc/irq/$n/smp_affinity > $SAVE/irqmask
+    echo 2 > /proc/irq/$n/smp_affinity || echo "dac.sh: interrupt $n stays where it is" >&2
+}
+irq_back() {
+    n=$(udc_irq)
+    [ -n "$n" ] && [ -s $SAVE/irqmask ] && cat $SAVE/irqmask > /proc/irq/$n/smp_affinity
+    return 0
+}
+
 off() {
     [ -f $SAVE/ready ] || return 0
+    irq_back
     [ -n "$(cat $G/UDC)" ] && echo "" > $G/UDC
     for f in uac2.0 brick_keys.0; do
         rm -f $CFG/$f
@@ -83,6 +99,7 @@ on() {
     i=0
     while [ ! -e /proc/asound/UAC2Gadget ] && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
     [ -e /proc/asound/UAC2Gadget ] || fail 7 "the sound card did not appear"
+    irq_apart
 }
 
 case "$1" in
