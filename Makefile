@@ -239,6 +239,18 @@ host-tests:
 		tests/test_charge_limit.c daemons/powertuner/src/charge_limit.c \
 		-o $(OUT_DIR)/tests/test_charge_limit
 	@$(OUT_DIR)/tests/test_charge_limit
+	@echo "[HOST_CC] tests/test_settings_charge.c, tests/test_bt_app.c (pages with drawing recorded)"
+	@$(HOST_CC) -std=c99 -O1 -pthread -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Itests -Itests/stubs/sdl \
+		-Iapps/settings_ui/src -Iapps/settings_ui/src/pages/system -Iapps/settings_ui/src/pages/power -Idaemons/btaudio/src \
+		-Ilibs/brick_platform/include -Ilibs/brick_ui/include -Ilibs/brick_ipc/include \
+		tests/test_settings_charge.c apps/settings_ui/src/pages/power/power_ctrl.c libs/brick_ipc/src/*.c \
+		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_settings_charge
+	@$(HOST_CC) -std=c99 -O1 -pthread -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Itests -Itests/stubs/sdl \
+		-Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -Ilibs/brick_platform/include -Ilibs/brick_ui/include -Ilibs/brick_ipc/include \
+		tests/test_bt_app.c libs/brick_ipc/src/*.c \
+		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_bt_app
+	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_settings_charge
+	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_bt_app
 	@echo "[HOST_CC] tests/test_btparse.c -> $(OUT_DIR)/tests/test_btparse"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/dac/src \
