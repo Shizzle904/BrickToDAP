@@ -99,6 +99,7 @@ void os_adaptive_need(OsOutMode out, OsFilter filter, int tube, int src_rate, in
  *   DSD128-EC          1416 x 2   1800 x 3
  *   DSD256             1800 x 3   (SoXR underruns at any clock, lit or dark)
  *   192k original       408 x 2
+ * DSD64 direct and DSD128-EC SoXR have nothing to spare at their lowest passing figure: they keep the lit one.
  * The other PCM setups already sit at 408/600 MHz. What was not measured keeps the lit figure.
  */
 void os_adaptive_need_off(OsOutMode out, OsFilter filter, int tube, int src_rate, int *out_khz, int *out_cores) {
@@ -111,10 +112,10 @@ void os_adaptive_need_off(OsOutMode out, OsFilter filter, int tube, int src_rate
         off_cores = 2;
     } else if (!tube && src_rate > 0 && src_rate <= 48000 && (direct || filter == OS_FLT_SOXR_LIN)) {
         switch (out) {
-        case OS_OUT_DSD64_CLANS:    off_mhz = 1008; break;
+        case OS_OUT_DSD64_CLANS:    off_mhz = direct ? 0 : 1008; break;
         case OS_OUT_DSD64_TRELLIS:  off_mhz = direct ? 1008 : 1416; break;
         case OS_OUT_DSD128_CLANS:   off_mhz = direct ? 1200 : 1608; break;
-        case OS_OUT_DSD128_TRELLIS: off_mhz = direct ? 1608 : 2000; break;
+        case OS_OUT_DSD128_TRELLIS: off_mhz = direct ? 1608 : 0; break;
         default: break;
         }
     }

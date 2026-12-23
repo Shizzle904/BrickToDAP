@@ -154,11 +154,11 @@ typedef struct {
 
 static void test_table_off(void) {
     static const Need k[] = {
-        { "DSD64 direct",    OS_OUT_DSD64_CLANS,    OS_FLT_DSD_DIRECT, 0,  44100,  816, 3 },
+        { "DSD64 direct",    OS_OUT_DSD64_CLANS,    OS_FLT_DSD_DIRECT, 0,  44100,  816, 4 },
         { "DSD64 SoXR",      OS_OUT_DSD64_CLANS,    OS_FLT_SOXR_LIN,   0,  44100, 1008, 3 },
         { "DSD64-EC SoXR",   OS_OUT_DSD64_TRELLIS,  OS_FLT_SOXR_LIN,   0,  44100, 1200, 3 },
         { "DSD128 SoXR",     OS_OUT_DSD128_CLANS,   OS_FLT_SOXR_LIN,   0,  44100, 1416, 3 },
-        { "DSD128-EC SoXR",  OS_OUT_DSD128_TRELLIS, OS_FLT_SOXR_LIN,   0,  44100, 1800, 3 },
+        { "DSD128-EC SoXR",  OS_OUT_DSD128_TRELLIS, OS_FLT_SOXR_LIN,   0,  44100, 1800, 4 },
         { "DSD256 direct",   OS_OUT_DSD256_CLANS,   OS_FLT_DSD_DIRECT, 0,  44100, 2000, 4 },
         { "DSD128 131K",     OS_OUT_DSD128_CLANS,   OS_FLT_SINC_131K,  0,  44100, 1800, 4 },
         { "192k original",   OS_OUT_OFF,            OS_FLT_SOXR_LIN,   0, 192000,  600, 2 },
