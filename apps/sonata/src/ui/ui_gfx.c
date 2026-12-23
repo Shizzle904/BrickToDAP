@@ -8,6 +8,7 @@
 #include <math.h>
 #include <glob.h>
 #include "app_state.h"
+#include "lyric_layout.h"
 #include "brick_ui.h"
 #include "skin.h"
 #include "brick_ipc.h"
@@ -402,6 +403,28 @@ int draw_text_wrap(int f, const char *s, int x, int y, int w, int maxh, SDL_Colo
     SDL_Rect src = { 0, 0, sw, h }, d = { x, y, sw, h };
     SDL_RenderCopy(ren, t->t, &src, &d);
     return h;
+}
+
+static int lyric_width(void *ctx, const char *s) { return chain_width(*(const int *)ctx, s); }
+
+int text_line_count(int f, const char *s, int w, int max_lines) {
+    return lyric_line_count(s, w, max_lines, lyric_width, &f);
+}
+
+int draw_text_lines(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c) {
+    if (!s || !s[0]) return 0;
+    int lh = (f >= 0 && f < NF && fonts[f]) ? TTF_FontHeight(fonts[f]) : S(24);
+    int anchor = align == 1 ? x + w / 2 : x, used = 0;
+    SDL_Color o = c; o.a = 255;
+    char line[256];
+    for (int ln = 0; ln < max_lines && *s; ln++) {
+        const char *text = s, *rest = s + strlen(s);
+        if (ln < max_lines - 1) { lyric_split(s, w, lyric_width, &f, line, sizeof(line), &rest); text = line; }
+        draw_text_a(f, text, anchor, y + used, w, align, o, c.a);
+        used += lh;
+        s = rest;
+    }
+    return used;
 }
 
 /* ---------- primitives (P1: 9-Slice SDF anti-aliased rounded textures) ---------- */

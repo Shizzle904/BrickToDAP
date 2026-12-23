@@ -209,6 +209,12 @@ host-tests:
 		tests/test_vis.c apps/sonata/src/ui/vis_math.c \
 		-o $(OUT_DIR)/tests/test_vis -lm
 	@$(OUT_DIR)/tests/test_vis
+	@echo "[HOST_CC] tests/test_lyric_layout.c -> $(OUT_DIR)/tests/test_lyric_layout"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/sonata/src/ui \
+		tests/test_lyric_layout.c apps/sonata/src/ui/lyric_layout.c \
+		-o $(OUT_DIR)/tests/test_lyric_layout
+	@$(OUT_DIR)/tests/test_lyric_layout
 	@echo "[HOST_CC] tests/test_auto_cover.c -> $(OUT_DIR)/tests/test_auto_cover"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/sonata/src/ui \

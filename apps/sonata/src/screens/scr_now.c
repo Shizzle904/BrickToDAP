@@ -149,9 +149,10 @@ static void draw_now_lyrics(int x, int y, int w, int h) {
     int py = cy - S(12);
     for (int i = cur_idx - 1; i >= 0 && py > y - S(10); i--) {
         int lh = fonts[F_S] ? TTF_FontHeight(fonts[F_S]) : S(24);
-        py -= lh + S(10);
-        if (py + lh < y) break;
-        draw_text(F_S, g_lrc.lines[i].text, x, py, w, 0, DIM);
+        int th = lh * text_line_count(F_S, g_lrc.lines[i].text, w, 2);
+        py -= th + S(10);
+        if (py + th < y) break;
+        draw_text_lines(F_S, g_lrc.lines[i].text, x, py, w, 2, 0, DIM);
     }
 
     /* Upcoming lines downward */

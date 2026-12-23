@@ -125,51 +125,6 @@ static const char *status_word(void) {
     return sn.paused ? TR("已暂停", "PAUSED") : TR("播放中", "PLAYING");
 }
 
-/* ============================ text helpers ============================ */
-/* Split s so the first part fits w (UTF-8 safe, breaks on a space when possible). */
-static void split_fit(int f, const char *s, int w, char *a, size_t an, const char **rest) {
-    size_t len = strlen(s);
-    if (chain_width(f, s) <= w || len >= an) {
-        snprintf(a, an, "%s", s);
-        *rest = s + strlen(s);
-        if (len >= an) *rest = s + an - 1;
-        return;
-    }
-    size_t lo = 0, hi = len;
-    while (lo < hi) {
-        size_t mid = (lo + hi + 1) / 2;
-        while (mid > 0 && ((unsigned char)s[mid] & 0xC0) == 0x80) mid--;
-        if (mid <= lo) break;
-        memcpy(a, s, mid); a[mid] = 0;
-        if (chain_width(f, a) <= w) lo = mid; else hi = mid - 1;
-        while (hi > lo && ((unsigned char)s[hi] & 0xC0) == 0x80) hi--;
-    }
-    size_t cut = lo;
-    for (size_t k = lo; k > lo / 2 && k > 0; k--) if (s[k] == ' ') { cut = k; break; }
-    if (cut == 0) cut = lo ? lo : 1;
-    memcpy(a, s, cut); a[cut] = 0;
-    const char *r = s + cut;
-    while (*r == ' ') r++;
-    *rest = r;
-}
-
-/* Wrapped text with alignment (0 left, 1 centre); returns the height used */
-static int text_wrap_al(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c) {
-    if (!s || !s[0]) return 0;
-    int lh = fh(f), used = 0;
-    const char *p = s;
-    char line[256];
-    for (int ln = 0; ln < max_lines && *p; ln++) {
-        const char *rest;
-        if (ln == max_lines - 1) { snprintf(line, sizeof(line), "%s", p); rest = p + strlen(p); }
-        else split_fit(f, p, w, line, sizeof(line), &rest);
-        sk_text(f, line, align == 1 ? x + w / 2 : x, y + used, w, align, c);
-        used += lh;
-        p = rest;
-    }
-    return used;
-}
-
 /* ============================ lyrics ============================ */
 static int lrc_cur(void) {
     if (g_lrc.count <= 0) return -1;
@@ -184,24 +139,48 @@ static int lrc_cur(void) {
     return i;   /* -1 = before the first timed line */
 }
 
-/* Compact lyric slot: current line (wrapped) + the next line or translation. Returns height. */
-static int lrc_compact(int x, int y, int w, int align, int f_cur, int lines_cur, SDL_Color c_cur, SDL_Color c_next) {
+static const char *lrc_line_text(int k) {
+    return g_lrc.lines[k].text[0] ? g_lrc.lines[k].text : "\xE2\x99\xAA";
+}
+
+/* What the compact slot shows: the current line and, under it, its translation or the next line */
+static const char *lrc_pair(const char **next, int *is_trans) {
+    int i = lrc_cur();
+    *next = NULL;
+    *is_trans = 0;
+    if (i >= 0 && g_lrc.lines[i].trans && g_lrc.lines[i].trans[0]) { *next = g_lrc.lines[i].trans; *is_trans = 1; }
+    else if (i + 1 < g_lrc.count) *next = g_lrc.lines[i + 1].text;
+    return i >= 0 ? lrc_line_text(i) : "\xE2\x99\xAA";
+}
+
+/* Compact lyric slot: both texts wrap to two lines while they fit in max_h. Returns height. */
+static int lrc_compact(int x, int y, int w, int max_h, int align, int f_cur, int lines_cur,
+                       SDL_Color c_cur, SDL_Color c_next) {
     if (g_lrc.count <= 0) {
         sk_text(F_S, TR("\xE2\x99\xAA 暂无歌词 \xC2\xB7 支持同名 .lrc 或内嵌歌词", "\xE2\x99\xAA No lyrics \xC2\xB7 sidecar .lrc or embedded"),
                 align == 1 ? x + w / 2 : x, y, w, align, sk_a(st.text_muted, 220));
         return fh(F_S);
     }
-    int i = lrc_cur();
-    const char *cur = (i >= 0 && g_lrc.lines[i].text[0]) ? g_lrc.lines[i].text : "\xE2\x99\xAA";
-    int h = text_wrap_al(f_cur, cur, x, y, w, lines_cur, align, c_cur);
-    const char *nx = NULL;
-    SDL_Color cn = c_next;
-    if (i >= 0 && g_lrc.lines[i].trans && g_lrc.lines[i].trans[0]) { nx = g_lrc.lines[i].trans; cn = st.accent; }
-    else if (i + 1 < g_lrc.count) nx = g_lrc.lines[i + 1].text;
-    if (nx && nx[0]) {
-        sk_text(F_S, nx, align == 1 ? x + w / 2 : x, y + h + S(6), w, align, cn);
-        h += S(6) + fh(F_S);
-    }
+    const char *nx;
+    int is_trans;
+    const char *cur = lrc_pair(&nx, &is_trans);
+    int room = max_h / fh(f_cur);
+    if (lines_cur > room) lines_cur = room > 1 ? room : 1;
+    int h = draw_text_lines(f_cur, cur, x, y, w, lines_cur, align, c_cur);
+    int left = max_h - h - S(6);
+    if (nx && nx[0] && left >= fh(F_S))
+        h += S(6) + draw_text_lines(F_S, nx, x, y + h + S(6), w, left >= 2 * fh(F_S) ? 2 : 1, align,
+                                    is_trans ? st.accent : c_next);
+    return h;
+}
+
+/* A panel row is one pitch tall, plus whatever its wrapped lines and translation add */
+static int lrc_row_h(int k, int cur, int w, int pitch) {
+    if (k < 0 || k >= g_lrc.count) return pitch;
+    int f = (k == cur) ? F_M : F_S;
+    int h = pitch + (text_line_count(f, lrc_line_text(k), w, 2) - 1) * fh(f);
+    if (k == cur && g_lrc.lines[k].trans && g_lrc.lines[k].trans[0])
+        h += S(26) + (text_line_count(F_S, g_lrc.lines[k].trans, w, 2) - 1) * fh(F_S);
     return h;
 }
 
@@ -224,26 +203,30 @@ static void lrc_panel(int x, int y, int w, int h, int align, SDL_Color c_cur, SD
     if (fabsf(d) > 0.01f && g_sk.allowed) { s_pos += d * 0.22f; anim = 1; } else s_pos = target;
 
     const int P = S(50);
-    int has_tr = (i >= 0 && g_lrc.lines[i].trans && g_lrc.lines[i].trans[0]);
-    int cy = y + h / 2 - P / 2;
+    /* The row at the (fractional) scroll position sits in the middle of the panel */
+    int b = (int)floorf(s_pos);
+    float frac = s_pos - (float)b;
+    int hb = lrc_row_h(b, i, w, P);
+    int ky = y + h / 2 - hb / 2 - (int)(frac * (float)(hb + lrc_row_h(b + 1, i, w, P)) / 2.0f);
+    int k = b;
+    while (k > 0 && ky > y) ky -= lrc_row_h(--k, i, w, P);
     SDL_Rect clip = { x - S(6), y, w + S(12), h };
     SDL_RenderSetClipRect(ren, &clip);
-    int k0 = (int)floorf(s_pos) - h / P / 2 - 2, k1 = (int)ceilf(s_pos) + h / P / 2 + 2;
-    if (k0 < 0) k0 = 0;
-    if (k1 >= g_lrc.count) k1 = g_lrc.count - 1;
-    for (int k = k0; k <= k1; k++) {
-        int ly = cy + (int)((k - s_pos) * P);
-        if (has_tr && k > i) ly += S(26);
-        if (ly < y - S(2) || ly + P > y + h + S(2)) continue;      /* whole lines only: no half-cut rows */
-        const char *tx = g_lrc.lines[k].text[0] ? g_lrc.lines[k].text : "\xE2\x99\xAA";
+    for (int rh = 0; k < g_lrc.count && ky < y + h; k++, ky += rh) {
+        rh = lrc_row_h(k, i, w, P);
+        if (k < 0) continue;
+        /* whole rows only: no half-cut lines (the current one always shows) */
+        if (k != i && (ky < y - S(2) || ky + rh > y + h + S(2))) continue;
         if (k == i) {
-            sk_text(F_M, tx, ax, ly + (P - fh(F_M)) / 2, w, align, c_cur);
-            if (has_tr) sk_text(F_S, g_lrc.lines[k].trans, ax, ly + (P + fh(F_M)) / 2 + S(2), w, align, st.accent);
+            int ty = ky + (P - fh(F_M)) / 2;
+            ty += draw_text_lines(F_M, lrc_line_text(k), x, ty, w, 2, align, c_cur);
+            if (g_lrc.lines[k].trans && g_lrc.lines[k].trans[0])
+                draw_text_lines(F_S, g_lrc.lines[k].trans, x, ty + S(2), w, 2, align, st.accent);
         } else {
             float dist = fabsf((float)k - s_pos);
             int a = 235 - (int)(dist * 38.0f);
             if (a < 60) a = 60;
-            sk_text(F_S, tx, ax, ly + (P - fh(F_S)) / 2, w, align, sk_a(c_dim, a));
+            draw_text_lines(F_S, lrc_line_text(k), x, ky + (P - fh(F_S)) / 2, w, 2, align, sk_a(c_dim, a));
         }
     }
     SDL_RenderSetClipRect(ren, NULL);
@@ -468,7 +451,7 @@ static void now_turntable(const NowInfo *ni) {
         int vu_y = S(440);
         if (y < S(300)) y = S(300);
         sk_fill(x0, y - S(10), S(3), S(70), st.accent);              /* lyric slot marker */
-        lrc_compact(x0 + S(16), y - S(8), w - S(16), 0, F_M, 2, st.text, st.text_muted);
+        lrc_compact(x0 + S(16), y - S(8), w - S(16), vu_y - (y - S(8)), 0, F_M, 2, st.text, st.text_muted);
         vu_levels_update();
         int vw = (w - S(16)) / 2;
         vu_meter(x0, vu_y, vw, S(140), s_vu[0], "L");
@@ -623,7 +606,15 @@ static void now_cd(const NowInfo *ni) {
         int f_cur = F_L;
         int li = lrc_cur();
         if (g_lrc.count > 0 && li >= 0 && chain_width(F_L, g_lrc.lines[li].text) > W - S(120)) f_cur = F_M;
-        lrc_compact(S(60), band_y + S(6), W - S(120), 1, f_cur, 1, st.text, st.text_muted);
+        int ly = band_y + S(6);
+        if (g_lrc.count > 0) {          /* long lines: start higher, the transport row ends above */
+            const char *nx;
+            int is_trans;
+            const char *cur = lrc_pair(&nx, &is_trans);
+            if (text_line_count(f_cur, cur, W - S(120), 2) > 1 || text_line_count(F_S, nx, W - S(120), 2) > 1)
+                ly = band_y - S(20);
+        }
+        lrc_compact(S(60), ly, W - S(120), S(560) - fh(F_S) - ly, 1, f_cur, 2, st.text, st.text_muted);
         /* Left half = L channel, right half = R channel, low to high frequency in each */
         enum { HALF = 24 };
         float lv[2][HALF];
@@ -1152,7 +1143,7 @@ static void now_cassette(const NowInfo *ni) {
     sk_outline(dx, vy, dw, vh, S(6), 1, st.card_border);
     if (!g_lrc_view) {
         sk_text_vc(F_S, "LYRIC", dx + S(16), vy, vh, S(80), 0, st.text_muted);
-        lrc_compact(dx + S(100), vy + S(8), dw - S(120), 0, F_M, 1, st.accent, sk_mix(st.accent, st.text_muted, 0.55f));
+        lrc_compact(dx + S(100), vy + S(8), dw - S(120), vh - S(4), 0, F_M, 2, st.accent, sk_mix(st.accent, st.text_muted, 0.55f));
     } else {                                       /* lyrics moved to the big display: VFD shows the source */
         sk_text_vc(F_S, "SOURCE", dx + S(16), vy, vh, S(80), 0, st.text_muted);
         sk_text_vc(F_M, ni->src[0] ? ni->src : "--", dx + S(100), vy, vh, dw - S(120), 0, st.accent);
@@ -1242,7 +1233,7 @@ static void now_magazine(const NowInfo *ni) {
         lrc_panel(x0, y, w, prog_y - S(20) - y, 0, st.text, st.text_sub);
     } else {
         sk_text(F_XL, "\xE2\x80\x9C", x0, y - S(8), S(40), 0, st.accent);
-        int qh = lrc_compact(x0 + S(44), y, w - S(44), 0, F_L, 3, st.text, st.text_muted);
+        int qh = lrc_compact(x0 + S(44), y, w - S(44), prog_y - S(16) - y, 0, F_L, 3, st.text, st.text_muted);
         y += qh + S(22);
         char spec[260] = "";
         int o = snprintf(spec, sizeof(spec), "%s", ni->src);
@@ -1309,7 +1300,7 @@ static void now_petal(const NowInfo *ni) {
         else snprintf(sub, sizeof(sub), "%s", ni->artist);
         sk_text(F_M, sub, cx, y, tw, 1, st.text_sub);
         y += fh(F_M) + S(10);
-        lrc_compact(tx, y, tw, 1, F_M, 1, st.accent, st.text_muted);
+        lrc_compact(tx, y, tw, S(626) - y, 1, F_M, 2, st.accent, st.text_muted);
     }
     int ty = S(668);
     sk_text_vc(F_S, ni->t1, S(150), ty - S(16), S(32), S(110), 0, ni->seeking ? st.accent : st.text_sub);

@@ -251,6 +251,9 @@ int      draw_text_vcenter_a(int f, const char *s, int x, int box_y, int box_h, 
 int      draw_text_vcenter(int f, const char *s, int x, int box_y, int box_h, int maxw, int align, SDL_Color c);
 int      draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c);
 int      draw_text_wrap(int f, const char *s, int x, int y, int w, int maxh, SDL_Color c);
+int      text_line_count(int f, const char *s, int w, int max_lines);
+/* Wraps to max_lines, truncating the last; x is the left edge, align 0 left / 1 centre */
+int      draw_text_lines(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c);
 void     fill(int x, int y, int w, int h, int r, int g, int b, int a);
 void     circle_a(int cx, int cy, int rad, int r, int g, int b, int a);
 void     circle(int cx, int cy, int rad, int r, int g, int b);
