@@ -5,13 +5,15 @@
   python tools/devtest/devtest.py snapshot           save settings and playback state on the card
   python tools/devtest/devtest.py install  <stage>   verified backup, then install
   python tools/devtest/devtest.py run      post|charge|screen-off|bt|dac|background|
-                                           sleep-before|sleep-after|soak  [--stage D] [--minutes N]
+                                           sleep-before|sleep-after|soak|
+                                           ad-load|ad-tracks|ad-screen|ad-release|ad-off|ad-jellyfin
+                                           [--stage D] [--minutes N]
   python tools/devtest/devtest.py shot     <name>    screenshot into the report folder
   python tools/devtest/devtest.py restore  <snap>    put changed settings back
   python tools/devtest/devtest.py rollback <backup>  put the previous files back
 
 <stage> is a directory with BrickToDAP/, daemons/ and Apps/ (make's out/dist layout).
-Nothing is restarted or rebooted by these commands, except powertuner_daemon inside `run charge`.
+Nothing is rebooted by these commands; `run charge` and `run ad-*` restart powertuner_daemon.
 Reports go to local/devtest/ (never committed).
 """
 import argparse
@@ -20,11 +22,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adaptive  # noqa: E402
 import cases  # noqa: E402
 import core   # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "local", "devtest")
-RUNS = ("post", "charge", "screen-off", "bt", "dac", "background", "sleep-before", "sleep-after", "soak")
+RUNS = ("post", "charge", "screen-off", "bt", "dac", "background", "sleep-before", "sleep-after", "soak",
+        "ad-load", "ad-tracks", "ad-screen", "ad-release", "ad-off", "ad-jellyfin")
+AD = {"ad-load": adaptive.load, "ad-tracks": adaptive.tracks, "ad-screen": adaptive.screen,
+      "ad-release": adaptive.release, "ad-off": adaptive.off_stays, "ad-jellyfin": adaptive.jellyfin}
 
 
 def main():
@@ -64,7 +70,11 @@ def main():
         rep = cases.Report()
         stamp = dev.stamp()
         try:
-            if a.what == "post":
+            if a.what in ("ad-load", "ad-tracks"):
+                AD[a.what](dev, rep, a.minutes)
+            elif a.what in AD:
+                AD[a.what](dev, rep)
+            elif a.what == "post":
                 cases.post(dev, rep, a.stage)
             elif a.what == "dac":
                 cases.dac(dev, rep, a.minutes)

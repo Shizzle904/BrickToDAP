@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "devtest"))
+import adaptive  # noqa: E402
 import cases  # noqa: E402
 import core   # noqa: E402
 
@@ -135,6 +136,11 @@ class DevTest(unittest.TestCase):
         self.assertEqual([cases.charge_expected(80, h, c, 1) for h, c in ((0, 80), (0, 78), (1, 78), (1, 75))],
                          [1, 0, 1, 0])
         self.assertEqual(cases.charge_expected(60, 1, 90, 0), 0)
+
+    def test_adaptive_helpers(self):
+        self.assertEqual([adaptive.lower_opp(v) for v in (408000, 600000, 2000000)], [None, 408000, 1800000])
+        self.dev.write(adaptive.SOUND, "tube_on=1\nos_out=4\n")
+        self.assertEqual(adaptive.os_out(self.dev), 4)
 
 
 if __name__ == "__main__":
