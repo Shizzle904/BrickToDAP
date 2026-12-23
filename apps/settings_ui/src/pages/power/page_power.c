@@ -156,6 +156,14 @@ static void format_tune_label(BpTunePreset p, BpUvTier tier, char *out, size_t n
     else snprintf(out, n, "%s · -%.1fmV)", pre, (double)steps * 12.5);
 }
 
+/* The preset list carries the adaptive mode as one extra entry after the presets */
+#define PW_TUNE_ADAPTIVE ((int)BP_TUNE_COUNT)
+#define PW_TUNE_CHOICES  (PW_TUNE_ADAPTIVE + 1)
+
+static const char *adaptive_label(void) {
+    return bu_tr("自适应 (按应用负载)", "Adaptive (by app load)");
+}
+
 static const char *eco_label(BpEcoMode m) {
     switch (m) {
     case BP_ECO_OFF:      return bu_tr("关闭 (保持亮屏模式)", "Off");
@@ -196,6 +204,17 @@ static void apply_popup_choice(int tag, int ch) {
     switch (tag) {
     case PWPOP_TUNE: {
         char tl[64];
+        if (ch == PW_TUNE_ADAPTIVE) {
+            if (!power_ctrl_powertuner_alive()) {
+                bu_toast_show(bu_tr("自适应需要调频守护进程在运行", "Adaptive needs powertuner_daemon"), BU_TOAST_WARN, 1800);
+                break;
+            }
+            power_ctrl_apply_adaptive();
+            power_ctrl_conf_load(&g_pw.conf);
+            snprintf(msg, sizeof(msg), "%s: %s", bu_tr("SoC 稳压预设", "SoC UV Preset"), adaptive_label());
+            bu_toast_show(msg, BU_TOAST_OK, 1400);
+            break;
+        }
         power_ctrl_apply_tune_preset((BpTunePreset)ch);
         power_ctrl_conf_load(&g_pw.conf);
         format_tune_label((BpTunePreset)ch, power_ctrl_get_cpu_uv_tier(), tl, sizeof(tl));
@@ -322,17 +341,19 @@ static void step_cpu_row(int row, int dir, int is_a) {
     case 0: { /* SoC UV Tune preset */
         int cur = (int)power_ctrl_get_tune_preset();
         if (cur >= BP_TUNE_COUNT) cur = 0;
+        if (power_ctrl_get_adaptive()) cur = PW_TUNE_ADAPTIVE;
         if (is_a) {
             char bufs[BP_TUNE_COUNT][64];
-            const char *opts[BP_TUNE_COUNT];
+            const char *opts[PW_TUNE_CHOICES];
             BpUvTier tier = power_ctrl_get_cpu_uv_tier();
             for (int i = 0; i < BP_TUNE_COUNT; i++) {
                 format_tune_label((BpTunePreset)i, tier, bufs[i], sizeof(bufs[i]));
                 opts[i] = bufs[i];
             }
-            pop_open(PWPOP_TUNE, bu_tr("SoC 稳压预设 (含降压)", "SoC UV Tune Preset"), opts, BP_TUNE_COUNT, cur);
+            opts[PW_TUNE_ADAPTIVE] = adaptive_label();
+            pop_open(PWPOP_TUNE, bu_tr("SoC 稳压预设 (含降压)", "SoC UV Tune Preset"), opts, PW_TUNE_CHOICES, cur);
         } else if (dir != 0) {
-            int nxt = (cur + dir + BP_TUNE_COUNT) % BP_TUNE_COUNT;
+            int nxt = (cur + dir + PW_TUNE_CHOICES) % PW_TUNE_CHOICES;
             apply_popup_choice(PWPOP_TUNE, nxt);
         }
         break;
@@ -1018,7 +1039,8 @@ static void render_cpu_sub(const BuTheme *th) {
         bu_tr("CPU 稳定性压测 (X 启停)", "CPU Stability Stress Test")
     };
     char vals[PW_CPU_ROWS][64];
-    format_tune_label(power_ctrl_get_tune_preset(), power_ctrl_get_cpu_uv_tier(), vals[0], 64);
+    if (power_ctrl_get_adaptive()) snprintf(vals[0], 64, "%s", adaptive_label());
+    else format_tune_label(power_ctrl_get_tune_preset(), power_ctrl_get_cpu_uv_tier(), vals[0], 64);
     snprintf(vals[1], 64, "%s", eco_label(power_ctrl_get_eco_mode()));
     bp_cpu_freq_step_label(power_ctrl_get_cpu_freq_step(), vals[2], 64);
     snprintf(vals[3], 64, "%d / 4", power_ctrl_get_cpu_cores());

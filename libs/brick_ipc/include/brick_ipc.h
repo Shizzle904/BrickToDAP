@@ -261,6 +261,13 @@ int bi_powertuner_send_cmd(const char *cmd);
  * CPU mode it also holds in the background and with the screen off, and it never lowers anything.
  * Call it on every loop turn; it only sends on a change, plus a slow repeat for a restarted daemon. */
 void bi_powertuner_audio_floor(int khz, int cores);
+/* Adaptive clock mode: what this process needs right now (khz 0 = release) and whether it owns the
+ * screen. Call on every loop turn; it sends on a change and repeats so the daemon does not expire it. */
+void bi_powertuner_adapt(int khz, int cores, int fg);
+/* total = underruns since this process started; only the increase is reported */
+void bi_powertuner_adapt_xruns(unsigned total);
+/* Short lift for bursts: key presses, track changes. Rate limited. */
+void bi_powertuner_adapt_boost(int khz, int ms);
 /* What the running daemon currently has applied (BpTunePreset / BpEcoMode values). The CPU settings belong
  * to the daemon, so a UI must not show its own process-local bp_*_get_*() while this succeeds.
  * Returns 0 on success; -1 (outputs untouched) when the daemon is not running or publishes no state. */

@@ -125,6 +125,7 @@ static int  dec_idx;
 static int  dec_finished;
 static int  paused = 1;
 static int  buffering;
+static unsigned underruns_total; /* never reset: the adaptive clock sends the increments */
 static int  ended;
 static char err_msg[128];
 
@@ -1340,6 +1341,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             memset(stream + (size_t)n * (size_t)out_bpf, 0, (size_t)(want - n) * (size_t)out_bpf);
         }
         if (!paused && !audio_reopening && !dec_finished && avail == 0 && cur_valid) {
+            if (!buffering) __atomic_add_fetch(&underruns_total, 1u, __ATOMIC_RELAXED);
             buffering = 1;
         }
     }
@@ -2729,6 +2731,10 @@ void engine_set_tuning(int on) {
     fx_tuning = on ? 1 : 0;
     pthread_cond_broadcast(&cv_space);
     pthread_mutex_unlock(&mu);
+}
+
+unsigned engine_underruns(void) {
+    return __atomic_load_n(&underruns_total, __ATOMIC_RELAXED);
 }
 
 int engine_tube_active(void) {

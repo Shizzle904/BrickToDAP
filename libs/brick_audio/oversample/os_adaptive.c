@@ -1,0 +1,89 @@
+/*
+ * CPU clock and cores a playback setup needs for the adaptive mode: the lowest clock that keeps the
+ * processing thread at or below OS_AD_MARGIN percent busy.
+ *
+ * Speeds are x-realtime measured on the Brick (44.1 kHz source) at 408/600/816/1200/2000 MHz with
+ * 2/3/4/4/4 cores; clocks in between are interpolated. Decode (2%) and tube (7%) costs are
+ * estimates at 2000 MHz. tests/test_adaptive.c pins the resulting table.
+ */
+#include "os_engine.h"
+
+#include <stddef.h>
+
+#define OS_AD_MARGIN 75.0
+
+static const int k_mhz[] = { 408, 600, 816, 1008, 1200, 1416, 1608, 1800, 2000 };
+static const int k_meas[] = { 408, 600, 816, 1200, 2000 };
+
+static const double M_SOXR[]  = { 2.98, 4.26, 5.74, 8.07, 12.44 };
+static const double M_R8M[]   = { 2.66, 4.05, 5.71, 7.41, 11.20 };
+static const double M_R8L[]   = { 2.19, 4.45, 5.80, 7.98, 11.22 };
+static const double M_SOXI[]  = { 1.92, 2.61, 3.29, 4.56, 6.98 };
+static const double M_SINC[]  = { 1.57, 2.29, 2.91, 3.91, 5.79 };
+static const double M_GAUSS[] = { 1.42, 2.25, 2.94, 3.90, 5.64 };
+static const double M_D64[]   = { 0.39, 1.06, 1.51, 2.21, 3.64 };
+static const double M_D64E[]  = { 0.34, 0.83, 1.20, 1.79, 2.96 };
+static const double M_D128[]  = { 0.26, 0.63, 0.89, 1.31, 2.18 };
+static const double M_D128E[] = { 0.19, 0.48, 0.70, 1.03, 1.71 };
+static const double M_D256[]  = { 0.14, 0.34, 0.50, 0.73, 1.20 };
+
+static double speed_at(const double *m, int mhz) {
+    int i = 0;
+    while (i < 3 && mhz > k_meas[i + 1]) i++;
+    return m[i] + (m[i + 1] - m[i]) * (mhz - k_meas[i]) / (double)(k_meas[i + 1] - k_meas[i]);
+}
+
+static const double *filter_curve(OsFilter f) {
+    switch (f) {
+    case OS_FLT_SOXR_LIN:  return M_SOXR;
+    case OS_FLT_R8B_MIN:   return M_R8M;
+    case OS_FLT_R8B_LIN:   return M_R8L;
+    case OS_FLT_SOXR_INT:  return M_SOXI;
+    case OS_FLT_SINC_131K: return M_SINC;
+    case OS_FLT_GAUSS_XLA: return M_GAUSS;
+    default:               return NULL;
+    }
+}
+
+static const double *out_curve(OsOutMode o) {
+    switch (o) {
+    case OS_OUT_DSD64_CLANS:    return M_D64;
+    case OS_OUT_DSD64_TRELLIS:  return M_D64E;
+    case OS_OUT_DSD128_CLANS:   return M_D128;
+    case OS_OUT_DSD128_TRELLIS: return M_D128E;
+    case OS_OUT_DSD256_CLANS:   return M_D256;
+    default:                    return NULL;
+    }
+}
+
+/* Percent of the processing thread's time, at mhz */
+static double load_at(OsOutMode out, OsFilter filter, int tube, int mhz) {
+    double k = 2000.0 / mhz;
+    double t = tube ? 7.0 : 0.0;
+    if (out == OS_OUT_OFF) return (3.0 + t) * k;
+    int pct = os_filter_meta(filter)->cpu_pct;
+    if (out == OS_OUT_PCM) {
+        const double *m = filter_curve(filter);
+        return (m ? 100.0 / speed_at(m, mhz) : pct * k) + (2.0 + t) * k;
+    }
+    int extra = pct - 4;
+    if (extra < 0) extra = 0;
+    const double *m = out_curve(out);
+    return (m ? 100.0 / speed_at(m, mhz) : 100.0) + (extra + 2.0 + t) * k;
+}
+
+void os_adaptive_need(OsOutMode out, OsFilter filter, int tube, int src_rate, int *out_khz, int *out_cores) {
+    filter = os_normalize_filter_for_out(filter, out);
+    int mhz = k_mhz[sizeof(k_mhz) / sizeof(k_mhz[0]) - 1];
+    for (size_t i = 0; i < sizeof(k_mhz) / sizeof(k_mhz[0]); i++) {
+        if (load_at(out, filter, tube, k_mhz[i]) <= OS_AD_MARGIN) { mhz = k_mhz[i]; break; }
+    }
+    /* Not measured: hi-res sources, and DSD files (their rate is in the MHz range) */
+    if (src_rate > 192000 && mhz < 1008) mhz = 1008;
+    else if (src_rate > 96000 && mhz < 816) mhz = 816;
+    int cores;
+    if (out == OS_OUT_OFF || out == OS_OUT_PCM) cores = mhz >= 1200 ? 3 : 2;
+    else cores = mhz < 600 ? 2 : mhz < 816 ? 3 : 4;
+    if (out_khz) *out_khz = mhz * 1000;
+    if (out_cores) *out_cores = cores;
+}

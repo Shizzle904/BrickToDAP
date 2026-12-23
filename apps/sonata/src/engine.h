@@ -98,6 +98,7 @@ void engine_reset(void);     /* stop and clear the queue */
 void engine_resize(void);    /* call after g_songs changed */
 const char *engine_audio_info(void);          /* which SDL audio driver / format we actually got */
 int  engine_diag(char *buf, size_t sz);       /* 1 if there were underruns / late callbacks since the last call */
+unsigned engine_underruns(void);             /* underruns since start, never reset */
 void engine_set_vis_sync(int ms);             /* visualizer timing offset (positive = later) */
 void engine_start_queue_seek(const int *songs, int n, int startpos, double seek);
 void engine_set_modes(int shuffle, int repeat);

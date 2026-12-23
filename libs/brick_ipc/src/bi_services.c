@@ -831,6 +831,46 @@ void bi_powertuner_audio_floor(int khz, int cores) {
     s_sent_ms = now;
 }
 
+void bi_powertuner_adapt(int khz, int cores, int fg) {
+    static int      s_khz = 0, s_cores = 0, s_fg = 0;
+    static uint64_t s_sent_ms = 0;
+    if (khz <= 0) khz = cores = fg = 0;
+    uint64_t now = now_ms_monotonic();
+    if (khz == s_khz && cores == s_cores && fg == s_fg && (khz == 0 || now - s_sent_ms < 5000u)) return;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "adapt %d %d %d %d", (int)getpid(), fg, khz, cores);
+    if (bi_powertuner_send_cmd(cmd) != 0) return;
+    s_khz = khz;
+    s_cores = cores;
+    s_fg = fg;
+    s_sent_ms = now;
+}
+
+void bi_powertuner_adapt_xruns(unsigned total) {
+    static unsigned s_sent = 0;
+    static uint64_t s_sent_ms = 0;
+    if (total <= s_sent) { s_sent = total; return; }   /* lower = the counter restarted */
+    uint64_t now = now_ms_monotonic();
+    if (s_sent_ms && now - s_sent_ms < 1000u) return;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "adapt_xrun %d %u", (int)getpid(), total - s_sent);
+    if (bi_powertuner_send_cmd(cmd) != 0) return;
+    s_sent = total;
+    s_sent_ms = now;
+}
+
+void bi_powertuner_adapt_boost(int khz, int ms) {
+    static uint64_t s_sent_ms = 0;
+    static int      s_khz = 0;
+    uint64_t now = now_ms_monotonic();
+    if (khz <= s_khz && s_sent_ms && now - s_sent_ms < 500u) return;
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "adapt_boost %d %d", khz, ms);
+    if (bi_powertuner_send_cmd(cmd) != 0) return;
+    s_khz = khz;
+    s_sent_ms = now;
+}
+
 static int json_uint(const char *json, const char *key, int *out) {
     const char *p = strstr(json, key);
     if (!p) return -1;
@@ -842,7 +882,7 @@ static int json_uint(const char *json, const char *key, int *out) {
 }
 
 int bi_powertuner_state_read(int *preset, int *eco_mode) {
-    char p[BI_MAX_PATH], buf[384];
+    char p[BI_MAX_PATH], buf[512];
     int pid = 0, tune = 0, eco = 0;
     make_rt_path(p, sizeof(p), "powertuner_daemon.pid");
     /* A state file left behind by a dead daemon no longer describes the hardware */

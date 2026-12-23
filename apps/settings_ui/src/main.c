@@ -112,6 +112,10 @@ int main(int argc, char **argv) {
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         if (g_sig_quit) break;
         uint32_t now = bp_now_ms();
+        /* Adaptive clock: light page work; the stability stress test runs on the normal clocks */
+        int stressing = power_ctrl_stress_get_threads() > 0;
+        bi_powertuner_adapt(stressing ? 0 : 408000, 2, 1);
+        if (n > 0 && !stressing) bi_powertuner_adapt_boost(1200000, 1500);
 
         int toast_now = bu_toast_is_active(now);
         if (prev_toast && !toast_now) dirty = 1; /* Erase an expired toast promptly */

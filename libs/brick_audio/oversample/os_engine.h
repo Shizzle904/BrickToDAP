@@ -168,6 +168,8 @@ void os_combo_power_req(OsOutMode out_mode, OsFilter filter,
                         int *out_min_mhz, int *out_rec_cpu_mode, int *out_max_eco_mode);
 /* CPU clock (kHz) to hold while this combo is playing; 0 = any. */
 int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter);
+/* Clock and cores for the adaptive CPU mode (os_adaptive.c); src_rate 0 = unknown */
+void os_adaptive_need(OsOutMode out_mode, OsFilter filter, int tube, int src_rate, int *out_khz, int *out_cores);
 void os_combo_badge(OsOutMode out_mode, OsFilter filter, char *buf, size_t sz);
 
 /* Lossless migration from legacy v1.2.0 OsAlgo integer (0..11) */

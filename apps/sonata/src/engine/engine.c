@@ -107,6 +107,7 @@ void engine_audio_cb(void *ud, Uint8 *stream, int len) {
         if (avail < g_eng.dbg_fill_min) g_eng.dbg_fill_min = avail;
         if (n < want && g_eng.cur_valid && !(g_eng.dec_finished && avail == 0)) {
             g_eng.dbg_underruns++;
+            __atomic_add_fetch(&g_eng.underruns_total, 1u, __ATOMIC_RELAXED);
         }
     }
 
@@ -794,6 +795,10 @@ void engine_set_stop_after(int mode, const char *album_name) {
 
 int engine_consume_sleep_stop(void) {
     return __atomic_exchange_n(&g_eng.sleep_stop_fired, 0, __ATOMIC_ACQ_REL);
+}
+
+unsigned engine_underruns(void) {
+    return __atomic_load_n(&g_eng.underruns_total, __ATOMIC_RELAXED);
 }
 
 int engine_diag(char *buf, size_t sz) {
