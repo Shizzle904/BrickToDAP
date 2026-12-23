@@ -102,6 +102,7 @@ static void eq_state(int *on, char id[32]) {
 }
 
 static int zh(void) { return bu_lang_get() == BU_LANG_ZH; }
+static int bt(void) { return s_cfg->mode == DAC_MODE_BT; }      /* the Bluetooth receiver app */
 
 static void eq_name(const char *id, char *out, int size) {
     BiEqPresetSummary l[BI_EQ_MAX_PRESETS];
@@ -239,8 +240,8 @@ static void build(void *u, int stage, int row, BuChainView *v) {
             title = zh() ? m->spec_zh : m->spec_en;
             help = zh() ? m->desc_zh : m->desc_en;
         } else {
-            help = bu_tr("DAC 模式只用 PCM 超采样；全局设成 DSD 时，这里按 PCM 处理。长滤波器会增加延迟，看视频时建议关闭。",
-                         "DAC mode oversamples in PCM only. Long filters add delay: turn this off for video.");
+            help = bu_tr("这里只用 PCM 超采样；全局设成 DSD 时按 PCM 处理。长滤波器会增加延迟，看视频时建议关闭。",
+                         "Only PCM oversampling is used here. Long filters add delay: turn this off for video.");
         }
         break;
     case ST_EQ:
@@ -256,11 +257,11 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         break;
     }
     int own = row >= 0 && row < v->row_count && v->rows[row].changed;
-    snprintf(v->title, sizeof(v->title), "%s", bu_tr("DAC 音效", "DAC Sound"));
-    snprintf(v->status, sizeof(v->status), "%s", s_ovr.mask ? bu_tr("高亮项只对 DAC 模式生效", "Highlighted: DAC mode only")
+    snprintf(v->title, sizeof(v->title), "%s", bt() ? bu_tr("蓝牙接收音效", "Bluetooth In Sound") : bu_tr("DAC 音效", "DAC Sound"));
+    snprintf(v->status, sizeof(v->status), "%s", s_ovr.mask ? bu_tr("高亮项只在本应用生效", "Highlighted: this app only")
                                                             : bu_tr("全部跟随全局设置", "Everything follows the system"));
     snprintf(v->help_title, sizeof(v->help_title), "%s", title);
-    snprintf(v->help, sizeof(v->help), "%s%.400s", own ? bu_tr("此项只对 DAC 模式生效，按 X 还原。\n", "DAC mode only; X restores it.\n") : "", help);
+    snprintf(v->help, sizeof(v->help), "%s%.400s", own ? bu_tr("此项只在本应用生效，按 X 还原。\n", "This app only; X restores it.\n") : "", help);
     snprintf(v->footer, sizeof(v->footer), "%s", bu_tr("L1/R1 切页   左右 调整   L2/R2 快调   X 还原   Y 开关   B 关闭",
                                                        "L1/R1 Page   L/R Adjust   L2/R2 Fast   X Restore   Y On/Off   B Close"));
     v->can_reset = 1;

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 /* DAC mode: the handheld is a USB sound card for a computer, played through our own sound chain,
- * and optionally a media remote / keyboard for it. */
+ * and optionally a media remote / keyboard for it.
+ * With --bt the same program is the Bluetooth receiver app: a phone is the source, USB is left alone. */
 #include "engine.h"
 #include "btsink.h"
 #include "panel.h"
@@ -29,9 +30,11 @@ static DacCfg    s_cfg = { DAC_MODE_SOUND, 96000, 24, REMOTE_MEDIA };
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 static BtSinkInfo s_bt;
+static int       s_bt_app;               /* started as the Bluetooth receiver app */
 
 static int bt_mode(void) { return s_cfg.mode == DAC_MODE_BT; }
 static int has_keys(void) { return s_cfg.mode == DAC_MODE_BOTH || s_cfg.mode == DAC_MODE_KEYS; }
+static const char *app_title(void) { return s_bt_app ? bu_tr("蓝牙接收", "Bluetooth In") : bu_tr("DAC 模式", "DAC Mode"); }
 
 static BuColor mix(BuColor a, BuColor b, float t) {
     return (BuColor){ (uint8_t)(a.r + (b.r - a.r) * t), (uint8_t)(a.g + (b.g - a.g) * t), (uint8_t)(a.b + (b.b - a.b) * t), 255 };
@@ -345,17 +348,19 @@ static int index_of(const int *a, int n, int v) {
 static void menu_open(void) {
     static const char *rates[] = { "44.1 kHz", "48 kHz", "88.2 kHz", "96 kHz", "176.4 kHz", "192 kHz", "352.8 kHz", "384 kHz" };
     const char *bits[] = { bu_tr("16 位", "16-bit"), bu_tr("24 位", "24-bit"), bu_tr("32 位", "32-bit") };
-    const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only"), bu_tr("蓝牙接收", "Bluetooth in") };
-    bu_menu_init(&s_menu, bu_tr("DAC 模式", "DAC Mode"));
-    bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, DAC_MODE_COUNT, s_cfg.mode);
-    bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
-    bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
-    const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
-    bu_menu_add_choice(&s_menu, M_KEYS, 0, bu_tr("按键布局", "Buttons"), keys, REMOTE_LAYOUTS, s_cfg.keys);
+    const char *modes[] = { "DAC", bu_tr("DAC + 控制", "DAC + control"), bu_tr("仅控制", "Control only") };
+    bu_menu_init(&s_menu, app_title());
+    if (!s_bt_app) {             /* what the computer is offered; a phone decides these itself */
+        bu_menu_add_choice(&s_menu, M_MODE, 0, bu_tr("模式", "Mode"), modes, DAC_MODE_BT, s_cfg.mode);
+        bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(k_rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
+        bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, 3, index_of(k_bits, 3, s_cfg.bits));
+        const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
+        bu_menu_add_choice(&s_menu, M_KEYS, 0, bu_tr("按键布局", "Buttons"), keys, REMOTE_LAYOUTS, s_cfg.keys);
+    }
     bu_menu_add_item(&s_menu, M_MUTE, 1, bu_tr("掌机静音", "Mute Handheld"), s_st.muted ? bu_tr("开", "On") : bu_tr("关", "Off"));
     bu_menu_add_item(&s_menu, M_ROUTE, 1, bu_tr("切换输出", "Switch Output"), "");
     bu_menu_add_item(&s_menu, M_SOUND, 1, bu_tr("音效", "Sound"), "MENU+START");
-    bu_menu_add_item(&s_menu, M_EXIT, 1, bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
+    bu_menu_add_item(&s_menu, M_EXIT, 1, s_bt_app ? bu_tr("退出蓝牙接收", "Leave Bluetooth In") : bu_tr("退出 DAC 模式", "Leave DAC Mode"), "");
     s_menu_rate = bu_menu_get_item_choice(&s_menu, M_RATE);
     s_menu.open = 1;
     s_menu.open_ms = bp_now_ms();
@@ -387,7 +392,7 @@ static int menu_input(const BpInputEvent *ev) {
         return 1;
     }
     /* The computer sees a reconnect for every change, so apply it once, when the menu closes. */
-    if (!s_menu.open) {
+    if (!s_menu.open && !s_bt_app) {
         int rate = k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)], bits = k_bits[bu_menu_get_item_choice(&s_menu, M_BITS)];
         int mode = bu_menu_get_item_choice(&s_menu, M_MODE), keys = bu_menu_get_item_choice(&s_menu, M_KEYS);
         DacCfg next = { mode, rate, bits, keys };
@@ -421,7 +426,8 @@ static void farewell(const char *msg) {
     bu_gfx_present();
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    s_bt_app = argc > 1 && strcmp(argv[1], "--bt") == 0;
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_quit;
@@ -429,14 +435,15 @@ int main(void) {
     sigaction(SIGINT, &sa, NULL);
 
     if (bp_init(BP_INIT_ALL_UI) != 0) return 1;
-    if (bu_gfx_init("BrickToDAP DAC") != 0) { bp_shutdown(); return 1; }
+    if (bu_gfx_init(s_bt_app ? "BrickToDAP Bluetooth" : "BrickToDAP DAC") != 0) { bp_shutdown(); return 1; }
     bu_gfx_set_frosted_modals(1);
 
     bp_keep_awake_acquire("dac");
     FILE *pf = fopen("/tmp/brick_dac.pid", "w");     /* powertuner_daemon: DAC-mode charge limit */
     if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
     panel_init(&s_cfg);
-    if (s_cfg.mode < 0 || s_cfg.mode >= DAC_MODE_COUNT) s_cfg.mode = DAC_MODE_SOUND;
+    if (s_bt_app) s_cfg.mode = DAC_MODE_BT;
+    else if (s_cfg.mode < 0 || s_cfg.mode >= DAC_MODE_BT) s_cfg.mode = DAC_MODE_SOUND;
     if (s_cfg.keys < 0 || s_cfg.keys >= REMOTE_LAYOUTS) s_cfg.keys = REMOTE_MEDIA;
     if (s_cfg.mode != DAC_MODE_KEYS) bi_player_preempt_others(BI_PLAYER_NONE);
     s_cfg.rate = k_rates[index_of(k_rates, COUNT(k_rates), s_cfg.rate)];
@@ -565,7 +572,7 @@ int main(void) {
                 else if (ev->btn == BP_BTN_A) engine_set_muted(!s_st.muted);
                 else if (ev->btn == BP_BTN_B) {
                     if (!s_st.receiving) running = 0;
-                    else bu_modal_open(&leave, BU_MODAL_CONFIRM, bu_tr("退出 DAC 模式？", "Leave DAC mode?"),
+                    else bu_modal_open(&leave, BU_MODAL_CONFIRM, bt_mode() ? bu_tr("退出蓝牙接收？", "Leave Bluetooth In?") : bu_tr("退出 DAC 模式？", "Leave DAC mode?"),
                                        bt_mode() ? bu_tr("手机正在播放，退出后蓝牙连接会断开。", "The phone is playing; it will be disconnected.")
                                                  : bu_tr("电脑正在播放，退出后声音会回到电脑自己的设备。", "The computer is playing; its sound will move to another device."),
                                        bu_tr("退出", "Leave"), bu_tr("取消", "Cancel"));
@@ -589,7 +596,7 @@ int main(void) {
 
         bu_gfx_clear(bu_theme_color(BU_COL_BG));
         BuTopbarModel tb = {
-            .title = bu_tr("DAC 模式", "DAC Mode"), .bat_pct = sys.bat_pct, .charging = sys.charging, .wifi_up = sys.wifi_up,
+            .title = app_title(), .bat_pct = sys.bat_pct, .charging = sys.charging, .wifi_up = sys.wifi_up,
             .bt_connected = sys.bt_up, .clock_str = sys.clock_str, .hold_active = bp_input_is_hold_active(),
             .route_label = s_st.route == BI_ROUTE_USB ? "USB" : s_st.headphones ? bu_tr("耳机", "HP") : bu_tr("扬声器", "SPK"),
         };
