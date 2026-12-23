@@ -264,6 +264,8 @@ void bi_powertuner_audio_floor(int khz, int cores);
 /* Adaptive clock mode: what this process needs right now (khz 0 = release) and whether it owns the
  * screen. Call on every loop turn; it sends on a change and repeats so the daemon does not expire it. */
 void bi_powertuner_adapt(int khz, int cores, int fg);
+/* Same, for an app that must not see the clock move mid-stream: applied at once, never boosted */
+void bi_powertuner_adapt_steady(int khz, int cores, int fg);
 /* total = underruns since this process started; only the increase is reported */
 void bi_powertuner_adapt_xruns(unsigned total);
 /* Short lift for bursts: key presses, track changes. Rate limited. */

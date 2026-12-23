@@ -148,6 +148,13 @@ int main(void) {
     settle();
     assert(cpu_khz == 600000);
 
+    /* The receiver's steady declaration: no boost, no third core */
+    send_line("adapt %d 1 408000 2", me);
+    send_line("adapt %d 1 816000 2 1", me);
+    assert(cpu_khz == 816000 && cpu_cores == 2);
+    send_line("adapt %d 1 408000 2 1", me);
+    assert(cpu_khz == 600000);
+
     /* Declarations of a dead process are dropped */
     send_line("adapt 999999999 1 2000000 4");
     assert(cpu_khz == 2000000);

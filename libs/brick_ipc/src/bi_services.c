@@ -831,20 +831,24 @@ void bi_powertuner_audio_floor(int khz, int cores) {
     s_sent_ms = now;
 }
 
-void bi_powertuner_adapt(int khz, int cores, int fg) {
+static void adapt_send(int khz, int cores, int fg, int steady) {
     static int      s_khz = 0, s_cores = 0, s_fg = 0;
     static uint64_t s_sent_ms = 0;
     if (khz <= 0) khz = cores = fg = 0;
     uint64_t now = now_ms_monotonic();
     if (khz == s_khz && cores == s_cores && fg == s_fg && (khz == 0 || now - s_sent_ms < 5000u)) return;
     char cmd[64];
-    snprintf(cmd, sizeof(cmd), "adapt %d %d %d %d", (int)getpid(), fg, khz, cores);
+    snprintf(cmd, sizeof(cmd), "adapt %d %d %d %d%s", (int)getpid(), fg, khz, cores, steady ? " 1" : "");
     if (bi_powertuner_send_cmd(cmd) != 0) return;
     s_khz = khz;
     s_cores = cores;
     s_fg = fg;
     s_sent_ms = now;
 }
+
+void bi_powertuner_adapt(int khz, int cores, int fg) { adapt_send(khz, cores, fg, 0); }
+
+void bi_powertuner_adapt_steady(int khz, int cores, int fg) { adapt_send(khz, cores, fg, 1); }
 
 void bi_powertuner_adapt_xruns(unsigned total) {
     static unsigned s_sent = 0;

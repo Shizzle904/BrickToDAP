@@ -37,6 +37,11 @@ typedef struct {
 
 /* khz <= 0 releases the slot */
 void ad_declare(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms);
+/*
+ * For a receiver that drops input when the clock or core count moves under it: a changed need takes
+ * effect at once, down as well as up, with no boost, and a running boost is ended.
+ */
+void ad_declare_steady(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms);
 void ad_boost(AdState *s, int khz, int len_ms, uint32_t now_ms);
 /* count = new underruns this process saw */
 void ad_xrun(AdState *s, int pid, int count, uint32_t now_ms);

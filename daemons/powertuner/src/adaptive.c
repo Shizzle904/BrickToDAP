@@ -35,7 +35,7 @@ void ad_boost(AdState *s, int khz, int len_ms, uint32_t now_ms) {
     s->boost_len_ms = (uint32_t)len_ms;
 }
 
-void ad_declare(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms) {
+static void declare(AdState *s, int pid, int fg, int khz, int cores, int steady, uint32_t now_ms) {
     if (pid <= 1) return;
     AdDecl *d = find(s, pid);
     if (khz <= 0) {
@@ -49,13 +49,28 @@ void ad_declare(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms
     if (changed) {
         d->bump = 0;
         d->bumped_ms = now_ms - AD_XRUN_GAP_MS;
-        if (khz > 600000) ad_boost(s, AD_CHANGE_KHZ, AD_CHANGE_MS, now_ms);
+        if (steady) {
+            d->bumped_ms = now_ms;    /* underruns while the stream starts do not move the clock again */
+            s->boost_len_ms = 0;
+            s->khz = s->cores = 0;    /* ad_step() then takes the new need without the lowering delay */
+            s->lower_pending = 0;
+        } else if (khz > 600000) {
+            ad_boost(s, AD_CHANGE_KHZ, AD_CHANGE_MS, now_ms);
+        }
     }
     d->pid = pid;
     d->fg = fg != 0;
     d->khz = khz;
     d->cores = cores;
     d->seen_ms = now_ms;
+}
+
+void ad_declare(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms) {
+    declare(s, pid, fg, khz, cores, 0, now_ms);
+}
+
+void ad_declare_steady(AdState *s, int pid, int fg, int khz, int cores, uint32_t now_ms) {
+    declare(s, pid, fg, khz, cores, 1, now_ms);
 }
 
 static int bumped(const AdDecl *d) {

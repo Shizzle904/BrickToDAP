@@ -78,6 +78,35 @@ static void test_rules(void) {
     CHECK(step(&s, 0, t) && cores == 4, "full table and a silly core count, got %d", cores);
 }
 
+static void test_steady(void) {
+    AdState s;
+    memset(&s, 0, sizeof(s));
+    uint32_t t = 100000;
+
+    /* Another app's key boost is still running when the receiver starts */
+    ad_declare_steady(&s, 100, 1, 408000, 2, t);
+    step(&s, 0, t);
+    ad_boost(&s, 1200000, 1500, t + 100);
+    CHECK(step(&s, 0, t + 100) && khz == 1200000 && cores == 3, "boost while idle, got %d/%d", khz, cores);
+
+    /* Sound arrives: straight to the need, no boost, no third core, nothing left to lower later */
+    ad_declare_steady(&s, 100, 1, 816000, 2, t + 200);
+    CHECK(step(&s, 0, t + 200) && khz == 816000 && cores == 2, "steady start, got %d/%d", khz, cores);
+    CHECK(step(&s, 0, t + 200 + AD_DOWN_MS) && khz == 816000 && cores == 2, "and stays, got %d/%d", khz, cores);
+
+    /* Underruns during the start are not acted on, later ones are */
+    ad_xrun(&s, 100, 1, t + 1000);
+    CHECK(ad_bump(&s) == 0, "start-up underrun");
+    ad_xrun(&s, 100, 1, t + 200 + AD_XRUN_GAP_MS);
+    CHECK(ad_bump(&s) == 1, "later underrun");
+
+    /* A repeat leaves everything alone; a lower need applies at once */
+    ad_declare_steady(&s, 100, 1, 816000, 2, t + 9000);
+    CHECK(step(&s, 0, t + 9000) && khz == 1008000 && ad_bump(&s) == 1, "repeat keeps the step, got %d", khz);
+    ad_declare_steady(&s, 100, 1, 600000, 2, t + 10000);
+    CHECK(step(&s, 0, t + 10000) && khz == 600000, "down at once, got %d", khz);
+}
+
 static void test_xruns(void) {
     AdState s;
     memset(&s, 0, sizeof(s));
@@ -184,6 +213,7 @@ static void test_dac(void) {
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_rules();
+    test_steady();
     test_xruns();
     test_table();
     test_dac();

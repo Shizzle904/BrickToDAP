@@ -790,9 +790,9 @@ static void handle_ctl_line(DaemonCtx *ctx, char *line) {
         int khz = 0, cores = 0, pid = 0;
         if (sscanf(line + 12, "%d %d %d", &khz, &cores, &pid) == 3) set_audio_floor(ctx, khz, cores, pid);
     } else if (strncmp(line, "adapt ", 6) == 0) {
-        int pid = 0, fg = 0, khz = 0, cores = 0;
-        if (sscanf(line + 6, "%d %d %d %d", &pid, &fg, &khz, &cores) == 4 && khz <= 2100000) {
-            ad_declare(&ctx->ad, pid, fg, khz, cores, bp_now_ms());
+        int pid = 0, fg = 0, khz = 0, cores = 0, steady = 0;
+        if (sscanf(line + 6, "%d %d %d %d %d", &pid, &fg, &khz, &cores, &steady) >= 4 && khz <= 2100000) {
+            (steady ? ad_declare_steady : ad_declare)(&ctx->ad, pid, fg, khz, cores, bp_now_ms());
         }
     } else if (strncmp(line, "adapt_xrun ", 11) == 0) {
         int pid = 0, count = 0;
