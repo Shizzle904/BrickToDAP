@@ -15,4 +15,4 @@ play(){ # rate bytes seconds
 stats(){ for x in ok lost over; do echo -n " iso_$x=$(cat /sys/module/dummy_hcd/parameters/iso_$x)"; done; echo; }
 check(){ dmesg | grep -E "BUG|WARNING|Oops|Call trace|lockdep|deadlock|sleeping function|Unable to handle|hung|Error!|unsupported|redzone|poison" | head -20; echo "kernel problems: $(dmesg | grep -cE 'BUG|WARNING:|Oops|Call trace|deadlock|sleeping function|Unable to handle|hung task|redzone|poison')"; }
 insmod /ko/dummy_hcd.ko $DH; insmod /ko/usb_f_uac2.ko
-gadget 384000 4; grep -E 'Format|Endpoint|Rates' /proc/asound/card$P/stream0; play 384000 4 6; stats; check
+gadget 384000 4; grep -E 'Format|Endpoint|Rates' /proc/asound/card$P/stream0; ( sleep 3; grep -E 'rate|period_size|buffer_size' /proc/asound/card$C/pcm0c/sub0/hw_params ) & play 384000 4 8; stats; check
