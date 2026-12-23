@@ -16,6 +16,8 @@ import os
 import re
 import struct
 import sys
+import subprocess
+import tempfile
 import time
 import wave
 
@@ -191,6 +193,38 @@ def on_card(dev, card):
     return "RUNNING" in dev.out(f"cat /proc/asound/card{card}/pcm0p/sub0/status 2>/dev/null; true")
 
 
+def screen_hash(dev):
+    return dev.out("Y=$(cut -d, -f2 /sys/class/graphics/fb0/pan); "
+                   "dd if=/dev/fb0 bs=4096 skip=${Y:-0} count=768 2>/dev/null | md5sum")
+
+
+def desktop_answers(dev):
+    """MENU must change the picture; B closes the menu again."""
+    before = screen_hash(dev)
+    core.press(dev, "menu", "bricktodap")
+    time.sleep(2)
+    if screen_hash(dev) == before:
+        return False
+    core.press(dev, "b", "bricktodap")
+    time.sleep(2)
+    return True
+
+
+def wake_desktop(dev):
+    """A desktop that was paused can come back believing the screen is off: it then ignores every key
+    until the power key, which looks like a hang."""
+    time.sleep(3)
+    if not desktop_answers(dev):
+        core.press(dev, "power", "bricktodap")
+        time.sleep(3)
+        if not desktop_answers(dev):
+            raise core.DevError("桌面按键没有反应，请看一下掌机")
+        print("桌面停在熄屏状态，已用电源键唤醒")
+    shot = os.path.join(tempfile.gettempdir(), "screenoff-desktop.png")
+    subprocess.run([sys.executable, os.path.join("scripts", "brickdbg.py"), "shot", shot], check=False)
+    print(f"桌面按键有反应，截图：{shot}")
+
+
 def routed(dev, usb, bt):
     """Is the sound going where this run means it to?"""
     if bt:
@@ -275,7 +309,8 @@ def run(dev, setups, usb, bt=False):
     finally:
         # Each step on its own: a failure in one must not leave the daemon or the desktop stopped
         steps = [lambda: core.press(dev, "select", "vibe")] if dark else []  # wake while the player runs
-        steps += [player.stop, lambda: set_clock(dev, 2000000, 4), lambda: dev.check(restore, "restore", timeout=60)]
+        steps += [player.stop, lambda: set_clock(dev, 2000000, 4), lambda: dev.check(restore, "restore", timeout=60),
+                  lambda: wake_desktop(dev)]
         for step in steps:
             try:
                 step()
