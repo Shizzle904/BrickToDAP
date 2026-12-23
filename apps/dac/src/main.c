@@ -418,8 +418,13 @@ static void cpu_floor(void) {
         if (khz < own) khz = own;
     }
     bi_powertuner_audio_floor(khz, khz ? 2 : 0);
-    /* Adaptive clock: the measured floor for the filter, never under 816 MHz while receiving */
-    bi_powertuner_adapt(s_st.receiving ? (khz > 816000 ? khz : 816000) : 408000, 2, 1);
+    /* Adaptive clock: follows the input rate and filter instead of the fixed floor above */
+    int need = 408000;
+    if (s_st.receiving) {
+        const BiSoundCfg *c = panel_sound();
+        need = os_adaptive_dac_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter, c->tube_on, s_st.in_rate, s_bt_app);
+    }
+    bi_powertuner_adapt(need, 2, 1);
     bi_powertuner_adapt_xruns(s_st.dropouts + s_st.overruns);
 }
 
@@ -515,7 +520,8 @@ int main(int argc, char **argv) {
             held_awake = awake;
         }
         cpu_floor();
-        if (n > 0) bi_powertuner_adapt_boost(1200000, 1500);
+        /* A boost brings a third core online and takes it away again: not while sound is coming in */
+        if (n > 0 && !s_st.receiving) bi_powertuner_adapt_boost(1200000, 1500);
         if (now - last_poll >= 1000u) { last_poll = now; panel_poll(); }
         if (now - last_sys >= 4000u) { last_sys = now; bp_poll_sys_status(&sys); if (!still()) dirty = 1; }
 

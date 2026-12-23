@@ -36,6 +36,7 @@ void panel_eq_text(char *o, int n) { snprintf(o, (size_t)n, "%s", ""); }
 const char *panel_tube_name(int p) { (void)p; return ""; }
 const BiSoundCfg *panel_sound(void) { static BiSoundCfg c; return &c; }
 int  os_cpu_floor_khz(OsOutMode m, OsFilter f) { (void)m; (void)f; return 0; }
+int  os_adaptive_dac_khz(OsOutMode m, OsFilter f, int tube, int rate, int bt) { (void)m; (void)f; (void)tube; (void)rate; (void)bt; return 816000; }
 void high_ask(int o, void (*a)(int)) { (void)o; (void)a; }
 int  high_asking(void) { return 0; }
 void high_draw(uint32_t t) { (void)t; }

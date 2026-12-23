@@ -87,3 +87,22 @@ void os_adaptive_need(OsOutMode out, OsFilter filter, int tube, int src_rate, in
     if (out_khz) *out_khz = mhz * 1000;
     if (out_cores) *out_cores = cores;
 }
+
+/*
+ * The receiver's own work (conversion and clock matching) grows with the input rate: 24% of one core
+ * at 1200 MHz for 384 kHz pass-through (measured). Oversampled setups take the player's figure plus
+ * one step for that work. Underruns reported to the daemon raise the clock further.
+ */
+int os_adaptive_dac_khz(OsOutMode out, OsFilter filter, int tube, int in_rate, int bt) {
+    if (in_rate > 192000) return 1200000; /* 384 kHz has crackled: keep the margin until proven on the device */
+    int khz = (in_rate > 96000 || tube || bt) ? 816000 : 600000;
+    if (out != OS_OUT_OFF) {
+        int need = 0;
+        os_adaptive_need(OS_OUT_PCM, filter, tube, in_rate, &need, NULL);
+        for (size_t i = 0; i < sizeof(k_mhz) / sizeof(k_mhz[0]); i++) {
+            if (k_mhz[i] * 1000 > need) { need = k_mhz[i] * 1000; break; }
+        }
+        if (need > khz) khz = need;
+    }
+    return khz;
+}

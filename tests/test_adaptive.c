@@ -158,11 +158,35 @@ static void test_table(void) {
     }
 }
 
+static void test_dac(void) {
+    static const struct { OsOutMode out; OsFilter flt; int tube, rate, bt, khz; } k[] = {
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 0,  48000, 0,  600000 },
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 0,  96000, 0,  600000 },
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 0, 192000, 0,  816000 },
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 0, 384000, 0, 1200000 },
+        { OS_OUT_PCM, OS_FLT_SINC_131K, 1, 384000, 0, 1200000 },
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 0,  48000, 1,  816000 },
+        { OS_OUT_OFF, OS_FLT_SOXR_LIN, 1,  48000, 0,  816000 },
+    };
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        int got = os_adaptive_dac_khz(k[i].out, k[i].flt, k[i].tube, k[i].rate, k[i].bt);
+        CHECK(got == k[i].khz, "dac case %zu: %d, want %d", i, got, k[i].khz);
+    }
+    /* Oversampling keeps one step over what the filter alone needs */
+    for (int f = 0; f < OS_FLT_COUNT; f++) {
+        int need = 0;
+        os_adaptive_need(OS_OUT_PCM, (OsFilter)f, 0, 48000, &need, NULL);
+        int got = os_adaptive_dac_khz(OS_OUT_PCM, (OsFilter)f, 0, 48000, 0);
+        CHECK(got >= 600000 && (got > need || need >= 2000000), "filter %d: need %d, dac %d", f, need, got);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     test_rules();
     test_xruns();
     test_table();
+    test_dac();
     if (g_fail) { printf("test_adaptive: %d FAILED\n", g_fail); return 1; }
     printf("test_adaptive: OK\n");
     return 0;

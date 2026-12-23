@@ -170,6 +170,8 @@ void os_combo_power_req(OsOutMode out_mode, OsFilter filter,
 int os_cpu_floor_khz(OsOutMode out_mode, OsFilter filter);
 /* Clock and cores for the adaptive CPU mode (os_adaptive.c); src_rate 0 = unknown */
 void os_adaptive_need(OsOutMode out_mode, OsFilter filter, int tube, int src_rate, int *out_khz, int *out_cores);
+/* The same for the USB / Bluetooth receiver (brick_dac), which always uses 2 cores. */
+int os_adaptive_dac_khz(OsOutMode out_mode, OsFilter filter, int tube, int in_rate, int bt);
 void os_combo_badge(OsOutMode out_mode, OsFilter filter, char *buf, size_t sz);
 
 /* Lossless migration from legacy v1.2.0 OsAlgo integer (0..11) */
