@@ -173,6 +173,33 @@ int power_ctrl_powertuner_alive(void) {
     return bp_pid_is_alive(pid, "powertuner");
 }
 
+static int json_field(const char *json, const char *key, int fallback) {
+    const char *p = strstr(json, key);
+    return p ? atoi(p + strlen(key)) : fallback;
+}
+
+int power_ctrl_charge_state(int *stop_pct, int *hold, int *ok) {
+    if (!power_ctrl_powertuner_alive()) return -1;
+    char buf[512];
+    FILE *fp = fopen(PT_STATE_PATH, "r");
+    if (!fp) return -1;
+    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    int stop = json_field(buf, "\"charge_stop\":", -1);
+    if (stop < 0) return -1; /* a daemon without this feature */
+    if (stop_pct) *stop_pct = stop;
+    if (hold) *hold = json_field(buf, "\"charge_hold\":", 0);
+    if (ok) *ok = json_field(buf, "\"charge_ok\":", 1);
+    return 0;
+}
+
+int power_ctrl_set_charge_stop(int stop_pct) {
+    char cmd[32];
+    snprintf(cmd, sizeof(cmd), "charge_limit %d", stop_pct);
+    return bi_powertuner_send_cmd(cmd);
+}
+
 static int find_freq_step_by_mhz(int target_mhz) {
     if (target_mhz <= 0) return 0;
     int cnt = bp_cpu_freq_step_count();

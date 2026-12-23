@@ -1,0 +1,9 @@
+{
+    "label": "蓝牙接收",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "手机经蓝牙播到掌机 / Bluetooth receiver for a phone",
+    "brick_category": "media",
+    "brick_splash": true,
+    "brick_order": 5
+}

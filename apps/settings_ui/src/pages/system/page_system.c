@@ -39,7 +39,8 @@ enum {
     ROW_IDLE_DIM,
     ROW_IDLE_SLEEP,
     ROW_REBOOT,
-    ROW_POWEROFF
+    ROW_POWEROFF,
+    ROW_CHARGE_LIMIT
 };
 
 #define SYS_POP_MAX 16
@@ -87,6 +88,7 @@ typedef struct {
     BpInputConfig icfg;
     uint32_t     next_poll_ms;
     BpIdleConfig idle;
+    int          chg_alive, chg_stop, chg_hold, chg_ok;
 } SysPageState;
 
 static SysPageState g_sys;
@@ -95,6 +97,22 @@ static SysPageState g_sys;
 static const int DIM_MINS[] = { 0, 1, 2, 3, 5, 10, 15, 30 };
 static const int SLEEP_MINS[] = { 0, 1, 3, 5, 10, 15, 30, 60 };
 #define IDLE_CHOICES 8
+
+/* Charge limit choices; the same three as the MENU+SELECT overlay. */
+static const int CHARGE_STOPS[] = { 0, 80, 60 };
+#define CHARGE_CHOICES 3
+
+/* Returns 1 when something shown on screen changed. */
+static int charge_refresh(void) {
+    int stop = 0, hold = 0, ok = 1;
+    int alive = power_ctrl_charge_state(&stop, &hold, &ok) == 0;
+    int changed = alive != g_sys.chg_alive || stop != g_sys.chg_stop || hold != g_sys.chg_hold || ok != g_sys.chg_ok;
+    g_sys.chg_alive = alive;
+    g_sys.chg_stop = stop;
+    g_sys.chg_hold = hold;
+    g_sys.chg_ok = ok;
+    return changed;
+}
 
 static int minutes_idx(const int *table, int minutes) {
     int best = 0;
@@ -163,6 +181,11 @@ static const char *choice_label_for_row(int row_id, int idx) {
         if (m == 0) return k ? bu_tr("永不休眠", "Never sleep") : bu_tr("永不", "Never");
         snprintf(mbuf[k][idx], sizeof(mbuf[k][idx]), "%d %s", m, bu_tr("分钟", "min"));
         return mbuf[k][idx];
+    }
+    if (row_id == ROW_CHARGE_LIMIT) {
+        if (idx == 1) return bu_tr("充到 80%", "Stop at 80%");
+        if (idx == 2) return bu_tr("充到 60%", "Stop at 60%");
+        return bu_tr("关 (充满)", "Off (100%)");
     }
     if (row_id == ROW_DIM || row_id == ROW_REDUCED_MOTION || row_id == ROW_IDLE_TAKEOVER ||
         row_id == ROW_WIFI_TOGGLE || row_id == ROW_USB_MTP) {
@@ -336,6 +359,29 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
         }
         if (n < max_rows) {
             SysRow *r = &rows[n++];
+            int ci = 0;
+            for (int i = 0; i < CHARGE_CHOICES; i++) if (CHARGE_STOPS[i] == g_sys.chg_stop) ci = i;
+            r->id = ROW_CHARGE_LIMIT;
+            snprintf(r->label, sizeof(r->label), "%s", bu_tr("充电保护 (插电时)", "Charge Limit (on power)"));
+            if (!g_sys.chg_alive) {
+                snprintf(r->value, sizeof(r->value), "%s", bu_tr("后台服务未运行", "Service not running"));
+            } else {
+                char custom[16];
+                const char *name = choice_label_for_row(ROW_CHARGE_LIMIT, ci);
+                if (g_sys.chg_stop != CHARGE_STOPS[ci]) {  /* a value set by hand in charge.conf */
+                    snprintf(custom, sizeof(custom), "%d%%", g_sys.chg_stop);
+                    name = custom;
+                }
+                snprintf(r->value, sizeof(r->value), "%s%s", name,
+                         !g_sys.chg_ok ? bu_tr(" · 停充无效", " - no effect")
+                                       : g_sys.chg_hold ? bu_tr(" · 已停充", " - holding") : "");
+            }
+            r->is_choice = g_sys.chg_alive;
+            r->choice_count = g_sys.chg_alive ? CHARGE_CHOICES : 0;
+            r->choice_idx = ci;
+        }
+        if (n < max_rows) {
+            SysRow *r = &rows[n++];
             r->id = ROW_SWITCH_STOCK;
             snprintf(r->label, sizeof(r->label), "%s", bu_tr("临时切回原厂 MainUI", "Temporary Stock MainUI"));
             snprintf(r->value, sizeof(r->value), "%s", bu_tr("切换  \xE2\x80\xBA", "Switch  \xE2\x80\xBA"));
@@ -414,6 +460,17 @@ static void apply_row_choice(int row_id, int idx) {
         if (bp_idle_config_save(&g_sys.idle) != 0) {
             bu_toast_show(bu_tr("休眠设置保存失败", "Could not save sleep settings"), BU_TOAST_ERR, 1500);
         }
+    } else if (row_id == ROW_CHARGE_LIMIT && idx >= 0 && idx < CHARGE_CHOICES) {
+        if (power_ctrl_set_charge_stop(CHARGE_STOPS[idx]) == 0) {
+            g_sys.chg_stop = CHARGE_STOPS[idx]; /* the daemon's answer is read on the next poll */
+            g_sys.chg_hold = 0;
+            char msg[112];
+            snprintf(msg, sizeof(msg), "%s: %s", bu_tr("充电保护", "Charge limit"),
+                     choice_label_for_row(ROW_CHARGE_LIMIT, idx));
+            bu_toast_show(msg, BU_TOAST_OK, 1400);
+        } else {
+            bu_toast_show(bu_tr("电源服务没有响应", "Power service did not answer"), BU_TOAST_ERR, 1600);
+        }
     } else if (row_id == ROW_USB_MTP) {
         int want = (idx != 0);
         if (want != g_sys.mtp_active) {
@@ -463,6 +520,7 @@ static int pg_init(void) {
     bp_input_get_config(&g_sys.icfg);
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
     bp_idle_config_load(&g_sys.idle);
+    (void)charge_refresh();
     g_sys.inited = 1;
     return 0;
 }
@@ -478,6 +536,7 @@ static void pg_on_enter(void) {
     bp_idle_config_load(&g_sys.idle);
     wifi_get_status(&g_sys.wifi);
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+    (void)charge_refresh();
     g_sys.next_poll_ms = bp_now_ms() + 2000u;
 }
 
@@ -607,6 +666,8 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         if (g_sys.sub_tab == SYS_SUB_NET) {
             wifi_get_status(&g_sys.wifi);
             g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+        } else if (g_sys.sub_tab == SYS_SUB_POWER) {
+            (void)charge_refresh();
         }
         return 1;
     }
@@ -693,6 +754,10 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
 }
 
 static int pg_update(uint32_t now_ms) {
+    if (g_sys.sub_tab == SYS_SUB_POWER && now_ms >= g_sys.next_poll_ms) {
+        g_sys.next_poll_ms = now_ms + 1000u;
+        return charge_refresh();
+    }
     if (g_sys.sub_tab == SYS_SUB_NET && now_ms >= g_sys.next_poll_ms) {
         g_sys.next_poll_ms = now_ms + 3000u;
         int prev_mtp = g_sys.mtp_active;
@@ -777,8 +842,18 @@ static void pg_render(uint32_t now_ms) {
         bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
         bu_draw_text(BU_FONT_S, bu_tr("全局系统电源与桌面控制", "Global System Power & Desktop Control"),
                      SU_CONTENT_X + 18, hy + 14, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
-        bu_draw_text(BU_FONT_XS, bu_tr("切回原厂 MainUI 仅本次会话有效；关机或重启前会自动退出音频并同步配置。",
-                                       "Stock MainUI switch is session-only; Reboot/Poweroff flushes audio & configs cleanly."),
+        int on_charge_row = 0;
+        {
+            SysRow pr[16];
+            int pn = build_sub_rows(SYS_SUB_POWER, pr, 16);
+            int ps = g_sys.row_sel[SYS_SUB_POWER];
+            on_charge_row = ps >= 0 && ps < pn && pr[ps].id == ROW_CHARGE_LIMIT;
+        }
+        bu_draw_text(BU_FONT_XS, on_charge_row
+                     ? bu_tr("插着电源时充到上限就停，低 5% 再充；关机和深度休眠时照常充满。",
+                             "On power, stops at the limit and resumes 5% below; off or asleep it charges fully.")
+                     : bu_tr("切回原厂 MainUI 仅本次会话有效；关机或重启前会自动退出音频并同步配置。",
+                             "Stock MainUI switch is session-only; Reboot/Poweroff flushes audio & configs cleanly."),
                      SU_CONTENT_X + 18, hy + 48, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_SUB]);
         ly = hy + hh + 12;
         lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);

@@ -46,6 +46,10 @@ void power_ctrl_on_enter(void);
 void power_ctrl_on_leave(void);
 
 int  power_ctrl_powertuner_alive(void);
+/* Charge protection is owned by powertuner_daemon (the only PMIC writer). state() returns -1 when
+ * the daemon is not running; hold = the charger is off right now, ok = 0 if switching it off did nothing. */
+int  power_ctrl_charge_state(int *stop_pct, int *hold, int *ok);
+int  power_ctrl_set_charge_stop(int stop_pct); /* 0 = off */
 void power_ctrl_conf_load(PowerConf *out);
 int  power_ctrl_conf_save(const PowerConf *cfg);
 void power_ctrl_sync_persist_flag(void);
