@@ -260,7 +260,8 @@ static void build_os(BuChainView *v, int row) {
     r = add_row(v, R_OS_TIER, TR("算力档位", "CPU Tier"));
     r->kind = BU_CHAIN_ROW_ACTION;
     SET(r, "%s", deficit ? TR("⚠ 偏低，按 A 提升", "⚠ Too low, A to boost")
-                         : TR("够用，按 A 打开电源设置", "OK, A for power settings"));
+              : platform_cpu_is_adaptive() ? TR("自适应调节，按 A 打开电源设置", "Adaptive, A for power settings")
+                                           : TR("够用，按 A 打开电源设置", "OK, A for power settings"));
 
     char live[200], note[200];
     int warn = 0;

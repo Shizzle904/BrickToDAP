@@ -404,6 +404,10 @@ static const char *system_default_label(void) {
 
 int platform_cpu_can_enable_adaptive(void) { return bi_powertuner_adaptive_read() == 0; }
 
+int platform_cpu_is_adaptive(void) {
+    return g_cpu_mode == CPU_MODE_DEFAULT && bi_powertuner_adaptive_read() == 1;
+}
+
 /* Adaptive is a system-wide setting; the player then has to stay out of its way */
 void platform_cpu_enable_adaptive(void) {
     platform_cpu_set_mode(CPU_MODE_DEFAULT);

@@ -91,7 +91,9 @@ static int os_check_tier_deficit(OsOutMode out_mode, OsFilter filter,
     EcoMode want_eco = cur_eco;
     int need_cpu = 0, need_eco = 0;
 
-    if (out_mode != OS_OUT_OFF && min_mhz > 0) {
+    /* The adaptive clock covers the combo by itself, screen on or off: nothing to raise */
+    int adaptive = cur_cpu == CPU_MODE_DEFAULT && bi_powertuner_adaptive_read() == 1;
+    if (out_mode != OS_OUT_OFF && min_mhz > 0 && !adaptive) {
         if (cpu_mode_effective_mhz(cur_cpu) < min_mhz) {
             if (rec_cpu >= 0 && rec_cpu < CPU_MODE_COUNT) {
                 want_cpu = (CpuMode)rec_cpu;

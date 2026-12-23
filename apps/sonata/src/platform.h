@@ -61,6 +61,8 @@ CpuMode     platform_cpu_get_mode(void);
 const char *platform_cpu_mode_label(CpuMode mode);
 /* Offered as one more entry after the modes while the system-wide adaptive clock is off */
 int         platform_cpu_can_enable_adaptive(void);
+/* The adaptive clock sizes the CPU for this player (on system-wide, no mode picked here) */
+int         platform_cpu_is_adaptive(void);
 void        platform_cpu_enable_adaptive(void);
 int         platform_cpu_applied_mhz(void);
 

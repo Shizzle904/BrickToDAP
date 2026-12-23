@@ -69,7 +69,8 @@ int os_check_tier_deficit(OsOutMode out_mode, OsFilter filter,
     EcoMode want_eco = cur_eco;
     int need_cpu = 0, need_eco = 0;
 
-    if (out_mode != OS_OUT_OFF && min_mhz > 0) {
+    /* The adaptive clock covers the combo by itself, screen on or off: nothing to raise */
+    if (out_mode != OS_OUT_OFF && min_mhz > 0 && !platform_cpu_is_adaptive()) {
         if (cpu_mode_effective_mhz(cur_cpu) < min_mhz) {
             if (rec_cpu >= 0 && rec_cpu < CPU_MODE_COUNT) {
                 want_cpu = (CpuMode)rec_cpu;
@@ -696,6 +697,9 @@ void os_ui_describe(char *l1, size_t l1_n, char *l3, size_t l3_n, int *warn) {
         snprintf(l3, l3_n, TR("⚠ 当前组合建议 >= %d MHz / 息屏 <= %s，按下方提升防爆音",
                                     "⚠ Combo recommends >= %d MHz / Eco <= %s to avoid dropouts"),
                  min_mhz, platform_eco_mode_label((EcoMode)max_eco));
+    } else if (min_mhz > 0 && platform_cpu_is_adaptive()) {
+        snprintf(l3, l3_n, "%s", TR("档位状态: 自适应降频按当前组合自动调节",
+                                          "Compute: set automatically by the adaptive clock"));
     } else if (min_mhz > 0) {
         snprintf(l3, l3_n, TR("档位状态: 满足当前组合算力要求 (>= %d MHz · 息屏 <= %s)",
                                     "Compute Margin: OK (>= %d MHz · Eco <= %s)"),
