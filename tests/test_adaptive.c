@@ -152,6 +152,28 @@ typedef struct {
     int         tube, rate, mhz, cores;
 } Need;
 
+static void test_table_off(void) {
+    static const Need k[] = {
+        { "DSD64 direct",    OS_OUT_DSD64_CLANS,    OS_FLT_DSD_DIRECT, 0,  44100,  816, 3 },
+        { "DSD64 SoXR",      OS_OUT_DSD64_CLANS,    OS_FLT_SOXR_LIN,   0,  44100, 1008, 3 },
+        { "DSD64-EC SoXR",   OS_OUT_DSD64_TRELLIS,  OS_FLT_SOXR_LIN,   0,  44100, 1200, 3 },
+        { "DSD128 SoXR",     OS_OUT_DSD128_CLANS,   OS_FLT_SOXR_LIN,   0,  44100, 1416, 3 },
+        { "DSD128-EC SoXR",  OS_OUT_DSD128_TRELLIS, OS_FLT_SOXR_LIN,   0,  44100, 1800, 3 },
+        { "DSD256 direct",   OS_OUT_DSD256_CLANS,   OS_FLT_DSD_DIRECT, 0,  44100, 2000, 4 },
+        { "DSD128 131K",     OS_OUT_DSD128_CLANS,   OS_FLT_SINC_131K,  0,  44100, 1800, 4 },
+        { "192k original",   OS_OUT_OFF,            OS_FLT_SOXR_LIN,   0, 192000,  600, 2 },
+        { "PCM Gauss",       OS_OUT_PCM,            OS_FLT_GAUSS_XLA,  0,  44100,  600, 2 },
+    };
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        int f = 0, c = 0, lit = 0, lit_c = 0;
+        os_adaptive_need_off(k[i].out, k[i].flt, k[i].tube, k[i].rate, &f, &c);
+        os_adaptive_need(k[i].out, k[i].flt, k[i].tube, k[i].rate, &lit, &lit_c);
+        CHECK(f == k[i].mhz * 1000 && c == k[i].cores, "off %s: want %d x %d, got %d x %d", k[i].name, k[i].mhz,
+              k[i].cores, f / 1000, c);
+        CHECK(f <= lit && c <= lit_c, "off %s is above lit", k[i].name);
+    }
+}
+
 static void test_table(void) {
     static const Need k[] = {
         { "original",        OS_OUT_OFF,            OS_FLT_SOXR_LIN,   0,  44100,  408, 2 },
@@ -216,6 +238,7 @@ int main(void) {
     test_steady();
     test_xruns();
     test_table();
+    test_table_off();
     test_dac();
     if (g_fail) { printf("test_adaptive: %d FAILED\n", g_fail); return 1; }
     printf("test_adaptive: OK\n");

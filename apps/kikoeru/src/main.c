@@ -5839,8 +5839,8 @@ static void hold_audio_cpu(const EngineSnap *s) {
     /* Adaptive clock: what this process needs right now (the daemon ignores it unless on) */
     int need_khz = 0, need_cores = 0;
     if (playing) {
-        os_adaptive_need(ai.os_out_mode, ai.os_filter, engine_tube_active(), ai.src_sample_rate,
-                         &need_khz, &need_cores);
+        (platform_is_screen_off() ? os_adaptive_need_off : os_adaptive_need)(
+            ai.os_out_mode, ai.os_filter, engine_tube_active(), ai.src_sample_rate, &need_khz, &need_cores);
     } else if (!g_bg) {
         need_khz = 408000;
         need_cores = 2;

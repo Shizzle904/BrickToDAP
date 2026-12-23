@@ -89,6 +89,44 @@ void os_adaptive_need(OsOutMode out, OsFilter filter, int tube, int src_rate, in
 }
 
 /*
+ * Screen off there is nothing to draw, and some setups need less. Figures are the lowest clock that
+ * played 60 s without an underrun on the Brick (tools/devtest/screenoff.py, 44.1 kHz source; DSD through
+ * a USB DAC) plus one clock step, DSD on at least 3 cores, never above the lit figure:
+ *            measured   direct     SoXR
+ *   DSD64               816 x 3    816 x 3
+ *   DSD64-EC            816 x 3   1200 x 2
+ *   DSD128             1008 x 3   1416 x 2
+ *   DSD128-EC          1416 x 2   1800 x 3
+ *   DSD256             1800 x 3   (SoXR underruns at any clock, lit or dark)
+ *   192k original       408 x 2
+ * The other PCM setups already sit at 408/600 MHz. What was not measured keeps the lit figure.
+ */
+void os_adaptive_need_off(OsOutMode out, OsFilter filter, int tube, int src_rate, int *out_khz, int *out_cores) {
+    int khz = 0, cores = 0, off_mhz = 0, off_cores = 3;
+    os_adaptive_need(out, filter, tube, src_rate, &khz, &cores);
+    filter = os_normalize_filter_for_out(filter, out);
+    int direct = filter == OS_FLT_DSD_DIRECT;
+    if (!tube && out == OS_OUT_OFF && src_rate > 96000 && src_rate <= 192000) {
+        off_mhz = 600;
+        off_cores = 2;
+    } else if (!tube && src_rate > 0 && src_rate <= 48000 && (direct || filter == OS_FLT_SOXR_LIN)) {
+        switch (out) {
+        case OS_OUT_DSD64_CLANS:    off_mhz = 1008; break;
+        case OS_OUT_DSD64_TRELLIS:  off_mhz = direct ? 1008 : 1416; break;
+        case OS_OUT_DSD128_CLANS:   off_mhz = direct ? 1200 : 1608; break;
+        case OS_OUT_DSD128_TRELLIS: off_mhz = direct ? 1608 : 2000; break;
+        default: break;
+        }
+    }
+    if (off_mhz) {
+        if (off_mhz * 1000 < khz) khz = off_mhz * 1000;
+        if (off_cores < cores) cores = off_cores;
+    }
+    if (out_khz) *out_khz = khz;
+    if (out_cores) *out_cores = cores;
+}
+
+/*
  * The receiver's own work (conversion and clock matching) grows with the input rate: 24% of one core
  * at 1200 MHz for 384 kHz pass-through (measured). Oversampled setups take the player's figure plus
  * one step for that work. Underruns reported to the daemon raise the clock further.
