@@ -1,7 +1,20 @@
-# 上机测试清单（基线 b504d6c）
+# 上机测试清单（b504d6c + 自适应降频 7ac4791）
 
 脚本在 `tools/devtest/`，电脑端自检：`python tests/test_devtest.py`。
 连接设置与 `scripts/brickdbg.py` 相同。报告写到 `local/devtest/`，不入库。
+
+## 这一版装什么
+
+统一版本的二进制从提交 `2dd9fef` 编译（NAS 交叉编译、GLIBC 核对和电脑端测试通过），
+放在工作区的 `local/stage-2dd9fef/`，共 101 个文件；之后的提交只改测试脚本和本清单。
+
+- `System/bricktodap/`：桌面、启动检查、脚本、主题、字体、证书
+- `System/bricktodap/daemons/`：powertuner（守护进程、brick_osd、brick_idle）、usbaudio、btaudio、tailscale
+- `Apps/`：SonataBrick、Kikoeru、Jellyfin、BrickDAC、BrickBT、SettingsUI
+- `/usr/lib/alsa-lib/libasound_module_pcm_usbeq.so`（掌机上已有时一起换）
+
+守护进程、各应用和设置必须一起更新。只有内容不同的文件会被备份和覆盖，实际清单以 `plan` 的输出为准。
+`stage-342a2d0` 是旧版本，不要再装。
 
 ## 执行顺序
 
@@ -29,6 +42,28 @@
 长时间采样（温度、电量、充电位、频率）：`run soak --minutes N`。
 用于护电长时间停充（建议 60 分钟），以及息屏发热对比（省电档关 / 均衡各 10 分钟）。
 
+## 自适应降频
+
+跑之前确认各应用里没有手动选 CPU 模式（手动选的优先，自适应不接管）。
+每个 `run ad-*` 结束时把 `power.conf` 写回原样并重启守护进程。
+
+| 项目与通过标准 | 命令 | 需要用户做什么 | 约耗时 |
+|---|---|---|---|
+| 原始 / PCM / DSD64 / 128 / 256 建议档各 10 分钟，断音数不增加；低一档只记录 | `run ad-load --minutes 10` | 按提示在音效面板换 5 次组合 | 105 分钟（大多无人值守） |
+| 切歌、跳进度、131K/65K 长滤波，44.1k / 96k / 192k / DSD 无断音 | `run ad-tracks --minutes 10` | 备好队列，跳进度、换滤波 | 10 分钟 |
+| 亮屏不低于 600 MHz，暗屏熄屏到 408 MHz，升频立即、降频约 5 秒后 | `run ad-screen` | 停在桌面，让它进一次暗屏 | 5 分钟 |
+| 杀掉播放器、切到游戏后回到原预设 | `run ad-release` | 放歌，再开一个游戏 | 5 分钟 |
+| 改选预设并重启守护进程后保持关闭 | `run ad-off` | 无 | 1 分钟 |
+| Jellyfin 播放与熄屏为 1608 MHz × 4 核 | `run ad-jellyfin` | 放视频、按电源键 | 5 分钟 |
+
+手动确认：
+
+- 小尾巴、3.5mm、蓝牙在自适应开启时的听感。
+- 600 MHz 下桌面动画、曲库扫描、下载是否流畅。
+- 后台放歌玩游戏是否掉帧。
+- 拔电，同样用 1 小时对比开和关的掉电与温度（`run soak --minutes 60` 各一次）。
+- Jellyfin 是否卡顿（它不上报断音次数）。
+
 ## 只能手动确认
 
 `devtest.py shot <名字>` 可截图辅助。
@@ -45,7 +80,7 @@
 
 ## 待补
 
-- 自适应降频：等实施对话给出最终提交和测试项。装机用的 stage 要从那个提交编译。
+- 自适应降频的低一档用 `app_tune` 锁频，核心数沿用建议值；超出实测表的高采样率文件只能靠 `ad-tracks` 发现问题。
 
 ## 注意
 
