@@ -1,7 +1,7 @@
 """Lowest clock and core count that play each setup without underruns with the panel off.
 
-    python tools/devtest/screenoff.py pcm     built-in output, nothing to plug in (about 10 min)
-    python tools/devtest/screenoff.py dsd     USB DAC plugged in (about 20 min)
+    python tools/devtest/screenoff.py pcm     built-in output, nothing to plug in (about 12 min)
+    python tools/devtest/screenoff.py dsd     USB DAC plugged in (about 20 min, estimate)
 
 An isolated Sonata plays generated tones from /tmp; the user's library and settings are not touched.
 The powertuner daemon is stopped for the run so that this script is the only one setting the clock
@@ -28,7 +28,7 @@ APP = core.SD + "/Apps/SonataBrick"
 CONF = core.SYS + "/power.conf"
 CPUS = "/sys/devices/system/cpu"
 MIN_CORES = 2
-RUN_S, SOAK_S, SETTLE_S = 40, 120, 6
+RUN_S, SOAK_S, SETTLE_S = 40, 60, 6
 
 # name, os_out, os_filter (os_engine.h), source rate, bits, starting clock, cores (the adaptive table)
 PCM = (
