@@ -222,7 +222,7 @@ static int output_open(void) {
     snprintf(hw, sizeof(hw), "hw:%d,0", s_card);
     snprintf(plug, sizeof(plug), "plughw:%d,0", s_card);
     if (s_route == BI_ROUTE_USB) n = usb_rates(hw, rates);
-    else { memcpy(rates, builtin_rates, sizeof(builtin_rates)); n = 4; }
+    else { memcpy(rates, builtin_rates, sizeof(builtin_rates)); n = os_filter_builtin_rates(rates, 4); }
     if (n == 0) return -1;
 
     /* DSD output needs its own transport; here those settings mean PCM oversampling. */

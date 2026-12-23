@@ -188,6 +188,16 @@ void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
                        int native_rate, int default_rate,
                        OsPlan *out_plan);
 
+/* The A133 built-in codec runs the whole 44.1 kHz family about 8 % fast: the vendor kernel's clock table
+ * has a wrong multiplier for it (44100 asked, ~47600 frames/s measured). Leave those rates out, so the
+ * planner converts such sources to a 48 kHz family rate. Returns the new count. */
+static inline int os_filter_builtin_rates(int *rates, int n) {
+    int kept = 0;
+    for (int i = 0; i < n; i++)
+        if (rates[i] % 11025 != 0) rates[kept++] = rates[i];
+    return kept;
+}
+
 /* Instance lifecycle (owned by decoder thread) */
 OsContext *os_create_v2(OsOutMode out_mode, OsFilter filter, int base_rate, int factor,
                         int headroom_mode, unsigned int native_dsd_fmt);

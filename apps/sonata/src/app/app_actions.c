@@ -631,6 +631,7 @@ void apply_usb_audio_route(int force_pause) {
         if (nr > ENGINE_MAX_USB_RATES) nr = ENGINE_MAX_USB_RATES;
         cfg.num_supported_rates = nr;
         for (int i = 0; i < nr; i++) cfg.supported_rates[i] = ust.builtin_rates[i];
+        cfg.num_supported_rates = os_filter_builtin_rates(cfg.supported_rates, nr);
     } else {
         /* Priority 3: Background PlaybackDmix fallback (shared with MainUI & games) */
         cfg.out_route = ENGINE_ROUTE_DMIX;

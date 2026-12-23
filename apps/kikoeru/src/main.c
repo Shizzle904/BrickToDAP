@@ -330,6 +330,7 @@ static void apply_usb_audio_route(int force_pause) {
             ecfg.native_rate = g_usb_cfg.native_rate ? 1 : 0;
             ecfg.num_supported_rates = 6;
             for (int i = 0; i < 6; i++) ecfg.supported_rates[i] = BUILTIN_RATES[i];
+            ecfg.num_supported_rates = os_filter_builtin_rates(ecfg.supported_rates, 6);
             ecfg.dac_fmt_mask = ENGINE_DAC_FMT_S16 | ENGINE_DAC_FMT_S24;
             ecfg.max_native_dsd_osr = 0;
             ecfg.sw_vol_fallback = 0;

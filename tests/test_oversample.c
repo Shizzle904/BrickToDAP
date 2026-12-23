@@ -204,6 +204,23 @@ static int test_dither_and_limiter(void) {
     return (drop_db > 14.0 && max_clean_err < 1e-6f && max_burst_pk <= 0.995f) ? 0 : 1;
 }
 
+/* Built-in codec: no 44.1 kHz family rate is ever planned (the clock runs it 8 % fast). */
+static int test_builtin_rates(void) {
+    static const int src[] = { 22050, 44100, 48000, 88200, 96000, 176400, 192000 };
+    int rates[6] = { 44100, 48000, 88200, 96000, 176400, 192000 };
+    int n = os_filter_builtin_rates(rates, 6), bad = 0;
+    if (n != 3 || rates[0] != 48000 || rates[1] != 96000 || rates[2] != 192000) bad = 1;
+    for (int i = 0; i < (int)(sizeof(src) / sizeof(src[0])); i++)
+        for (int mode = 0; mode < 2; mode++) {
+            OsPlan p;
+            os_plan_target_v2(src[i], mode ? OS_OUT_PCM : OS_OUT_OFF, (OsFilter)0, OS_MULT_MAX, OS_DSD_MODE_NATIVE,
+                              rates, n, 0, 0, 0, 1, 48000, &p);
+            if (p.target_rate % 11025 == 0 || p.swr_rate % 11025 == 0) bad = 1;
+        }
+    printf("builtin rates: %s\n", bad ? "FAIL" : "ok");
+    return bad;
+}
+
 int main(int argc, char **argv) {
     int dur_sec = (argc > 1) ? atoi(argv[1]) : 2;
     if (dur_sec < 2) dur_sec = 2;
@@ -226,7 +243,7 @@ int main(int argc, char **argv) {
     }
 
     static const int CHUNKS[3] = { 1152, 4096, 4608 };
-    int failures = 0;
+    int failures = 0; failures += test_builtin_rates();
 
     for (int f = 0; f < OS_FLT_COUNT; f++) {
         const OsFilterMeta *fm = os_filter_meta((OsFilter)f);
