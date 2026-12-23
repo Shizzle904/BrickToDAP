@@ -54,7 +54,7 @@ static int           g_trip0_orig = 58000;
 static int           g_trip1_orig = 63000;
 static BpThermalMode g_thermal_mode = BP_THERMAL_STOCK;
 static BpTunePreset  g_tune_preset  = BP_TUNE_STOCK;
-static BpEcoMode     g_eco_mode     = BP_ECO_OFF;
+static BpEcoMode     g_eco_mode     = BP_ECO_BALANCED;
 static BpUvTier      g_uv_tier      = BP_UV_RECOMMENDED;
 
 static uint8_t      g_orig_reg1e = 0x94;

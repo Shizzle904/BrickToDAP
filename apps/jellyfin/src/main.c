@@ -3826,6 +3826,15 @@ int main(void) {
         if (dirty) needs_redraw = 1;
         now = bp_now_ms();
 
+        /* ffmpeg keeps decoding the picture behind a dark panel: screen-off eco must not starve it */
+        int floor_khz = 0;
+        if (g_scr == SCR_PLAYER && bp_is_screen_off()) {
+            VPlayerState vp_floor;
+            vplayer_get_state(&vp_floor);
+            if (vp_floor.active && !vp_floor.paused) floor_khz = 1608000;
+        }
+        bi_powertuner_audio_floor(floor_khz, 4);
+
         if (bp_is_screen_off() || g_scr == SCR_PLAYER || g_scr != prev_scr || bp_input_is_hold_active()) {
             held_dir = -1;
             prev_scr = g_scr;

@@ -1806,7 +1806,7 @@ int main(int argc, char **argv) {
     ctx.bt_codec_idx     = 0;
     ctx.screen_on_preset = BP_TUNE_STOCK;
     ctx.uv_tier          = BP_UV_RECOMMENDED;
-    ctx.eco_mode         = BP_ECO_OFF;
+    ctx.eco_mode         = BP_ECO_BALANCED; /* a dark panel alone does not slow the SoC */
     ctx.thermal_mode     = BP_THERMAL_STOCK;
 
     load_power_conf(&ctx);
