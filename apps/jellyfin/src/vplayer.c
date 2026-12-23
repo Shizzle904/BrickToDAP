@@ -874,7 +874,7 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
         }
     }
 
-    if (last_yuv_cap < fsz) {
+    if (last_yuv_cap != fsz) { /* render swaps this buffer into the ring: it must be exactly one frame */
         uint8_t *nb = (uint8_t *)realloc(last_yuv, fsz);
         if (!nb) {
             for (int i = 0; i < VP_VRING_N; i++) { free(vring[i].data); vring[i].data = NULL; }
