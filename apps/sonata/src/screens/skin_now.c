@@ -166,6 +166,10 @@ static int lrc_compact(int x, int y, int w, int max_h, int align, int f_cur, int
     const char *cur = lrc_pair(&nx, &is_trans);
     int room = max_h / fh(f_cur);
     if (lines_cur > room) lines_cur = room > 1 ? room : 1;
+    /* a translation keeps its row: the current line gives up lines (and gets truncated) first */
+    if (is_trans)
+        while (lines_cur > 1 && text_line_count(f_cur, cur, w, lines_cur) * fh(f_cur) + S(6) + fh(F_S) > max_h)
+            lines_cur--;
     int h = draw_text_lines(f_cur, cur, x, y, w, lines_cur, align, c_cur);
     int left = max_h - h - S(6);
     if (nx && nx[0] && left >= fh(F_S))
@@ -1300,7 +1304,7 @@ static void now_petal(const NowInfo *ni) {
         else snprintf(sub, sizeof(sub), "%s", ni->artist);
         sk_text(F_M, sub, cx, y, tw, 1, st.text_sub);
         y += fh(F_M) + S(10);
-        lrc_compact(tx, y, tw, S(626) - y, 1, F_M, 2, st.accent, st.text_muted);
+        lrc_compact(tx, y, tw, S(632) - y, 1, F_M, 2, st.accent, st.text_muted);
     }
     int ty = S(668);
     sk_text_vc(F_S, ni->t1, S(150), ty - S(16), S(32), S(110), 0, ni->seeking ? st.accent : st.text_sub);
