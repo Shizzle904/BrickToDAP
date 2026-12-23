@@ -23,7 +23,8 @@ typedef struct {
     BiAudioRoute route;          /* BI_ROUTE_USB or BI_ROUTE_BUILTIN */
     char         out_name[64];
     int          muted;
-    unsigned     dropouts;
+    unsigned     dropouts;       /* the output ran dry */
+    unsigned     overruns;       /* the input was not read in time, sound was lost */
     double       ppm, queued_ms;
 } DacStatus;
 

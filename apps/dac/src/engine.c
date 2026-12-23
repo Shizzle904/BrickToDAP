@@ -127,7 +127,9 @@ static int capture_open(void) {
         buffer_us = 200000;
     }
     if (snd_pcm_open(&s_cap, dev, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0) { s_cap = NULL; return -1; }
-    if (pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, buffer_us) < 0 || snd_pcm_start(s_cap) < 0) {
+    /* The kernel wants the buffer in one piece; when memory is too fragmented, a short one has to do. */
+    if ((pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, buffer_us) < 0 &&
+         pcm_setup(s_cap, f, s_in_rate, PERIOD_MS * 1000, 20000) < 0) || snd_pcm_start(s_cap) < 0) {
         capture_close();
         return -1;
     }
@@ -511,6 +513,11 @@ static void *audio_thread(void *arg) {
                 publish(0);
                 continue;
             }
+            if (n == -EPIPE && s_out) {
+                pthread_mutex_lock(&g.mu);
+                g.st.overruns++;
+                pthread_mutex_unlock(&g.mu);
+            }
             if (snd_pcm_recover(s_cap, (int)n, 1) < 0 || snd_pcm_start(s_cap) < 0) usleep(20000);
             continue;
         }
@@ -547,7 +554,9 @@ static void *audio_thread(void *arg) {
         }
         if (s_stale) {          /* playing it would leave the sound behind the picture for minutes */
             s_stale = 0;
-            while (snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want) > 0) {}
+            snd_pcm_sframes_t r;
+            while ((r = snd_pcm_readi(s_cap, raw, (snd_pcm_uframes_t)want)) > 0) {}
+            if (r == -EPIPE && snd_pcm_recover(s_cap, (int)r, 1) == 0) (void)snd_pcm_start(s_cap);   /* same gap, not a new one */
         }
         if (n != 0) {
             output_close();

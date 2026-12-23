@@ -420,7 +420,7 @@ static void cpu_floor(void) {
     bi_powertuner_audio_floor(khz, khz ? 2 : 0);
     /* Adaptive clock: the measured floor for the filter, never under 816 MHz while receiving */
     bi_powertuner_adapt(s_st.receiving ? (khz > 816000 ? khz : 816000) : 408000, 2, 1);
-    bi_powertuner_adapt_xruns(s_st.dropouts);
+    bi_powertuner_adapt_xruns(s_st.dropouts + s_st.overruns);
 }
 
 static void farewell(const char *msg) {
@@ -497,8 +497,10 @@ int main(int argc, char **argv) {
         cmp.ppm = s_st.ppm;              /* these change all the time and are not shown */
         cmp.queued_ms = s_st.queued_ms;
         cmp.dropouts = s_st.dropouts;
+        cmp.overruns = s_st.overruns;
         if (memcmp(&cmp, &s_st, sizeof(st)) != 0) dirty = 1;
         if (st.dropouts != s_st.dropouts) fprintf(stderr, "dropout %u (queued %.1f ms, %.0f ppm)\n", st.dropouts, st.queued_ms, st.ppm);
+        if (st.overruns != s_st.overruns) fprintf(stderr, "input overrun %u (queued %.1f ms, %.0f ppm)\n", st.overruns, st.queued_ms, st.ppm);
         s_st = st;
         BtSinkInfo bt;
         btsink_info(&bt);

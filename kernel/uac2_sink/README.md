@@ -4,7 +4,7 @@ DAC 模式用：电脑把掌机认成 USB 声卡，掌机从 ALSA 声卡 `UAC2_G
 适用内核：Trimui Brick 原厂 `4.9.191 #860`（vermagic `4.9.191 SMP preempt mod_unload aarch64`）。
 
 与内核自带 `f_uac2.c` 的区别：只占一个等时端点（掌机的 USB 控制器只有一个），同步方式改为自适应，
-按采样率自动缩短传输间隔。configfs 属性：`c_chmask`、`c_srate`、`c_ssize`（2/3/4 字节）、`req_number`。
+按采样率自动缩短传输间隔，录音缓冲从 64 KB 加到 256 KB（384 kHz / 32 位时从 21 毫秒加到 85 毫秒，`build.sh` 里改）。configfs 属性：`c_chmask`、`c_srate`、`c_ssize`（2/3/4 字节）、`req_number`。
 
 ## 编译（Debian 12 x86-64 容器，本目录挂载为 `/w`）
 
