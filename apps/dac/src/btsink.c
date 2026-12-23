@@ -79,9 +79,16 @@ static void *poll_thread(void *arg) {
                 next.rate = bt_parse_pcm_info(buf, next.codec, sizeof(next.codec));
                 player_path(next.mac, "", path, sizeof(path));
                 path[strlen(path) - 1] = '\0';
-                snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null", path);
+                /* A phone can have several players: take the one it is addressing. */
+                snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Properties.Get string:org.bluez.MediaControl1 string:Player 2>/dev/null", path);
                 run_capture(cmd, buf, sizeof(buf));
-                if (bt_parse_player_node(buf, player, sizeof(player))) {
+                int found = bt_parse_addressed_player(buf, player, sizeof(player));
+                if (!found) {
+                    snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null", path);
+                    run_capture(cmd, buf, sizeof(buf));
+                    found = bt_parse_player_node(buf, player, sizeof(player));
+                }
+                if (found) {
                     player_path(next.mac, player, path, sizeof(path));
                     snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Properties.GetAll string:org.bluez.MediaPlayer1 2>/dev/null", path);
                     run_capture(cmd, buf, sizeof(buf));

@@ -13,7 +13,9 @@ typedef struct {
 int  bt_parse_sink_pcm(const char *list, char *path, int path_cap, char mac[18]);
 /* From `bluealsa-cli info PATH`: 0 when there is no sampling rate. */
 int  bt_parse_pcm_info(const char *info, char *codec, int codec_cap);
-/* From Introspect of the device object: the first "playerN" child. 1 = found. */
+/* From dbus-send Get of org.bluez.MediaControl1.Player: the player the phone is addressing. 1 = found. */
+int  bt_parse_addressed_player(const char *reply, char *out, int cap);
+/* From Introspect of the device object: the first "playerN" child, when there is no addressed one. */
 int  bt_parse_player_node(const char *xml, char *out, int cap);
 /* From dbus-send --print-reply of Properties.GetAll on org.bluez.MediaPlayer1. */
 void bt_parse_player(const char *reply, BtTrack *t);
