@@ -17,7 +17,7 @@ typedef struct {
 #define ASRC_PHASES 512
 #define ASRC_MAX_IN 4096         /* frames per call */
 
-int  asrc_init(Asrc *a, double in_rate, double out_rate);   /* 0 = ok */
+int  asrc_init(Asrc *a, double in_rate, double out_rate);   /* 0 = ok; one thread only, it keeps a table */
 void asrc_free(Asrc *a);
 int  asrc_max_out(const Asrc *a, int in_frames);
 /* ppm > 0 consumes the input faster, giving fewer output frames. Returns the frames written. */

@@ -203,10 +203,10 @@ static void set_start_level(void) {
     snd_pcm_sw_params(s_out, sw);
 }
 
-static void prefill(void) {
+static void prefill(int ms) {
     static const char zero[4096];
     int size = s_out_bits == 32 ? 8 : 4;
-    for (int left = s_out_rate / 1000 * s_target_ms; left > 0;) {
+    for (int left = s_out_rate / 1000 * ms; left > 0;) {
         int n = left < (int)sizeof(zero) / size ? left : (int)sizeof(zero) / size;
         if (snd_pcm_writei(s_out, zero, (snd_pcm_uframes_t)n) < 0) return;
         left -= n;
@@ -261,8 +261,16 @@ static int output_open(void) {
     s_gain = 0.f;
     drift_restart(&s_drift);
     set_start_level();
-    prefill();
-    s_stale = 1;                /* building a filter takes a while */
+    /* What came in meanwhile takes the place of as much silence: nothing is lost and nothing is late.
+     * If it is more than that (building a filter takes a while), it is dropped. Bluetooth counts differently. */
+    snd_pcm_sframes_t waiting;
+    int ms = s_target_ms;
+    s_stale = 1;
+    if (s_mode != DAC_MODE_BT && snd_pcm_delay(s_cap, &waiting) == 0 && waiting <= (long)s_in_rate / 1000 * s_target_ms) {
+        ms -= (int)(waiting * 1000 / s_in_rate);
+        s_stale = 0;
+    }
+    prefill(ms);
     return 0;
 fail:
     output_close();
@@ -349,7 +357,7 @@ static int out_write(const float *f, int frames, int muted) {
             s_stale = 1;
         }
         if (w < 0 && snd_pcm_recover(s_out, (int)w, 1) < 0) return -1;
-        if (w == -EPIPE) prefill();
+        if (w == -EPIPE) prefill(s_target_ms);
     }
     return 0;
 }
@@ -442,6 +450,7 @@ static void *audio_thread(void *arg) {
     struct sched_param sp = { .sched_priority = 12 };
     s_route = BI_ROUTE_BUILTIN;
     s_card = -1;
+    if (asrc_init(&s_asrc, 1, 1) == 0) asrc_free(&s_asrc);      /* has its table ready before the first sound */
 
     for (;;) {
         pthread_mutex_lock(&g.mu);

@@ -12,22 +12,16 @@ static double bessel_i0(double x) {
     return s;
 }
 
-int asrc_init(Asrc *a, double in_rate, double out_rate) {
+/* The table for every output rate that is not lower than the input. Takes 90 ms on the handheld, so it is kept. */
+static float *s_unity;
+
+static void table_fill(float *table, int taps, double cut) {
     const double beta = 10.0;
-    memset(a, 0, sizeof(*a));
-    a->step = in_rate / out_rate;
-    int mul = (int)ceil(a->step - 1e-6);
-    if (mul < 1) mul = 1;
-    a->taps = 64 * mul;
-    double cut = a->step > 1.0 ? 1.0 / a->step : 1.0;
-    int half = a->taps / 2;
-    a->table = malloc(sizeof(float) * (size_t)(ASRC_PHASES + 1) * (size_t)a->taps);
-    for (int c = 0; c < 2; c++) a->hist[c] = calloc((size_t)(a->taps + ASRC_MAX_IN), sizeof(float));
-    if (!a->table || !a->hist[0] || !a->hist[1]) { asrc_free(a); return -1; }
+    int half = taps / 2;
     for (int p = 0; p <= ASRC_PHASES; p++) {
-        float *row = a->table + (size_t)p * (size_t)a->taps;
+        float *row = table + (size_t)p * (size_t)taps;
         double sum = 0.0;
-        for (int k = 0; k < a->taps; k++) {
+        for (int k = 0; k < taps; k++) {
             double t = k - (half - 1) - (double)p / ASRC_PHASES;
             double w = 1.0 - (t / half) * (t / half);
             double x = PI * cut * t;
@@ -35,14 +29,29 @@ int asrc_init(Asrc *a, double in_rate, double out_rate) {
             row[k] = (float)h;
             sum += h;
         }
-        for (int k = 0; k < a->taps; k++) row[k] = (float)(row[k] / sum);   /* exact unity gain at DC */
+        for (int k = 0; k < taps; k++) row[k] = (float)(row[k] / sum);   /* exact unity gain at DC */
     }
+}
+
+int asrc_init(Asrc *a, double in_rate, double out_rate) {
+    memset(a, 0, sizeof(*a));
+    a->step = in_rate / out_rate;
+    int mul = (int)ceil(a->step - 1e-6);
+    if (mul < 1) mul = 1;
+    a->taps = 64 * mul;
+    double cut = a->step > 1.0 ? 1.0 / a->step : 1.0;
+    int unity = cut == 1.0 && mul == 1;
+    a->table = unity && s_unity ? s_unity : malloc(sizeof(float) * (size_t)(ASRC_PHASES + 1) * (size_t)a->taps);
+    for (int c = 0; c < 2; c++) a->hist[c] = calloc((size_t)(a->taps + ASRC_MAX_IN), sizeof(float));
+    if (!a->table || !a->hist[0] || !a->hist[1]) { asrc_free(a); return -1; }
+    if (a->table != s_unity) table_fill(a->table, a->taps, cut);
+    if (unity) s_unity = a->table;
     a->fill = a->taps - 1;       /* starts on silence */
     return 0;
 }
 
 void asrc_free(Asrc *a) {
-    free(a->table);
+    if (a->table != s_unity) free(a->table);
     free(a->hist[0]);
     free(a->hist[1]);
     memset(a, 0, sizeof(*a));
