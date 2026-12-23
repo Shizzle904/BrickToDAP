@@ -30,6 +30,7 @@ static const BtFallbackAppRule g_fallback_rules[] = {
     { "Jellyfin",      "Jellyfin",     BT_CAT_MEDIA,  3  },
     { "BrickDAC",      "DAC 模式",     BT_CAT_MEDIA,  4  },
     { "BrickBT",       "蓝牙接收",     BT_CAT_MEDIA,  5  },
+    { "BrickGamepad",  "蓝牙手柄",     BT_CAT_TOOL,   6  },
     { "SettingsUI",    "系统设置",     BT_CAT_HIDDEN, 5  },
     { "PowerTuner",    "PowerTuner",   BT_CAT_TOOL,   10 },
     { "BtAudio",       "BT Audio HD",  BT_CAT_TOOL,   11 },
