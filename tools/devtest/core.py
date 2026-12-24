@@ -200,6 +200,13 @@ def rollback(dev, bak, only=None, log=print):
         log(f"rolled back {remote}")
 
 
+# ------------------------------------------------------------------ sound cards
+# Card numbers follow probe order and can swap after a reboot, so never write -c0 / -c1.
+INTERNAL_CARD = "audiocodec"
+# Shell text giving the number of the first USB sound card (empty if there is none)
+USB_CARD = r"$(sed -n 's/^ *\([0-9]*\) \[.*USB-Audio.*/\1/p' /proc/asound/cards | head -n 1)"
+
+
 # ------------------------------------------------------------------ settings snapshot
 def snapshot(dev):
     snap = f"{BAK_ROOT}/{dev.stamp()}-settings"
@@ -208,7 +215,7 @@ def snapshot(dev):
     for pattern in SETTING_GLOBS:
         for path in dev.glob(pattern):
             lines.append(f"{dev.copy_verified(path, snap + path)} {path}")
-    volume = dev.out("amixer -c0 cget name='digital volume' 2>/dev/null | sed -n 's/.*: values=//p'")
+    volume = dev.out(f"amixer -c {INTERNAL_CARD} cget name='digital volume' 2>/dev/null | sed -n 's/.*: values=//p'")
     playing = dev.out("grep -l RUNNING /proc/asound/card*/pcm*p/sub*/status 2>/dev/null; true")
     procs = dev.out("for p in bricktodap vibe kikoeru jellyfin brick_dac brick_bt; "
                     "do pidof $p >/dev/null 2>&1 && echo $p; done; true")
@@ -237,7 +244,7 @@ def restore(dev, snap, log=print):
         log(f"restored {path}")
     state = dict(l.split("=", 1) for l in (dev.read(snap + "/STATE") or "").splitlines() if "=" in l)
     if state.get("volume"):
-        dev.sh("amixer -c0 cset name='digital volume' " + shlex.quote(state["volume"]))
+        dev.sh(f"amixer -c {INTERNAL_CARD} cset name='digital volume' " + shlex.quote(state["volume"]))
     log(f"before the test: playing={state.get('playing')} running={state.get('procs')}")
     return changed
 

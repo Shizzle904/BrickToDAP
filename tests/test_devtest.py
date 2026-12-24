@@ -64,6 +64,25 @@ class LocalDevice(core.Device):
 
 
 @unittest.skipUnless(SH, "no POSIX sh")
+class SoundCards(unittest.TestCase):
+    def usb_card(self, cards):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "cards").replace(os.sep, "/")
+            with open(path, "w", newline="\n") as f:
+                f.write(cards)
+            cmd = "echo " + core.USB_CARD.replace("/proc/asound/cards", "'" + path + "'")
+            env = dict(os.environ, PATH=os.path.dirname(SH) + os.pathsep + os.environ["PATH"])
+            return subprocess.run([SH, "-c", cmd], capture_output=True, text=True, env=env).stdout.strip()
+
+    def test_usb_dac_in_either_slot(self):
+        codec = " %d [audiocodec     ]: audiocodec - audiocodec\n                      audiocodec\n"
+        dac = " %d [TEC            ]: USB-Audio - TE-C\n                      TTGK Technology TE-C\n"
+        self.assertEqual(self.usb_card(codec % 0 + dac % 1), "1")
+        self.assertEqual(self.usb_card(dac % 0 + codec % 1), "0")
+        self.assertEqual(self.usb_card(codec % 0), "")
+
+
+@unittest.skipUnless(SH, "no POSIX sh")
 class DevTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

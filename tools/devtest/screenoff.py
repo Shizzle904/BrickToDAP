@@ -9,11 +9,11 @@ The powertuner daemon is stopped for the run so that this script is the only one
 (stock voltage). Everything is put back afterwards, and a watchdog on the device does the same if
 the connection is lost. Nothing may be playing when it starts.
 
-Do not inject keys while the desktop is stopped (kill -STOP): the stopped process still receives them,
-queues them and acts on all of them after kill -CONT, which can open an app and resume the user's
-music. This script still does that; until it is changed, after a run check that no player has been
-opened (pidof vibe kikoeru) before calling the handheld free. ALSA card numbers can swap after a
-reboot, so the amixer -c0 / -c1 calls here need checking against /proc/asound/cards.
+Nothing is injected as a key while the desktop is stopped (kill -STOP): a stopped process still
+receives keys, queues them and acts on all of them after kill -CONT, which once opened a player and
+resumed the user's music. The test player is driven through /tmp/vibe.ctl instead (resume, screenoff,
+screenon), so it needs a Sonata build that has those commands. Keys pressed by hand on the handheld
+during a run are queued the same way, so leave it alone.
 """
 import argparse
 import io
@@ -35,10 +35,9 @@ OPP = (408000, 600000, 816000, 1008000, 1200000, 1416000, 1608000, 1800000, 2000
 T = "/tmp/screenoff"
 APP = core.SD + "/Apps/SonataBrick"
 CONF = core.SYS + "/power.conf"
-INPUT_CONF = core.SYS + "/input.conf"
 CPUS = "/sys/devices/system/cpu"
 MIN_CORES = 2
-USB_VOLUME = "amixer -c1 cset name='PCM Playback Volume'"  # a DAC may be on somebody's ears
+USB_VOLUME = f"amixer -c {core.USB_CARD} cset name='PCM Playback Volume'"  # a DAC may be on somebody's ears
 RUN_S, SOAK_S, SETTLE_S = 40, 60, 6
 
 # name, os_out, os_filter (os_engine.h), source rate, bits, starting clock, cores (the adaptive table)
@@ -195,8 +194,13 @@ def measure(dev, player, khz, cores, seconds, by_position=False):
     raise core.DevError("连续三次在测量中换曲")
 
 
+def ctl(dev, command):
+    """One command to the test player; no key goes through the input devices."""
+    dev.check(f"pidof vibe >/dev/null && [ -p /tmp/vibe.ctl ] && echo {command} > /tmp/vibe.ctl", command, timeout=10)
+
+
 def on_card(dev, card):
-    return "RUNNING" in dev.out(f"cat /proc/asound/card{card}/pcm0p/sub0/status 2>/dev/null; true")
+    return "RUNNING" in dev.out(f"cat /proc/asound/{card}/pcm0p/sub0/status 2>/dev/null; true")
 
 
 def screen_hash(dev):
@@ -237,8 +241,8 @@ def routed(dev, usb, bt):
         routes = re.findall(r"SDL driver=.*? route=(\d+)", dev.read(f"{T}/app/app.log") or "")
         return bool(routes) and routes[-1] == "3"
     if usb:  # the player drives the DAC itself, taking it away from ALSA
-        return "[USB-DSD] Opened" in (dev.read(f"{T}/app/app.log") or "") or on_card(dev, 1)
-    return on_card(dev, 0)
+        return "[USB-DSD] Opened" in (dev.read(f"{T}/app/app.log") or "") or on_card(dev, f"card{core.USB_CARD}")
+    return on_card(dev, core.INTERNAL_CARD)
 
 
 def run(dev, setups, usb, bt=False):
@@ -250,19 +254,20 @@ def run(dev, setups, usb, bt=False):
     if not desk:
         raise core.DevError("BrickToDAP 桌面没有在运行")
     desk = desk[0]
-    volume = dev.out("amixer -c0 cget name='digital volume' | sed -n 's/.*: values=//p'")
-    usb_volume = dev.out("amixer -c1 cget name='PCM Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p'; true")
+    if dev.sh(f"grep -q screenoff {APP}/vibe")[0] != 0:
+        raise core.DevError("掌机上的 Sonata 没有 screenoff 控制命令，请先装新版")
+    volume = dev.out(f"amixer -c {core.INTERNAL_CARD} cget name='digital volume' | sed -n 's/.*: values=//p'")
+    usb_volume = dev.out(f"amixer -c {core.USB_CARD} cget name='PCM Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p'; true")
     if usb and not usb_volume:
         raise core.DevError("没有检测到小尾巴")
     conf = dev.read(CONF)
     base = dev.read(f"{APP}/settings.cfg") or ""
     buttons = (dev.read(f"{APP}/buttons.ini") or "") + "\naudio_log=1\n"
     idle = dev.out("pidof brick_idle; true")  # it would dim the panel on its own
-    keys = dev.read(INPUT_CONF)
-    if conf is None or keys is None:
-        raise core.DevError("读不到电源或按键设置")
-    restore = (f"cp {T}/power.conf.orig {CONF}; cp {T}/input.conf.orig {INPUT_CONF}; sh {PT_SH} restart; "
-               f"kill -CONT {desk} {idle}; amixer -c0 cset name='digital volume' {volume} >/dev/null")
+    if conf is None:
+        raise core.DevError("读不到电源设置")
+    restore = (f"cp {T}/power.conf.orig {CONF}; sh {PT_SH} restart; "
+               f"kill -CONT {desk} {idle}; amixer -c {core.INTERNAL_CARD} cset name='digital volume' {volume} >/dev/null")
     if usb_volume:
         restore += f"; {USB_VOLUME} {usb_volume} >/dev/null"
     results = []
@@ -274,18 +279,14 @@ def run(dev, setups, usb, bt=False):
         dev.mkdir(f"{T}/cfg")
         dev.put_verified(buttons.encode(), f"{T}/app/buttons.ini")
         dev.put_verified(conf.encode(), f"{T}/power.conf.orig")
-        dev.put_verified(keys.encode(), f"{T}/input.conf.orig")
         tracks = {}
         for rate, bits, secs in sorted({(s[3], s[4], 150 if s[3] > 48000 else 360) for s in setups}):
             tracks[rate] = f"{T}/music/tone{rate}/tone.wav"
             dev.put_verified(tone(rate, bits, secs), tracks[rate])
         dog = dev.out(f"(sleep 3600; {restore}) >/dev/null 2>&1 < /dev/null & echo $!")
-        dev.check(f"kill -STOP {desk} {idle}; amixer -c0 cset name='digital volume' 0 >/dev/null", "pause desktop, mute")
+        dev.check(f"kill -STOP {desk} {idle}; amixer -c {core.INTERNAL_CARD} cset name='digital volume' 0 >/dev/null", "pause desktop, mute")
         if usb_volume:
             dev.check(f"{USB_VOLUME} 40 >/dev/null", "lower the DAC volume")
-        # The stopped desktop still holds the power key, so F1 turns the panel off and SELECT wakes it
-        f1 = re.sub(r"(?m)^f1_action\s*=.*$", "f1_action = screen_off", keys)
-        dev.put_verified(f1.encode(), INPUT_CONF)
         pt_send(dev, "tune 0")  # stock clock and voltage before the daemon goes away
         time.sleep(2)
         dev.check(f"sh {PT_SH} stop", "stop daemon", timeout=30)
@@ -293,13 +294,13 @@ def run(dev, setups, usb, bt=False):
             print(f">>> {name}", flush=True)
             set_clock(dev, 2000000, 4)
             player.start(os_out, os_filter, tracks[rate], usb)
-            core.press(dev, "start", "vibe")
+            ctl(dev, "resume")
             time.sleep(4)
             mode = re.findall(r"track plan: .*? mode=(\d+)", dev.read(f"{T}/app/app.log") or "")
             if not playing(dev, bt or usb) or not routed(dev, usb, bt) or not mode or int(mode[-1]) != os_out:
                 results.append((name, f"跳过：没有按这个组合播放（mode={mode[-1:] or '无'}）"))
                 continue
-            core.press(dev, "f1", "vibe")
+            ctl(dev, "screenoff")
             dark = True
             time.sleep(2)
             if backlight(dev) != 0:
@@ -310,11 +311,11 @@ def run(dev, setups, usb, bt=False):
                 found = (OPP[up], found[1]) if up < len(OPP) else None
             results.append((name, f"{found[0] // 1000} MHz x {found[1]}（表内起点 {khz // 1000} x {cores}）"
                             if found else "最高频仍断音"))
-            core.press(dev, "select", "vibe")
+            ctl(dev, "screenon")
             dark = False
     finally:
         # Each step on its own: a failure in one must not leave the daemon or the desktop stopped
-        steps = [lambda: core.press(dev, "select", "vibe")] if dark else []  # wake while the player runs
+        steps = [lambda: ctl(dev, "screenon")] if dark else []  # wake while the player runs
         steps += [player.stop, lambda: set_clock(dev, 2000000, 4), lambda: dev.check(restore, "restore", timeout=60),
                   lambda: wake_desktop(dev)]
         for step in steps:
