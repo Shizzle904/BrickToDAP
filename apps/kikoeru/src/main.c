@@ -5841,7 +5841,7 @@ static void hold_audio_cpu(const EngineSnap *s) {
     int need_khz = 0, need_cores = 0;
     if (playing) {
         (platform_is_screen_off() ? os_adaptive_need_off : os_adaptive_need)(
-            ai.os_out_mode, ai.os_filter, engine_tube_active() || sound_effective()->ir_on, ai.src_sample_rate, &need_khz, &need_cores);
+            ai.os_out_mode, ai.os_filter, engine_tube_active() || sound_effective()->ir_on || sound_effective()->style, ai.src_sample_rate, &need_khz, &need_cores);
     } else if (!g_bg) {
         need_khz = 408000;
         need_cores = 2;

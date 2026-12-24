@@ -572,8 +572,10 @@ int main(int argc, char **argv) {
             /* Adaptive clock: what this process needs right now (the daemon ignores it unless on) */
             int need_khz = 0, need_cores = 0;
             if (playing) {
+                int style_kind = 0;
+                engine_get_style(&style_kind, NULL, NULL, NULL);
                 (platform_is_screen_off() ? os_adaptive_need_off : os_adaptive_need)(
-                    fi.os_out_mode, fi.os_filter, engine_tube_active() || engine_get_ir(), fi.src_sample_rate, &need_khz, &need_cores);
+                    fi.os_out_mode, fi.os_filter, engine_tube_active() || engine_get_ir() || style_kind, fi.src_sample_rate, &need_khz, &need_cores);
             } else if (!bg) {
                 need_khz = 408000;
                 need_cores = 2;
