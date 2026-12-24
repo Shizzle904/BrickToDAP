@@ -159,6 +159,11 @@ void  engine_set_crossfeed(int on);
 int   engine_get_crossfeed(void);
 void  engine_set_crossfeed_params(int fcut_hz, int feed_db10);
 void  engine_get_crossfeed_params(int *fcut_hz, int *feed_db10);
+/* Tape / vinyl / sampler colouring (libs/brick_audio/include/style_fx.h), in Tube H2's place in
+ * the chain. Tube and style exclude each other: switching one on switches the other off. */
+void  engine_set_style(int kind);                      /* STYLE_OFF .. */
+void  engine_get_style(int *kind, int *level, int *opt1, int *opt2);
+void  engine_set_style_params(int level, int opt1, int opt2);
 /* Convolver with an impulse response from <config dir>/ir/ (libs/brick_audio/include/ir_fx.h);
  * the file name has no path. Off or no file = not in the signal path. */
 void  engine_set_ir(int on);

@@ -85,6 +85,13 @@ int main(void) {
     bu_chain_draw(&c, &ops, &p);
     assert(g_low <= 748);                                                    /* inside the popup */
 
+    c.row[0] = 12; bu_chain_draw(&c, &ops, &p);              /* a long page scrolls to the focus */
+    assert(c.top[0] == 12 - BU_CHAIN_VIEW_ROWS + 1);
+    c.row[0] = 2; bu_chain_draw(&c, &ops, &p);
+    assert(c.top[0] == 2);
+    c.row[0] = 0; g_accent = 0; bu_chain_draw(&c, &ops, &p);
+    assert(c.top[0] == 0);
+
     int plain = g_accent; g_accent = 0; g_changed = 1;
     bu_chain_draw(&c, &ops, &p);
     assert(g_accent == plain + 2);                              /* one tab dot, one row bar */

@@ -18,7 +18,8 @@ extern "C" {
 #endif
 
 #define BU_CHAIN_MAX_STAGES 8
-#define BU_CHAIN_MAX_ROWS   8
+#define BU_CHAIN_MAX_ROWS   16   /* a longer page scrolls */
+#define BU_CHAIN_VIEW_ROWS  8    /* rows on screen at once */
 
 typedef enum {
     BU_CHAIN_UP, BU_CHAIN_DOWN, BU_CHAIN_LEFT, BU_CHAIN_RIGHT, BU_CHAIN_BIG_LEFT, BU_CHAIN_BIG_RIGHT,
@@ -35,6 +36,7 @@ typedef struct {
     BuChainRowKind kind;
     int            dim;         /* 1 = has no effect right now */
     int            changed;     /* 1 = differs from the shared default: drawn highlighted */
+    int            indent;      /* 1 = a detail of the row above it */
     char           label[64];
     char           value[80];
 } BuChainRow;
@@ -90,6 +92,7 @@ typedef struct {
 typedef struct {
     int stage;
     int row[BU_CHAIN_MAX_STAGES];   /* focus is remembered per stage */
+    int top[BU_CHAIN_MAX_STAGES];   /* first row on screen, kept by bu_chain_draw() */
 } BuChain;
 
 /* Returns 1 when the panel should close. */

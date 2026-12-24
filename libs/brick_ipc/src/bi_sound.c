@@ -27,6 +27,10 @@ static const SoundKey k_keys[] = {
     { "os_dsd_mode", F(os_dsd),      0,    1,    0 },
     { "os_headroom", F(os_headroom), 0,    2,    2 },
     { "bt_gain",     F(bt_loud),     0,    3,    0 },
+    { "style",       F(style),       0,    3,    0 },
+    { "style_level", F(style_level), 0,    2,    1 },
+    { "style_opt1",  F(style_opt1),  0,    2,    0 },
+    { "style_opt2",  F(style_opt2),  0,    2,    0 },
     { "ir",          F(ir_on),       0,    1,    0 },
     { "ir_mix",      F(ir_mix),      0,    100,  100 },
 };

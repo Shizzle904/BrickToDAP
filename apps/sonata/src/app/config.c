@@ -108,6 +108,7 @@ static void sound_publish(void) {
     for (int i = 0; i < ENGINE_TUBE_NPARAM; i++) c.tube_v[i] = (int)lround(tv[i] * scale[i]);
     c.xf_on = engine_get_crossfeed();
     engine_get_crossfeed_params(&c.xf_fcut, &c.xf_feed);
+    engine_get_style(&c.style, &c.style_level, &c.style_opt1, &c.style_opt2);
     c.ir_on = engine_get_ir();
     c.ir_mix = engine_get_ir_mix();
     engine_get_ir_file(c.ir_file, sizeof(c.ir_file));
@@ -153,6 +154,11 @@ void settings_save(void) {
         int fcut, feed;
         engine_get_crossfeed_params(&fcut, &feed);
         fprintf(f, "xfeed=%d\nxfeed_fcut=%d\nxfeed_feed=%d\n", engine_get_crossfeed(), fcut, feed);
+    }
+    {
+        int kind, level, opt1, opt2;
+        engine_get_style(&kind, &level, &opt1, &opt2);
+        fprintf(f, "style=%d\nstyle_level=%d\nstyle_opt1=%d\nstyle_opt2=%d\n", kind, level, opt1, opt2);
     }
     {
         char name[112];
@@ -284,6 +290,15 @@ void settings_load(void) {
             int fcut;
             engine_get_crossfeed_params(&fcut, NULL);
             engine_set_crossfeed_params(fcut, atoi(line + 11));
+        }
+        else if (!strncmp(line, "style=", 6)) engine_set_style(atoi(line + 6));
+        else if (!strncmp(line, "style_", 6)) {
+            int level, opt1, opt2;
+            engine_get_style(NULL, &level, &opt1, &opt2);
+            if (!strncmp(line, "style_level=", 12)) level = atoi(line + 12);
+            else if (!strncmp(line, "style_opt1=", 11)) opt1 = atoi(line + 11);
+            else if (!strncmp(line, "style_opt2=", 11)) opt2 = atoi(line + 11);
+            engine_set_style_params(level, opt1, opt2);
         }
         else if (!strncmp(line, "ir=", 3)) engine_set_ir(atoi(line + 3) != 0);
         else if (!strncmp(line, "ir_mix=", 7)) engine_set_ir_mix(atoi(line + 7));

@@ -113,16 +113,33 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
         }
     }
 
-    for (int i = 0; i < v.row_count; i++) {
+    /* scroll just far enough to keep the focused row on screen */
+    int shown = v.row_count < BU_CHAIN_VIEW_ROWS ? v.row_count : BU_CHAIN_VIEW_ROWS;
+    int cur = c->row[c->stage], *top = &c->top[c->stage];
+    if (cur < *top) *top = cur;
+    if (cur >= *top + shown) *top = cur - shown + 1;
+    if (*top > v.row_count - shown) *top = v.row_count - shown;
+    if (*top < 0) *top = 0;
+    if (v.row_count > shown) {
+        int track = shown * CHAIN_ROW_STEP - (CHAIN_ROW_STEP - CHAIN_ROW_H);
+        int thumb = track * shown / v.row_count;
+        int at = (track - thumb) * *top / (v.row_count - shown);
+        p->box(p->ctx, CHAIN_X + CHAIN_W + 8, CHAIN_ROW_Y, 6, track, BU_CHAIN_C_CARD, BU_CHAIN_C_NONE, 0);
+        p->box(p->ctx, CHAIN_X + CHAIN_W + 8, CHAIN_ROW_Y + at, 6, thumb, BU_CHAIN_C_SUB, BU_CHAIN_C_NONE, 0);
+    }
+
+    for (int n = 0; n < shown; n++) {
+        int i = *top + n;
         const BuChainRow *r = &v.rows[i];
-        int y = CHAIN_ROW_Y + i * CHAIN_ROW_STEP, sel = (i == c->row[c->stage]);
-        p->box(p->ctx, CHAIN_X, y, CHAIN_W, CHAIN_ROW_H, sel ? BU_CHAIN_C_CARD_SEL : BU_CHAIN_C_CARD,
+        int y = CHAIN_ROW_Y + n * CHAIN_ROW_STEP, sel = (i == cur);
+        int in = r->indent ? 32 : 0;
+        p->box(p->ctx, CHAIN_X + in, y, CHAIN_W - in, CHAIN_ROW_H, sel ? BU_CHAIN_C_CARD_SEL : BU_CHAIN_C_CARD,
                sel ? BU_CHAIN_C_FOCUS : (r->changed ? BU_CHAIN_C_ACCENT : BU_CHAIN_C_BORDER), sel ? 2 : 1);
         if (r->changed)
-            p->box(p->ctx, CHAIN_X + 6, y + 8, 6, CHAIN_ROW_H - 16, BU_CHAIN_C_ACCENT, BU_CHAIN_C_NONE, 0);
+            p->box(p->ctx, CHAIN_X + in + 6, y + 8, 6, CHAIN_ROW_H - 16, BU_CHAIN_C_ACCENT, BU_CHAIN_C_NONE, 0);
         BuChainColor name_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_SUB);
         BuChainColor val_col = r->dim ? BU_CHAIN_C_MUTED : (sel ? BU_CHAIN_C_TEXT : BU_CHAIN_C_ACCENT);
-        p->text(p->ctx, BU_CHAIN_F_BODY, r->label, CHAIN_X + 20, y, 420, CHAIN_ROW_H,
+        p->text(p->ctx, BU_CHAIN_F_BODY, r->label, CHAIN_X + in + 20, y, 420 - in, CHAIN_ROW_H,
                 BU_CHAIN_LEFT_ALIGN, name_col, 0);
         char val[96];
         if (sel && r->kind == BU_CHAIN_ROW_VALUE)
@@ -133,7 +150,7 @@ void bu_chain_draw(BuChain *c, const BuChainOps *ops, const BuChainPainter *p) {
                 BU_CHAIN_RIGHT_ALIGN, val_col, 0);
     }
 
-    int help_y = CHAIN_ROW_Y + v.row_count * CHAIN_ROW_STEP + 6;
+    int help_y = CHAIN_ROW_Y + shown * CHAIN_ROW_STEP + 6;
     int help_h = CHAIN_HELP_END - help_y;
     if ((v.help_title[0] || v.help[0]) && help_h >= 44) {
         if (help_h > 270) help_h = 270;

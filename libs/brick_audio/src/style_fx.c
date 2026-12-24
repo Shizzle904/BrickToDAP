@@ -1,0 +1,274 @@
+/*
+ * Tape, vinyl and 12-bit sampler colouring (see style_fx.h). Original code.
+ */
+#include "style_fx.h"
+
+#include <math.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define FADE_SEC 0.020
+
+static const double k_amount[STYLE_LEVELS] = { 0.6, 1.0, 1.5 };
+
+static double clamp_d(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+static StyleParams clean(const StyleParams *p) {
+    StyleParams q = *p;
+    if (q.kind < 0 || q.kind >= STYLE_COUNT) q.kind = STYLE_OFF;
+    if (q.level < 0 || q.level >= STYLE_LEVELS) q.level = 1;
+    if (q.opt1 < 0 || q.opt1 >= STYLE_LEVELS) q.opt1 = 0;
+    if (q.opt2 < 0 || q.opt2 >= STYLE_LEVELS) q.opt2 = 0;
+    return q;
+}
+
+static int same(const StyleParams *a, const StyleParams *b) {
+    if (a->kind != b->kind) return 0;
+    if (a->kind == STYLE_OFF) return 1;
+    return a->level == b->level && a->opt1 == b->opt1 && a->opt2 == b->opt2;
+}
+
+/* RBJ cookbook filters. type: 0 lowpass, 1 highpass, 2 peak. */
+static void biquad(StyleBiquad *f, int type, double fs, double fc, double q, double db) {
+    double w = 2.0 * M_PI * clamp_d(fc, 5.0, 0.45 * fs) / fs;
+    double c = cos(w), al = sin(w) / (2.0 * q), a = pow(10.0, db / 40.0);
+    double b0, b1, b2, a0, a1, a2;
+    if (type == 0) {
+        b0 = (1 - c) / 2; b1 = 1 - c; b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al;
+    } else if (type == 1) {
+        b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al;
+    } else {
+        b0 = 1 + al * a; b1 = -2 * c; b2 = 1 - al * a; a0 = 1 + al / a; a1 = -2 * c; a2 = 1 - al / a;
+    }
+    f->b0 = b0 / a0; f->b1 = b1 / a0; f->b2 = b2 / a0; f->a1 = a1 / a0; f->a2 = a2 / a0;
+}
+
+static inline double run_bq(const StyleBiquad *f, StyleState *s, double x) {
+    double y = f->b0 * x + s->z1;
+    s->z1 = f->b1 * x - f->a1 * y + s->z2;
+    s->z2 = f->b2 * x - f->a2 * y;
+    if (fabs(s->z1) < 1e-25) s->z1 = 0.0;
+    if (fabs(s->z2) < 1e-25) s->z2 = 0.0;
+    return y;
+}
+
+/* uniform in [-1, 1) */
+static inline double noise(StyleFx *s) {
+    uint32_t x = s->rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s->rng = x;
+    return (double)(int32_t)x * (1.0 / 2147483648.0);
+}
+
+/* Set everything up for s->run. Called while the output is fully dry. */
+static void configure(StyleFx *s) {
+    const StyleParams *p = &s->run;
+    double fs = s->fs, a = k_amount[p->level], scale = fs / 44100.0;
+
+    memset(s->st, 0, sizeof s->st);
+    memset(&s->side_st, 0, sizeof s->side_st);
+    memset(s->noise_lp, 0, sizeof s->noise_lp);
+    memset(s->dc_x, 0, sizeof s->dc_x);
+    memset(s->dc_y, 0, sizeof s->dc_y);
+    s->nbq = 0;
+    s->drive = 0.0;
+    s->wow_dev = s->flutter_dev = 0.0;
+    s->hiss_amp = s->rumble_amp = s->pop_prob = s->pop_env = 0.0;
+    s->base = 0.0;
+    s->dc_a = 1.0 - 2.0 * M_PI * 8.0 / fs;
+
+    if (p->kind == STYLE_TAPE || p->kind == STYLE_VINYL) {
+        static const double k_wow[3] = { 1.0, 2.0, 0.0 };
+        static const double k_noise[3] = { 1.0, 2.5, 0.0 };
+        int tape = p->kind == STYLE_TAPE;
+        double wow_hz = tape ? 0.5 : 0.555;
+        /* speed deviation d at f Hz = delay swing d * fs / (2 pi f) samples */
+        double wow = (tape ? 0.0012 : 0.0022) * a * k_wow[p->opt1];
+        double flut = tape ? 0.0005 * a * k_wow[p->opt1] : 0.0;
+        s->wow_inc = 2.0 * M_PI * wow_hz / fs;
+        s->flutter_inc = 2.0 * M_PI * 7.0 / fs;
+        s->wow_dev = wow * fs / (2.0 * M_PI * wow_hz);
+        s->flutter_dev = flut * fs / (2.0 * M_PI * 7.0);
+        s->base = 60.0 * scale;
+        if (s->wow_dev > s->base - 2.0 * scale - 2.0) s->base = s->wow_dev + 2.0 * scale + 2.0;
+        double n = a * k_noise[p->opt2];
+        if (tape) {
+            s->drive = 1.0 + 1.6 * a;
+            s->bias = 0.12 * a;
+            biquad(&s->bq[0], 2, fs, 80.0, 0.9, 2.5 * a);
+            biquad(&s->bq[1], 0, fs, 20000.0 - 5000.0 * (a < 1.6 ? a : 1.6), 0.55, 0.0);
+            s->nbq = 2;
+            s->hiss_amp = 0.0006 * n;
+        } else {
+            s->drive = 1.2;
+            s->bias = 0.0;
+            biquad(&s->bq[0], 1, fs, 30.0, 0.7, 0.0);
+            biquad(&s->bq[1], 0, fs, 17000.0 - 4500.0 * (a < 1.6 ? a : 1.6), 0.7, 0.0);
+            s->nbq = 2;
+            biquad(&s->side_hp, 1, fs, 160.0, 0.7, 0.0);
+            s->width = 1.0 - 0.2 * a;
+            s->rumble_amp = 0.012 * n;
+            s->hiss_amp = 0.0012 * n;
+            s->pop_prob = 3.5 * n / fs;
+            s->pop_decay = exp(-1.0 / (9.0 * scale));
+        }
+        s->bias_out = tanh(s->bias);
+    } else if (p->kind == STYLE_SAMPLER) {
+        static const double k_rate[3] = { 32000.0, 26040.0, 19000.0 };
+        static const int k_bits[3] = { 13, 12, 10 };
+        double rate = k_rate[p->level];
+        s->sh_inc = rate < fs ? rate / fs : 1.0;
+        s->sh_phase = 1.0;
+        s->quant = (double)(1 << (k_bits[p->level] - 1));
+        if (p->opt1 != 2) {
+            double fc = rate * (p->opt1 == 1 ? 0.30 : 0.45);
+            biquad(&s->bq[0], 0, fs, fc, 0.541, 0.0);
+            biquad(&s->bq[1], 0, fs, fc, 1.307, 0.0);
+            s->nbq = 2;
+        }
+    }
+}
+
+void style_init(StyleFx *s, double fs, const StyleParams *p) {
+    memset(s, 0, sizeof *s);
+    s->fs = fs > 1000.0 ? fs : 44100.0;
+    s->rng = 0x6D2B79F5u;
+    s->want = s->run = clean(p);
+    s->mix_step = 1.0 / (FADE_SEC * s->fs);
+    s->mix = s->run.kind == STYLE_OFF ? 0.0 : 1.0;
+    configure(s);
+}
+
+void style_set(StyleFx *s, const StyleParams *p) { s->want = clean(p); }
+
+/* 4-point Hermite read, `d` samples behind the newest one */
+static inline double delayed(const float *buf, int newest, double d) {
+    int i = (int)d;
+    double t = d - (double)i;
+    const int m = STYLE_DELAY_LEN - 1;
+    double y0 = buf[(newest - i + 1) & m], y1 = buf[(newest - i) & m];
+    double y2 = buf[(newest - i - 1) & m], y3 = buf[(newest - i - 2) & m];
+    double c1 = 0.5 * (y2 - y0);
+    double c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    double c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + y1;
+}
+
+/* keep the added colour below full scale without touching normal levels */
+static inline double soft_ceiling(double y) {
+    double a = fabs(y);
+    if (a <= 0.9) return y;
+    a = 0.9 + 0.1 * tanh((a - 0.9) / 0.1);
+    return y < 0.0 ? -a : a;
+}
+
+static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
+    double x[2] = { in_l, in_r };
+    if (s->run.kind == STYLE_SAMPLER) {
+        for (int c = 0; c < 2; c++)
+            for (int k = 0; k < s->nbq; k++) x[c] = run_bq(&s->bq[k], &s->st[c][k], x[c]);
+        s->sh_phase += s->sh_inc;
+        if (s->sh_phase >= 1.0) {
+            s->sh_phase -= 1.0;
+            for (int c = 0; c < 2; c++)
+                s->sh_hold[c] = floor(clamp_d(x[c], -1.0, 1.0) * s->quant + 0.5) / s->quant;
+        }
+        out[0] = s->sh_hold[0];
+        out[1] = s->sh_hold[1];
+        return;
+    }
+
+    if (s->run.kind == STYLE_VINYL) {
+        double mid = 0.5 * (x[0] + x[1]);
+        double side = run_bq(&s->side_hp, &s->side_st, 0.5 * (x[0] - x[1])) * s->width;
+        x[0] = mid + side;
+        x[1] = mid - side;
+    }
+
+    /* wobble: the delay line is filled by style_run */
+    double d = s->base;
+    if (s->wow_dev > 0.0) {
+        d += s->wow_dev * sin(s->wow_ph) + s->flutter_dev * sin(s->flutter_ph);
+        s->wow_ph += s->wow_inc;
+        s->flutter_ph += s->flutter_inc;
+        if (s->wow_ph > 2.0 * M_PI) s->wow_ph -= 2.0 * M_PI;
+        if (s->flutter_ph > 2.0 * M_PI) s->flutter_ph -= 2.0 * M_PI;
+    }
+    if (s->run.kind == STYLE_VINYL) {
+        /* mid/side was computed on the newest sample: swap it into the line */
+        s->delay[0][s->wpos] = (float)x[0];
+        s->delay[1][s->wpos] = (float)x[1];
+    }
+
+    double pop = 0.0;
+    if (s->pop_prob > 0.0) {
+        if (noise(s) * 0.5 + 0.5 < s->pop_prob) {
+            double v = 0.02 + 0.06 * fabs(noise(s));
+            s->pop_amp = noise(s) < 0.0 ? -v : v;
+            s->pop_env = 1.0;
+        }
+        if (s->pop_env > 1e-4) {
+            pop = s->pop_amp * s->pop_env * noise(s);
+            s->pop_env *= s->pop_decay;
+        }
+    }
+
+    for (int c = 0; c < 2; c++) {
+        double y = delayed(s->delay[c], s->wpos, d);
+        y = (tanh(s->drive * y + s->bias) - s->bias_out) / s->drive;
+        if (s->bias != 0.0) {           /* the asymmetry leaves a little DC */
+            double o = y - s->dc_x[c] + s->dc_a * s->dc_y[c];
+            s->dc_x[c] = y;
+            s->dc_y[c] = y = o;
+        }
+        for (int k = 0; k < s->nbq; k++) y = run_bq(&s->bq[k], &s->st[c][k], y);
+        if (s->hiss_amp > 0.0) {
+            double r = noise(s);
+            s->noise_lp[c] = 0.97 * s->noise_lp[c] + 0.03 * r;
+            y += s->noise_lp[c] * s->rumble_amp + r * s->hiss_amp + pop;
+        }
+        out[c] = y;
+    }
+}
+
+void style_run(StyleFx *s, float *lr, int frames) {
+    for (int i = 0; i < frames; i++) {
+        int change = !same(&s->want, &s->run);
+        if (!change && s->run.kind == STYLE_OFF) {
+            /* dry: leave the rest of the block untouched, only remember it for the delay line */
+            for (; i < frames; i++) {
+                s->wpos = (s->wpos + 1) & (STYLE_DELAY_LEN - 1);
+                s->delay[0][s->wpos] = lr[2 * i];
+                s->delay[1][s->wpos] = lr[2 * i + 1];
+            }
+            return;
+        }
+        double l = lr[2 * i], r = lr[2 * i + 1];
+        s->wpos = (s->wpos + 1) & (STYLE_DELAY_LEN - 1);
+        s->delay[0][s->wpos] = lr[2 * i];
+        s->delay[1][s->wpos] = lr[2 * i + 1];
+
+        if (change) {
+            s->mix -= s->mix_step;
+            if (s->mix <= 0.0 || s->run.kind == STYLE_OFF) {
+                s->mix = 0.0;
+                s->run = s->want;
+                configure(s);
+                if (s->run.kind == STYLE_OFF) continue;
+            }
+        } else if (s->mix < 1.0) {
+            s->mix += s->mix_step;
+            if (s->mix > 1.0) s->mix = 1.0;
+        }
+
+        double y[2];
+        styled_frame(s, l, r, y);
+        lr[2 * i] = (float)(l + s->mix * (soft_ceiling(y[0]) - l));
+        lr[2 * i + 1] = (float)(r + s->mix * (soft_ceiling(y[1]) - r));
+    }
+}

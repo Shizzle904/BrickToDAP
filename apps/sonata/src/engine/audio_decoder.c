@@ -10,6 +10,7 @@
 #include "tube_h2.h"
 #include "crossfeed.h"
 #include "ir_fx.h"
+#include "style_fx.h"
 #include "bi_sound.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -60,6 +61,7 @@ typedef struct {
 } TubeTrack;
 
 static void lookahead_update(int tube_live, int out_rate);   /* shared with crossfeed, below */
+static int  style_on(void);                                   /* below */
 
 static void tube_bump(void) { __atomic_add_fetch(&tube_rev, 1, __ATOMIC_ACQ_REL); }
 
@@ -80,11 +82,12 @@ static void tube_params_now(TubeParams *p) {
 
 void engine_set_tube(int on) {
     on = on ? 1 : 0;
+    if (on) engine_set_style(STYLE_OFF);
     if (__atomic_exchange_n(&tube_on_req, on, __ATOMIC_ACQ_REL) == on) return;
     tube_bump();
     if (on) {
         engine_rerender_current();          /* needs a fresh instance: declicked re-render */
-    } else if (!engine_get_crossfeed() && !engine_get_ir()) {
+    } else if (!engine_get_crossfeed() && !engine_get_ir() && !style_on()) {
         engine_set_ring_soft_limit(0);      /* live fade-out in the decoder; refill the ring */
     }
 }
@@ -224,6 +227,81 @@ void engine_get_crossfeed_params(int *fcut_hz, int *feed_db10) {
     if (feed_db10) *feed_db10 = __atomic_load_n(&xf_feed_req, __ATOMIC_ACQUIRE);
 }
 
+/* ---------- Tape / vinyl / sampler: where Tube H2 sits, before crossfeed ----------
+ * One instance carries its state across gapless tracks. Changes are picked up per decoded chunk
+ * and fade through dry, so it shares the short lookahead while switched on. */
+static int style_kind_req = STYLE_OFF;
+static int style_level_req = 1, style_opt1_req = 0, style_opt2_req = 0;
+static int style_rev = 0;
+
+static StyleFx s_style;                      /* decoder thread only */
+static int     s_style_gen = -1;
+static int     s_style_seen = 0;
+
+static int style_on(void) { return __atomic_load_n(&style_kind_req, __ATOMIC_ACQUIRE) != STYLE_OFF; }
+
+static void style_now(StyleParams *p) {
+    p->kind = __atomic_load_n(&style_kind_req, __ATOMIC_ACQUIRE);
+    p->level = __atomic_load_n(&style_level_req, __ATOMIC_ACQUIRE);
+    p->opt1 = __atomic_load_n(&style_opt1_req, __ATOMIC_ACQUIRE);
+    p->opt2 = __atomic_load_n(&style_opt2_req, __ATOMIC_ACQUIRE);
+}
+
+void engine_set_style(int kind) {
+    if (kind < 0 || kind >= STYLE_COUNT) kind = STYLE_OFF;
+    int was = __atomic_exchange_n(&style_kind_req, kind, __ATOMIC_ACQ_REL);
+    if (was == kind) return;
+    __atomic_add_fetch(&style_rev, 1, __ATOMIC_ACQ_REL);
+    if (kind != STYLE_OFF) engine_set_tube(0);
+    if (kind == STYLE_OFF && !engine_get_tube() && !engine_get_crossfeed() && !engine_get_ir())
+        engine_set_ring_soft_limit(0);       /* live fade-out in the decoder; refill the ring */
+    /* from dry: replace the audio already buffered, declicked (as crossfeed does) */
+    if (was == STYLE_OFF) engine_rerender_current();
+}
+
+void engine_get_style(int *kind, int *level, int *opt1, int *opt2) {
+    StyleParams p;
+    style_now(&p);
+    if (kind) *kind = p.kind;
+    if (level) *level = p.level;
+    if (opt1) *opt1 = p.opt1;
+    if (opt2) *opt2 = p.opt2;
+}
+
+void engine_set_style_params(int level, int opt1, int opt2) {
+    __atomic_store_n(&style_level_req, level >= 0 && level < STYLE_LEVELS ? level : 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&style_opt1_req, opt1 >= 0 && opt1 < STYLE_LEVELS ? opt1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&style_opt2_req, opt2 >= 0 && opt2 < STYLE_LEVELS ? opt2 : 0, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&style_rev, 1, __ATOMIC_ACQ_REL);
+}
+
+/* rate 0 = this track takes no effects (DSD passthrough) */
+static void style_track_begin(int gen, int rate) {
+    StyleParams p;
+    style_now(&p);
+    s_style_seen = __atomic_load_n(&style_rev, __ATOMIC_ACQUIRE);
+    if (rate <= 0) {
+        s_style_gen = -1;
+    } else if (gen != s_style_gen || s_style.fs != (double)rate) {
+        style_init(&s_style, (double)rate, &p);
+        s_style_gen = gen;
+    } else {
+        style_set(&s_style, &p);             /* gapless: keep the delay line and filters */
+    }
+}
+
+static void style_track_render(float *f, int n) {
+    if (s_style_gen < 0 || n <= 0) return;
+    int rev = __atomic_load_n(&style_rev, __ATOMIC_ACQUIRE);
+    if (rev != s_style_seen) {
+        s_style_seen = rev;
+        StyleParams p;
+        style_now(&p);
+        style_set(&s_style, &p);
+    }
+    style_run(&s_style, f, n);
+}
+
 /* ---------- Convolver: last in the chain, after crossfeed ----------
  * Its latency is hidden like Tube H2's (ir_fx.h, IrTrack), so switched off it costs nothing
  * and switched on it shifts nothing. The mix applies live; on/off and another file replace
@@ -287,7 +365,7 @@ static int ir_track_render(float *f, int n) {
 
 /* Keep the decoder close to playback while any live-adjustable stage is running. */
 static void lookahead_update(int tube_live, int out_rate) {
-    int live = tube_live || engine_get_crossfeed() || engine_get_ir();
+    int live = tube_live || engine_get_crossfeed() || engine_get_ir() || style_on();
     engine_set_ring_soft_limit(live ? (int)((int64_t)out_rate * TUBE_LOOKAHEAD_MS / 1000) : 0);
 }
 
@@ -399,6 +477,7 @@ static int emit(int gen, SwrContext *swr, AVCodecContext *cc, AVFrame *fr,
     float *f_in = (float *)*buf;
     n = seek_trim_apply(sk, f_in, n);
     n = tube_track_render(tt, f_in, n);
+    style_track_render(f_in, n);
     xf_track_render(tt->live, tt->out_rate, f_in, n);
     n = ir_track_render(f_in, n);
     seek_fade_apply(sk, f_in, n);
@@ -412,6 +491,7 @@ static int tube_track_flush(int gen, TubeTrack *tt, OsContext *os, float **os_bu
     memset(tail, 0, sizeof tail);
     int n = tube_track_render(tt, tail, TUBE_DELAY_FRAMES);
     tt->on = 0;
+    style_track_render(tail, n);
     xf_track_render(0, tt->out_rate, tail, n);
     n = ir_track_render(tail, n);
     return emit_pcm(gen, tail, n, os, os_buf, os_cap, 1.0f);
@@ -671,6 +751,8 @@ static int decode_track(int gen, int pos, double seek, int exact,
     if (tt.on) mk.needs_dither = 1;
     xf_track_begin(gen, swr_out_rate);
     if (engine_get_crossfeed() && !mk.is_dop && !mk.is_native_dsd) mk.needs_dither = 1;
+    style_track_begin(gen, mk.is_dop || mk.is_native_dsd ? 0 : swr_out_rate);
+    if (style_on() && !mk.is_dop && !mk.is_native_dsd) mk.needs_dither = 1;
     ir_track_begin(gen, swr_out_rate, !mk.is_dop && !mk.is_native_dsd);
     if (s_ir.on) mk.needs_dither = 1;
     lookahead_update(tt.live, cur_rate);

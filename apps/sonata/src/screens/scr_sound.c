@@ -1,27 +1,37 @@
 /*
  * SCR_SOUND: every audio setting on one floating signal-chain popup (libbrick_ui bu_chain),
  * drawn over the dimmed page it was opened from.
- * The stages are laid out in the order the audio really passes through them:
- * Tube H2 and crossfeed (decoder) -> oversampling -> loudness gain (output callback)
- * -> global ALSA EQ -> output route.
+ * Pages: style (everything that colours the sound), oversampling, loudness, output.
+ * The style page holds one "flavour" (tube, tape, vinyl or sampler) with its settings, then EQ,
+ * convolver and crossfeed, each of which A opens in place. Audio order: flavour -> crossfeed ->
+ * convolver (decoder) -> oversampling -> loudness gain -> global ALSA EQ.
  */
 #include "../app_state.h"
 #include "os_panels.h"
 #include "brick_ipc.h"
 #include "bu_chain.h"
 #include "crossfeed.h"
+#include "ir_fx.h"
+#include "style_fx.h"
 
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
-enum { ST_TUBE, ST_XFEED, ST_OS, ST_LOUD, ST_EQ, ST_OUT, ST_COUNT };
+enum { ST_STYLE, ST_OS, ST_LOUD, ST_OUT, ST_COUNT };
+
+/* the "flavour": one of these at a time */
+enum { FL_NONE, FL_TUBE, FL_TAPE, FL_VINYL, FL_SAMPLER, FL_COUNT };
 
 enum {
-    R_TUBE_ON = 1, R_TUBE_PRESET, R_TUBE_PARAM, /* .. R_TUBE_PARAM + ENGINE_TUBE_NPARAM - 1 */
+    R_FLAVOR = 1, R_TUBE_PRESET, R_TUBE_PARAM, /* .. R_TUBE_PARAM + ENGINE_TUBE_NPARAM - 1 */
     R_TUBE_MATCH = R_TUBE_PARAM + ENGINE_TUBE_NPARAM,
-    R_XF_ON, R_XF_FCUT, R_XF_FEED,
+    R_XF_HEAD, R_XF_FCUT, R_XF_FEED,
+    R_ST_LEVEL, R_ST_OPT1, R_ST_OPT2,
+    R_EQ_HEAD, R_IR_HEAD, R_IR_FILE, R_IR_MIX,
     R_OS_ENGINE, R_OS_FILTER, R_OS_MULT, R_OS_HEADROOM, R_OS_TIER,
     R_RG, R_BT_LOUD,
     R_EQ_TARGET, R_EQ_ON, R_EQ_PRESET, R_EQ_EDITOR,
@@ -31,7 +41,8 @@ enum {
 enum {
     SPOP_TUBE_PRESET = 201, SPOP_MULT, SPOP_HEADROOM, SPOP_DSD, SPOP_RG, SPOP_BT_LOUD,
     SPOP_EQ_TARGET, SPOP_EQ_PRESET, SPOP_ROUTE, SPOP_XF_FCUT, SPOP_XF_FEED,
-    SPOP_TUBE_PARAM = 220 /* + parameter index */
+    SPOP_TUBE_PARAM = 220, /* + parameter index */
+    SPOP_FLAVOR = 230, SPOP_IR_FILE
 };
 
 static BuChain        s_chain;
@@ -41,6 +52,9 @@ static int            s_eq_target;             /* 0 = follow route, 1 USB, 2 BT,
 static OsOutMode      s_os_last = OS_OUT_PCM;  /* engine restored by Y on the oversampling stage */
 static ReplayGainMode s_rg_last = RG_TRACK;    /* restored by Y on the loudness stage */
 static int            s_bt_last = 0;
+static int            s_open;                  /* head row (R_*_HEAD) that is expanded, 0 = none */
+static int            s_focus;                 /* row id under the cursor on the style page */
+static int            s_flavor_last = FL_TUBE; /* restored by Y */
 
 static int underneath_is_usb(void) {
     return s_prev_scr == SCR_USB_AUDIO || s_prev_scr == SCR_USB_DAC_DETAIL;
@@ -177,46 +191,272 @@ static BuChainRow *add_row(BuChainView *v, int id, const char *label) {
 
 #define SET(r, ...) snprintf((r)->value, sizeof((r)->value), __VA_ARGS__)
 
-static void build_tube(BuChainView *v) {
-    int on = engine_get_tube(), match = engine_get_tube_match();
+static void set_open(int head);
+static void sound_step(void *user, int id, int dir, int big);
+
+static int flavor(void) {
+    int kind;
+    if (engine_get_tube()) return FL_TUBE;
+    engine_get_style(&kind, NULL, NULL, NULL);
+    return kind == STYLE_OFF ? FL_NONE : FL_TAPE + (kind - STYLE_TAPE);
+}
+
+static void set_flavor(int f) {
+    if (f == FL_TUBE) {
+        engine_set_tube(1);                  /* the engine switches the other styles off */
+    } else {
+        engine_set_tube(0);
+        engine_set_style(f == FL_NONE ? STYLE_OFF : STYLE_TAPE + (f - FL_TAPE));
+    }
+    if (f != FL_NONE) s_flavor_last = f;
+    settings_save();
+}
+
+static const char *flavor_name(int f) {
+    switch (f) {
+    case FL_TUBE:    return TR("胆味", "Tube");
+    case FL_TAPE:    return TR("磁带", "Tape");
+    case FL_VINYL:   return TR("黑胶", "Vinyl");
+    case FL_SAMPLER: return TR("12 位采样机", "12-bit Sampler");
+    default:         return TR("无", "None");
+    }
+}
+
+/* which: 0 level, 1 first option, 2 second option of the current media style */
+static const char *style_label(int f, int which) {
+    if (which == 0) return f == FL_SAMPLER ? TR("规格", "Mode") : TR("强度", "Strength");
+    if (f == FL_SAMPLER) return TR("输入滤波", "Input Filter");
+    if (which == 1) return f == FL_TAPE ? TR("抖晃", "Wow & Flutter") : TR("转速起伏", "Speed Wobble");
+    return f == FL_TAPE ? TR("底噪", "Hiss") : TR("底噪与爆豆", "Noise & Pops");
+}
+
+static const char *style_value(int f, int which, int i) {
+    if (which == 0 && f == FL_SAMPLER)
+        return i == 0 ? TR("32 kHz · 13 位", "32 kHz 13-bit")
+             : i == 1 ? TR("26 kHz · 12 位", "26 kHz 12-bit") : TR("19 kHz · 10 位", "19 kHz 10-bit");
+    if (which == 0) return i == 0 ? TR("轻", "Light") : i == 1 ? TR("中", "Medium") : TR("重", "Strong");
+    if (which == 1 && f == FL_SAMPLER) return i == 0 ? TR("标准", "Normal") : i == 1 ? TR("更暗", "Darker") : on_off(0);
+    if (i == 2) return on_off(0);
+    if (which == 1) return i == 0 ? TR("轻", "Light") : TR("中", "Medium");
+    return i == 0 ? TR("低", "Low") : TR("中", "Medium");
+}
+
+static void style_step(int which, int dir) {
+    int v[3];
+    engine_get_style(NULL, &v[0], &v[1], &v[2]);
+    v[which] = (v[which] + dir + STYLE_LEVELS) % STYLE_LEVELS;
+    engine_set_style_params(v[0], v[1], v[2]);
+    s_dirty = 1;
+}
+
+/* DSD output takes no decoder effects except crossfeed (audio_decoder.c). */
+static int dsd_output(void) {
+    EngineAudioInfo ai;
+    memset(&ai, 0, sizeof(ai));
+    engine_get_audio_info(&ai);
+    return ai.os_is_dop || ai.os_is_native_dsd;
+}
+
+/* ---- impulse responses: <config dir>/ir/ (ir_fx.h) ---- */
+#define IR_LIST_MAX OPT_POPUP_MAX
+static char s_ir_list[IR_LIST_MAX][IRFX_NAME_MAX];
+static int  s_ir_count;
+static char s_ir_stat_name[IRFX_NAME_MAX], s_ir_stat[160];
+
+static int ir_cmp(const void *a, const void *b) { return strcasecmp(a, b); }
+
+static void ir_scan(void) {
+    char dir[600];
+    size_t len;
+    s_ir_count = 0;
+    s_ir_stat_name[0] = 0;
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir) - 4) != 0) return;
+    strcat(dir, "/" IRFX_SUBDIR);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && s_ir_count < IR_LIST_MAX) {
+        len = strlen(e->d_name);
+        if (e->d_name[0] == '.' || len < 5 || len >= IRFX_NAME_MAX || strcasecmp(e->d_name + len - 4, ".wav")) continue;
+        memcpy(s_ir_list[s_ir_count++], e->d_name, len + 1);
+    }
+    closedir(d);
+    qsort(s_ir_list, (size_t)s_ir_count, sizeof(s_ir_list[0]), ir_cmp);
+}
+
+static int ir_index(const char *name) {
+    for (int i = 0; i < s_ir_count; i++)
+        if (!strcmp(s_ir_list[i], name)) return i;
+    return -1;
+}
+
+static void ir_choose(int i) {
+    if (i < 0 || i >= s_ir_count) return;
+    engine_set_ir_file(s_ir_list[i]);
+    s_dirty = 1;
+}
+
+static void ir_toggle(void) {
+    char name[IRFX_NAME_MAX];
+    int on = !engine_get_ir();
+    engine_get_ir_file(name, sizeof(name));
+    if (on && ir_index(name) < 0) {
+        ir_scan();
+        if (!s_ir_count) ui_toast(TR("请先把 .wav 放进 ir 文件夹", "Put a .wav in the ir folder first"));
+        else if (ir_index(name) < 0) ir_choose(0);
+    }
+    engine_set_ir(on);
+    settings_save();
+}
+
+/* Length and channels of the chosen file, or why it cannot be used. Opened once per file. */
+static const char *ir_status(void) {
+    char name[IRFX_NAME_MAX], path[600 + IRFX_NAME_MAX], err[96] = "";
+    EngineAudioInfo ai;
+    memset(&ai, 0, sizeof(ai));
+    engine_get_audio_info(&ai);
+    if (!s_ir_count) return TR("把 .wav 放进配置目录的 ir 文件夹", "Put .wav files in the ir folder of the config dir");
+    if (ai.playing_valid && ai.src_sample_rate > IRFX_MAX_RATE)
+        return TR("当前采样率高于 192k，卷积不生效", "Above 192 kHz: convolver not applied");
+    engine_get_ir_file(name, sizeof(name));
+    if (!name[0]) return TR("还没有选择文件", "No file chosen");
+    if (strcmp(name, s_ir_stat_name)) {
+        BiSoundCfg c;
+        memset(&c, 0, sizeof(c));
+        c.ir_on = 1;
+        snprintf(c.ir_file, sizeof(c.ir_file), "%s", name);
+        snprintf(s_ir_stat_name, sizeof(s_ir_stat_name), "%s", name);
+        IrFx *fx = bi_sound_ir_path(&c, path, sizeof(path)) == 0 ? irfx_open(path, 44100, 1.0f, err, sizeof(err)) : NULL;
+        if (fx) {
+            double sec;
+            int ch;
+            irfx_info(fx, &sec, &ch);
+            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("%.2f 秒 · %d 声道", "%.2f s · %d ch"), sec, ch);
+            irfx_close(fx);
+        } else {
+            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("无法使用: %s", "Cannot use: %s"), err);
+        }
+    }
+    return s_ir_stat;
+}
+
+static BuChainRow *add_detail(BuChainView *v, int id, const char *label) {
+    BuChainRow *r = add_row(v, id, label);
+    r->indent = 1;
+    return r;
+}
+
+static void head_value(BuChainRow *r, int id, const char *value) {
+    SET(r, "%s   %s", value, s_open == id ? TR("收起", "Close") : "\xE2\x80\xBA");
+}
+
+static void build_tube_rows(BuChainView *v, int dsd) {
+    int match = engine_get_tube_match();
     double p[ENGINE_TUBE_NPARAM];
     engine_get_tube_params(p);
-    BuChainRow *r = add_row(v, R_TUBE_ON, TR("开关", "Tube Glow"));
-    SET(r, "%s", on_off(on));
-    r = add_row(v, R_TUBE_PRESET, TR("预设", "Preset"));
+    BuChainRow *r = add_row(v, R_TUBE_PRESET, TR("预设", "Preset"));
     SET(r, "%s", tube_preset_name(engine_get_tube_preset()));
-    r->dim = !on;
+    r->dim = dsd;
     for (int i = 0; i < ENGINE_TUBE_NPARAM && i < 5; i++) {
         r = add_row(v, R_TUBE_PARAM + i, tube_param_name(i));
         tube_param_fmt(i, p[i], r->value, sizeof(r->value));
-        r->dim = !on || (i == 4 && match);
+        r->dim = dsd || (i == 4 && match);
     }
     r = add_row(v, R_TUBE_MATCH, TR("响度补偿 (开启时忽略输出增益)", "Loudness Match (overrides Gain)"));
-    SET(r, "%s", match ? TR("自动 (±3 dB)", "Auto (+/-3 dB)") : TR("关", "Off"));
-    r->dim = !on;
-    snprintf(v->help_title, sizeof(v->help_title), "%s", TR("胆味模拟 (电子管 H2)", "Tube Glow (H2)"));
-    snprintf(v->help, sizeof(v->help), "%s",
-             TR("调整任一参数即切换为「自定义」。", "Changing a parameter switches to Custom."));
+    SET(r, "%s", match ? TR("自动 (±3 dB)", "Auto (+/-3 dB)") : on_off(0));
+    r->dim = dsd;
 }
 
-static void build_xfeed(BuChainView *v) {
-    int on = engine_get_crossfeed(), fcut, feed;
+static void build_style(BuChainView *v, int row) {
+    int zh = (g_ui_lang == LANG_ZH), f = flavor(), dsd = dsd_output(), eq_on = 0, kind, val[3];
+    int ir_on = engine_get_ir(), xf_on = engine_get_crossfeed(), fcut, feed;
+    char eq_name[64] = "Flat", ir_name[IRFX_NAME_MAX];
+    BiEqTarget tgt = eq_target();
+    (void)bi_common_eq_get_summary(tgt, &eq_on, NULL, 0, eq_name, sizeof(eq_name), zh);
     engine_get_crossfeed_params(&fcut, &feed);
-    BuChainRow *r = add_row(v, R_XF_ON, TR("开关", "Crossfeed"));
-    SET(r, "%s", on_off(on));
-    r = add_row(v, R_XF_FCUT, TR("截止频率", "Cut Frequency"));
-    SET(r, "%d Hz", fcut);
-    r->dim = !on;
-    r = add_row(v, R_XF_FEED, TR("声道衰减 (越小越强)", "Feed Level (lower = stronger)"));
-    SET(r, "%d.%d dB", feed / 10, feed % 10);
-    r->dim = !on;
-    v->can_reset = 1;
-    snprintf(v->help_title, sizeof(v->help_title), "%s", TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed"));
-    snprintf(v->help, sizeof(v->help), "%s",
-             TR("仅耳机使用；双耳录音 / ASMR 和外放时请关闭。听不出变化按 START 重载。X 恢复 700 Hz · 4.5 dB。",
-                "Headphones only; turn off for binaural audio and speakers. No change heard? START reloads. X resets 700 Hz / 4.5 dB."));
-}
+    engine_get_ir_file(ir_name, sizeof(ir_name));
+    engine_get_style(&kind, &val[0], &val[1], &val[2]);
 
+    BuChainRow *r = add_row(v, R_FLAVOR, TR("味道", "Flavour"));
+    SET(r, "%s", flavor_name(f));
+    r->dim = dsd;
+    if (f == FL_TUBE) {
+        build_tube_rows(v, dsd);
+    } else if (f != FL_NONE) {
+        for (int w = 0; w < (f == FL_SAMPLER ? 2 : 3); w++) {
+            r = add_row(v, R_ST_LEVEL + w, style_label(f, w));
+            SET(r, "%s", style_value(f, w, val[w]));
+            r->dim = dsd;
+        }
+    }
+
+    r = add_row(v, R_EQ_HEAD, TR("均衡器", "Equalizer"));
+    head_value(r, R_EQ_HEAD, eq_on ? eq_name : TR("直通", "Bypass"));
+    if (s_open == R_EQ_HEAD) {
+        r = add_detail(v, R_EQ_PRESET, TR("预设", "Preset"));
+        SET(r, "%s", eq_name);
+        r->dim = !eq_on;
+        r = add_detail(v, R_EQ_TARGET, TR("作用对象", "Target"));
+        if (s_eq_target == 0) SET(r, TR("自动 (%s)", "Auto (%s)"), eq_target_name(tgt));
+        else SET(r, "%s", eq_target_name(tgt));
+        r = add_detail(v, R_EQ_EDITOR, TR("10 段细调 (SettingsUI)", "10-Band Editor (SettingsUI)"));
+        r->kind = BU_CHAIN_ROW_ACTION;
+        SET(r, "%s", bi_settings_ui_available() ? TR("按 A 打开  \xE2\x80\xBA", "Press A  \xE2\x80\xBA")
+                                                : TR("未安装", "Not Installed"));
+    }
+
+    r = add_row(v, R_IR_HEAD, TR("卷积 (IR)", "Convolver (IR)"));
+    head_value(r, R_IR_HEAD, on_off(ir_on));
+    r->dim = dsd;
+    if (s_open == R_IR_HEAD) {
+        r = add_detail(v, R_IR_FILE, TR("IR 文件", "IR File"));
+        SET(r, "%.70s", ir_name[0] ? ir_name : TR("（没有 .wav）", "(no .wav)"));
+        r->dim = dsd || !ir_on;
+        r = add_detail(v, R_IR_MIX, TR("混合比例", "Mix"));
+        SET(r, "%d %%", engine_get_ir_mix());
+        r->dim = dsd || !ir_on;
+    }
+
+    r = add_row(v, R_XF_HEAD, TR("串扰馈送", "Crossfeed"));
+    head_value(r, R_XF_HEAD, on_off(xf_on));
+    if (s_open == R_XF_HEAD) {
+        r = add_detail(v, R_XF_FCUT, TR("截止频率", "Cut Frequency"));
+        SET(r, "%d Hz", fcut);
+        r->dim = !xf_on;
+        r = add_detail(v, R_XF_FEED, TR("声道衰减 (越小越强)", "Feed Level (lower = stronger)"));
+        SET(r, "%d.%d dB", feed / 10, feed % 10);
+        r->dim = !xf_on;
+    }
+
+    v->can_reset = 1;
+    s_focus = row >= 0 && row < v->row_count ? v->rows[row].id : R_FLAVOR;
+
+    const char *title, *help;
+    if (s_focus == R_EQ_HEAD || s_focus == R_EQ_PRESET || s_focus == R_EQ_TARGET || s_focus == R_EQ_EDITOR) {
+        title = TR("全局 10 段均衡器", "Global 10-Band EQ");
+        help = os_out_meta(g_os_out_mode)->is_dsd
+                   ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。X 重置为平直。", "EQ is bypassed for DSD on a USB DAC. X resets to flat.")
+                   : TR("全系统生效，每个输出设备各自保存。X 重置为平直。", "System-wide, saved per output device. X resets to flat.");
+    } else if (s_focus == R_IR_HEAD || s_focus == R_IR_FILE || s_focus == R_IR_MIX) {
+        title = ir_status();
+        help = TR("耳机校正用 100%，空间或染色类用 10–40%。关闭时完全绕过，不加延迟。",
+                  "Headphone correction: 100%. Rooms and colour: 10-40%. Off adds nothing, not even delay.");
+    } else if (s_focus == R_XF_HEAD || s_focus == R_XF_FCUT || s_focus == R_XF_FEED) {
+        title = TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed");
+        help = TR("仅耳机使用；双耳录音 / ASMR 和外放时请关闭。听不出变化按 START 重载。",
+                  "Headphones only; turn off for binaural audio and speakers. No change heard? START reloads.");
+    } else {
+        title = flavor_name(f);
+        help = f == FL_TUBE    ? TR("电子管味道。调整任一参数即切换为「自定义」。", "Valve colour. Changing a value switches to Custom.")
+             : f == FL_TAPE    ? TR("软饱和、低频隆起、高频变柔、轻微抖晃。", "Soft saturation, fuller bass, softer treble, slight wow.")
+             : f == FL_VINYL   ? TR("低频合为单声道、高频收敛、转速起伏、底噪和爆豆。", "Mono bass, rounder treble, speed wobble, noise and pops.")
+             : f == FL_SAMPLER ? TR("老采样机的颗粒感和高频毛边。", "Grain and images of an early sampler.")
+                               : TR("左右键选一种味道；胆味、磁带、黑胶、采样机一次只开一个。", "Left/Right picks one flavour at a time.");
+    }
+    snprintf(v->help_title, sizeof(v->help_title), "%s", title);
+    if (dsd) snprintf(v->help, sizeof(v->help), "%s\n%s", TR("当前是 DSD 输出：味道和卷积不生效。", "DSD output: flavour and convolver are not applied."), help);
+    else     snprintf(v->help, sizeof(v->help), "%s", help);
+}
 static void build_os(BuChainView *v, int row) {
     UsbLinkState ust;
     usbaudio_link_get_state(&ust);
@@ -296,31 +536,6 @@ static void build_loud(BuChainView *v) {
                 "ReplayGain levels tracks by their tags. BT loudness only applies on Bluetooth output."));
 }
 
-static void build_eq(BuChainView *v) {
-    int zh = (g_ui_lang == LANG_ZH), on = 0;
-    char nm[64] = "Flat";
-    BiEqTarget tgt = eq_target();
-    (void)bi_common_eq_get_summary(tgt, &on, NULL, 0, nm, sizeof(nm), zh);
-    BuChainRow *r = add_row(v, R_EQ_TARGET, TR("作用对象", "Target"));
-    if (s_eq_target == 0) SET(r, TR("自动 (%s)", "Auto (%s)"), eq_target_name(tgt));
-    else SET(r, "%s", eq_target_name(tgt));
-    r = add_row(v, R_EQ_ON, TR("开关", "EQ"));
-    SET(r, "%s", on ? TR("开", "On") : TR("直通", "Bypass"));
-    r = add_row(v, R_EQ_PRESET, TR("预设", "Preset"));
-    SET(r, "%s", nm);
-    r->dim = !on;
-    r = add_row(v, R_EQ_EDITOR, TR("10 段细调 (SettingsUI)", "10-Band Editor (SettingsUI)"));
-    r->kind = BU_CHAIN_ROW_ACTION;
-    SET(r, "%s", bi_settings_ui_available() ? TR("按 A 打开  \xE2\x80\xBA", "Press A  \xE2\x80\xBA")
-                                            : TR("未安装", "Not Installed"));
-    v->can_reset = 1;
-    snprintf(v->help_title, sizeof(v->help_title), "%s", TR("全局 10 段均衡器", "Global 10-Band EQ"));
-    snprintf(v->help, sizeof(v->help), "%s",
-             os_out_meta(g_os_out_mode)->is_dsd
-                 ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。X 重置为平直。", "EQ is bypassed for DSD on a USB DAC. X resets to flat.")
-                 : TR("全系统生效，每个输出设备各自保存。X 重置为平直。", "System-wide, saved per output device. X resets to flat."));
-}
-
 static void build_out(BuChainView *v) {
     UsbLinkState ust;
     usbaudio_link_get_state(&ust);
@@ -354,14 +569,12 @@ static void sound_build(void *user, int stage, int row, BuChainView *v) {
     BiAudioRouteState rst;
     int have_route = (bi_audio_route_read(&rst, NULL) == 0);
 
-    static const char *const zh_names[ST_COUNT] = { "胆味", "串扰馈送", "超采样", "响度", "均衡器", "输出" };
-    static const char *const en_names[ST_COUNT] = { "Tube", "Crossfeed", "Oversample", "Loudness", "EQ", "Output" };
+    static const char *const zh_names[ST_COUNT] = { "风格", "超采样", "响度", "输出" };
+    static const char *const en_names[ST_COUNT] = { "Style", "Oversample", "Loudness", "Output" };
     const int states[ST_COUNT] = {
-        engine_get_tube() != 0,
-        engine_get_crossfeed() != 0,
+        flavor() != FL_NONE || engine_get_crossfeed() || engine_get_ir() || eq_on,
         g_os_out_mode != OS_OUT_OFF,
         engine_get_replaygain_mode() != RG_OFF || g_bt_gain_mode > 0,
-        eq_on != 0,
         -1
     };
     v->stage_count = ST_COUNT;
@@ -371,24 +584,27 @@ static void sound_build(void *user, int stage, int row, BuChainView *v) {
     }
 
     switch (stage) {
-    case ST_TUBE:  build_tube(v); break;
-    case ST_XFEED: build_xfeed(v); break;
+    case ST_STYLE: build_style(v, row); break;
     case ST_OS:    build_os(v, row); break;
     case ST_LOUD:  build_loud(v); break;
-    case ST_EQ:    build_eq(v); break;
     default:       build_out(v); break;
     }
 
     snprintf(v->title, sizeof(v->title), "%s", TR("音效面板", "Sound Panel"));
     if (have_route)
         snprintf(v->status, sizeof(v->status), TR("当前输出: %s", "Output: %s"), route_name(rst.effective));
-    snprintf(v->footer, sizeof(v->footer), "%s%s%s",
-             TR("L1/R1 切页  L2/R2 快切  A 子菜单",
-                "L1/R1 Page  L2/R2 Quick  A Submenu"),
-             states[stage < ST_COUNT ? stage : 0] >= 0 ? TR("  Y 旁路", "  Y Bypass") : "",
-             TR("  START 重载  B 关闭", "  START Reload  B Close"));
+    if (stage == ST_STYLE)
+        snprintf(v->footer, sizeof(v->footer), "%s",
+                 s_open ? TR("L1/R1 切页  A 子菜单  Y 旁路  X 复位  START 重载  B 收起",
+                             "L1/R1 Page  A Submenu  Y Bypass  X Reset  START Reload  B Fold")
+                        : TR("L1/R1 切页  A 展开/子菜单  Y 旁路  X 复位  START 重载  B 关闭",
+                             "L1/R1 Page  A Open  Y Bypass  X Reset  START Reload  B Close"));
+    else
+        snprintf(v->footer, sizeof(v->footer), "%s%s%s",
+                 TR("L1/R1 切页  L2/R2 快切  A 子菜单", "L1/R1 Page  L2/R2 Quick  A Submenu"),
+                 states[stage < ST_COUNT ? stage : 0] >= 0 ? TR("  Y 旁路", "  Y Bypass") : "",
+                 TR("  START 重载  B 关闭", "  START Reload  B Close"));
 }
-
 /* ============================ edits ============================ */
 /* Reopens the output and decodes again from the play position, so the current combination is
  * heard from here on. This also covers what cannot change mid-track, such as DSD output, where
@@ -507,11 +723,6 @@ static void set_route(int val) {
     ui_toast(route_choice_name(val));
 }
 
-static void toggle_tube(void) {
-    engine_set_tube(!engine_get_tube());
-    settings_save();
-}
-
 static void sound_step(void *user, int id, int dir, int big) {
     (void)user;
     if (id >= R_TUBE_PARAM && id < R_TUBE_MATCH) {
@@ -524,7 +735,20 @@ static void sound_step(void *user, int id, int dir, int big) {
         return;
     }
     switch (id) {
-    case R_TUBE_ON:    toggle_tube(); break;
+    case R_FLAVOR:     set_flavor((flavor() + dir + FL_COUNT) % FL_COUNT); break;
+    case R_ST_LEVEL:
+    case R_ST_OPT1:
+    case R_ST_OPT2:    style_step(id - R_ST_LEVEL, dir); break;
+    case R_EQ_HEAD:    sound_step(NULL, R_EQ_ON, dir, big); break;
+    case R_IR_HEAD:    ir_toggle(); break;
+    case R_IR_FILE: {
+        char name[IRFX_NAME_MAX];
+        if (!s_ir_count) { ir_scan(); if (!s_ir_count) break; }
+        engine_get_ir_file(name, sizeof(name));
+        ir_choose((ir_index(name) + dir + s_ir_count) % s_ir_count);
+        break;
+    }
+    case R_IR_MIX:     engine_set_ir_mix(engine_get_ir_mix() + dir * (big ? 20 : 5)); s_dirty = 1; break;
     case R_TUBE_PRESET: {
         int n = ENGINE_TUBE_CUSTOM + 1;
         engine_set_tube_preset((engine_get_tube_preset() + dir + n) % n);
@@ -532,7 +756,7 @@ static void sound_step(void *user, int id, int dir, int big) {
         break;
     }
     case R_TUBE_MATCH: engine_set_tube_match(!engine_get_tube_match()); s_dirty = 1; break;
-    case R_XF_ON:      engine_set_crossfeed(!engine_get_crossfeed()); s_dirty = 1; break;
+    case R_XF_HEAD:    engine_set_crossfeed(!engine_get_crossfeed()); s_dirty = 1; break;
     case R_XF_FCUT:
     case R_XF_FEED: {
         int fcut, feed;
@@ -598,11 +822,47 @@ static void open_tube_param_list(int i) {
     opt_popup_open(SPOP_TUBE_PARAM + i, tube_param_name(i), opts, cnt, cur);
 }
 
+/* Expands one group (or none) and keeps the cursor on the head row it belongs to. */
+static void set_open(int head) {
+    int keep = head ? head : s_open;
+    BuChainView v;
+    s_open = head;
+    if (head == R_IR_HEAD) ir_scan();
+    memset(&v, 0, sizeof(v));
+    build_style(&v, 0);
+    for (int i = 0; i < v.row_count; i++)
+        if (v.rows[i].id == keep) s_chain.row[ST_STYLE] = i;
+}
+
 static void sound_activate(void *user, int id) {
     (void)user;
     if (id >= R_TUBE_PARAM && id < R_TUBE_MATCH) { open_tube_param_list(id - R_TUBE_PARAM); return; }
     int zh = (g_ui_lang == LANG_ZH);
     switch (id) {
+    case R_FLAVOR: {
+        const char *opts[FL_COUNT];
+        for (int i = 0; i < FL_COUNT; i++) opts[i] = flavor_name(i);
+        opt_popup_open(SPOP_FLAVOR, TR("味道", "Flavour"), opts, FL_COUNT, flavor());
+        break;
+    }
+    case R_EQ_HEAD:
+    case R_IR_HEAD:
+    case R_XF_HEAD: set_open(s_open == id ? 0 : id); break;
+    case R_ST_LEVEL:
+    case R_ST_OPT1:
+    case R_ST_OPT2:
+    case R_IR_MIX:  sound_step(NULL, id, 1, 0); break;
+    case R_IR_FILE: {
+        const char *opts[IR_LIST_MAX];
+        char name[IRFX_NAME_MAX];
+        ir_scan();
+        if (!s_ir_count) { ui_toast(TR("请先把 .wav 放进 ir 文件夹", "Put a .wav in the ir folder first")); break; }
+        for (int i = 0; i < s_ir_count; i++) opts[i] = s_ir_list[i];
+        engine_get_ir_file(name, sizeof(name));
+        int cur = ir_index(name);
+        opt_popup_open(SPOP_IR_FILE, TR("选择脉冲响应", "Impulse Response"), opts, s_ir_count, cur < 0 ? 0 : cur);
+        break;
+    }
     case R_TUBE_PRESET: {
         const char *opts[ENGINE_TUBE_CUSTOM + 1];
         for (int k = 0; k <= ENGINE_TUBE_CUSTOM; k++) opts[k] = tube_preset_name(k);
@@ -718,7 +978,7 @@ static void sound_activate(void *user, int id) {
             ui_toast(TR("正在后台启动 UsbAudio 服务...", "Starting UsbAudio daemon..."));
         }
         break;
-    case R_TUBE_ON: case R_TUBE_MATCH: case R_XF_ON: case R_EQ_ON:
+    case R_TUBE_MATCH:
         sound_step(NULL, id, 1, 0);
         break;
     }
@@ -735,6 +995,8 @@ static void sound_popup_apply(int tag, int idx) {
     }
     switch (tag) {
     case SPOP_TUBE_PRESET: engine_set_tube_preset(idx); s_dirty = 1; break;
+    case SPOP_FLAVOR:    set_flavor(idx); break;
+    case SPOP_IR_FILE:   ir_choose(idx); break;
     case SPOP_MULT:      os_ui_set_mult((OsMult)idx); break;
     case SPOP_HEADROOM:  os_ui_set_headroom((OsHeadroomMode)idx); break;
     case SPOP_DSD:       os_ui_set_dsd_mode((OsDsdMode)idx); break;
@@ -765,8 +1027,20 @@ static void sound_popup_apply(int tag, int idx) {
 static void sound_bypass(void *user, int stage) {
     (void)user;
     switch (stage) {
-    case ST_TUBE:  toggle_tube(); break;
-    case ST_XFEED: engine_set_crossfeed(!engine_get_crossfeed()); settings_save(); break;
+    case ST_STYLE:                           /* the effect under the cursor */
+        if (s_focus == R_EQ_HEAD || s_focus == R_EQ_PRESET || s_focus == R_EQ_TARGET || s_focus == R_EQ_EDITOR) {
+            sound_step(NULL, R_EQ_ON, 1, 0);
+        } else if (s_focus == R_IR_HEAD || s_focus == R_IR_FILE || s_focus == R_IR_MIX) {
+            ir_toggle();
+        } else if (s_focus == R_XF_HEAD || s_focus == R_XF_FCUT || s_focus == R_XF_FEED) {
+            engine_set_crossfeed(!engine_get_crossfeed());
+            settings_save();
+        } else {
+            int f = flavor();
+            if (f != FL_NONE) s_flavor_last = f;
+            set_flavor(f != FL_NONE ? FL_NONE : s_flavor_last);
+        }
+        break;
     case ST_OS:
         if (g_os_out_mode != OS_OUT_OFF) {
             s_os_last = g_os_out_mode;
@@ -792,23 +1066,32 @@ static void sound_bypass(void *user, int stage) {
                      ? TR("响度处理已恢复", "Loudness restored") : TR("响度处理已旁路", "Loudness bypassed"));
         break;
     }
-    case ST_EQ: sound_step(NULL, R_EQ_ON, 1, 0); break;
     }
 }
 
-static void sound_reset(void *user, int stage) {
+/* X: back to the defaults of the group under the cursor. */
+static void sound_reset_row(void *user, int stage, int id) {
     (void)user;
-    if (stage == ST_XFEED) {
-        engine_set_crossfeed_params(XF_FCUT_DEF, XF_FEED_DEF);
-        s_dirty = 1;
-    } else if (stage == ST_EQ) {
+    if (stage != ST_STYLE) return;
+    if (id == R_EQ_HEAD || id == R_EQ_PRESET || id == R_EQ_TARGET || id == R_EQ_EDITOR) {
         set_eq_preset("flat");
         ui_toast(TR("已重置为平直原声 (Flat)", "Reset EQ to Flat"));
+        return;
     }
+    if (id == R_IR_HEAD || id == R_IR_FILE || id == R_IR_MIX) {
+        engine_set_ir_mix(100);
+    } else if (id == R_XF_HEAD || id == R_XF_FCUT || id == R_XF_FEED) {
+        engine_set_crossfeed_params(XF_FCUT_DEF, XF_FEED_DEF);
+    } else if (flavor() == FL_TUBE) {
+        engine_set_tube_preset(2);
+        engine_set_tube_match(1);
+    } else {
+        engine_set_style_params(1, 0, 0);
+    }
+    s_dirty = 1;
 }
 
-static const BuChainOps s_ops = { NULL, sound_build, sound_step, sound_activate, sound_bypass, sound_reset };
-
+static const BuChainOps s_ops = { NULL, sound_build, sound_step, sound_activate, sound_bypass, NULL, sound_reset_row };
 /* ============================ painter (Sonata theme) ============================ */
 static SDL_Color chain_color(const SonataStyle *st, BuChainColor c) {
     switch (c) {
@@ -904,6 +1187,10 @@ void sound_press(int bt) {
         reload_effects();
         return;
     default: return;
+    }
+    if (key == BU_CHAIN_BACK && s_chain.stage == ST_STYLE && s_open) {
+        set_open(0);                         /* fold first, the next B closes */
+        return;
     }
     if (bu_chain_key(&s_chain, &s_ops, key)) sound_leave();
 }

@@ -197,6 +197,12 @@ host-tests:
 		tests/test_crossfeed.c libs/brick_audio/src/crossfeed.c \
 		-o $(OUT_DIR)/tests/test_crossfeed -lm
 	@$(OUT_DIR)/tests/test_crossfeed
+	@echo "[HOST_CC] tests/test_style.c -> $(OUT_DIR)/tests/test_style"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Ilibs/brick_audio/include \
+		tests/test_style.c libs/brick_audio/src/style_fx.c \
+		-o $(OUT_DIR)/tests/test_style -lm
+	@$(OUT_DIR)/tests/test_style
 	@echo "[HOST_CC] tests/test_tube.c -> $(OUT_DIR)/tests/test_tube"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Ilibs/brick_audio/include \

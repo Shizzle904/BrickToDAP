@@ -22,6 +22,7 @@ typedef struct {
     int xf_on, xf_fcut, xf_feed;      /* Hz, dB x10 */
     int os_out, os_filter, os_mult, os_dsd, os_headroom;   /* os_engine.h enum values */
     int bt_loud;                      /* 0 off .. 3 */
+    int style, style_level, style_opt1, style_opt2;   /* style_fx.h: tape, vinyl, sampler */
     int ir_on, ir_mix;                /* convolver: on, filtered share in % */
     char ir_file[112];                /* file name inside <config dir>/ir/, "" = none */
 } BiSoundCfg;
