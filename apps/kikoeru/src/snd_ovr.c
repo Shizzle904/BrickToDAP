@@ -6,7 +6,7 @@
 
 #define F(m) offsetof(BiSoundCfg, m)
 
-/* Items made of a single int; the tube tone and the EQ are handled by hand. */
+/* Items made of a single int; tube tone, style settings, IR file and the EQ are handled by hand. */
 static const struct { const char *key; size_t off; int lo, hi; } k_item[SND_ITEM_COUNT] = {
     [SND_TUBE_ON]     = { "tube",        F(tube_on),     0,   1 },
     [SND_TUBE_TONE]   = { "tube_tone",   F(tube_preset), 0,   BI_SOUND_TUBE_CUSTOM },
@@ -20,6 +20,11 @@ static const struct { const char *key; size_t off; int lo, hi; } k_item[SND_ITEM
     [SND_OS_DSD]      = { "os_dsd",      F(os_dsd),      0,   1 },
     [SND_OS_HEADROOM] = { "os_headroom", F(os_headroom), 0,   2 },
     [SND_BT_LOUD]     = { "bt_loud",     F(bt_loud),     0,   3 },
+    [SND_STYLE]       = { "style",       F(style),       0,   3 },
+    [SND_STYLE_SET]   = { "style_set",   F(style_level), 0,   2 },
+    [SND_IR_ON]       = { "ir",          F(ir_on),       0,   1 },
+    [SND_IR_MIX]      = { "ir_mix",      F(ir_mix),      0,   100 },
+    [SND_IR_FILE]     = { "ir_file",     0,              0,   0 },
     [SND_EQ_ON]       = { "eq_on",       0,              0,   1 },
     [SND_EQ_PRESET]   = { "eq_preset",   0,              0,   0 },
 };
@@ -44,6 +49,14 @@ int snd_ovr_any(const SndOvr *o, SndItem first, SndItem last) {
 void snd_ovr_clear(SndOvr *o, SndItem it) { o->mask &= ~(1u << it); }
 
 static void copy_item(BiSoundCfg *dst, SndItem it, const BiSoundCfg *src) {
+    if (it == SND_IR_FILE) {
+        memcpy(dst->ir_file, src->ir_file, sizeof(dst->ir_file));
+        return;
+    }
+    if (it == SND_STYLE_SET) {
+        dst->style_opt1 = src->style_opt1;
+        dst->style_opt2 = src->style_opt2;
+    }
     put(dst, k_item[it].off, get(src, k_item[it].off));
     if (it == SND_TUBE_TONE) memcpy(dst->tube_v, src->tube_v, sizeof(dst->tube_v));
 }
@@ -69,6 +82,11 @@ void snd_ovr_effective(const SndOvr *o, const BiSoundCfg *system, BiSoundCfg *ou
     BiSoundCfg r = *system;
     for (int i = 0; i < SND_EQ_ON; i++)
         if (snd_ovr_has(o, (SndItem)i)) copy_item(&r, (SndItem)i, &o->v);
+    /* One flavour at a time: an item pinned here wins over the system value it clashes with. */
+    if (r.tube_on && r.style) {
+        if (snd_ovr_has(o, SND_STYLE) && !snd_ovr_has(o, SND_TUBE_ON)) r.tube_on = 0;
+        else r.style = 0;
+    }
     *out = r;
 }
 
@@ -88,6 +106,16 @@ int snd_ovr_parse_line(SndOvr *o, const char *line) {
         if (sscanf(eq, "%31[A-Za-z0-9_-]", id) == 1) snd_ovr_pin_eq_preset(o, id);
         return 1;
     }
+    if (it == SND_IR_FILE) {
+        BiSoundCfg f = o->v;
+        size_t n = strcspn(eq, "\r\n");
+        if (n && n < sizeof(f.ir_file) && !memchr(eq, '/', n)) {
+            memset(f.ir_file, 0, sizeof(f.ir_file));
+            memcpy(f.ir_file, eq, n);
+            snd_ovr_pin(o, SND_IR_FILE, &f);
+        }
+        return 1;
+    }
     char *end;
     int v = clamp_i((int)strtol(eq, &end, 10), k_item[it].lo, k_item[it].hi);
     if (end == eq) return 1;
@@ -103,6 +131,15 @@ int snd_ovr_parse_line(SndOvr *o, const char *line) {
             int t = (int)strtol(p, &end, 10);
             if (end == p) break;
             c.tube_v[i] = clamp_i(t, lo[i], hi[i]);
+        }
+    }
+    if (it == SND_STYLE_SET) {
+        int *opt1 = &c.style_opt1, *opt2 = &c.style_opt2;
+        for (int i = 0; i < 2 && *end == ','; i++) {
+            const char *p = end + 1;
+            int t = (int)strtol(p, &end, 10);
+            if (end == p) break;
+            *(i ? opt2 : opt1) = clamp_i(t, 0, 2);
         }
     }
     snd_ovr_pin(o, (SndItem)it, &c);
@@ -122,6 +159,11 @@ int snd_ovr_format(const SndOvr *o, char *buf, size_t sz) {
         else if (i == SND_TUBE_TONE)
             w = snprintf(buf + n, sz - n, "ovr_%s=%d,%d,%d,%d,%d,%d\n", k_item[i].key, o->v.tube_preset,
                          o->v.tube_v[0], o->v.tube_v[1], o->v.tube_v[2], o->v.tube_v[3], o->v.tube_v[4]);
+        else if (i == SND_STYLE_SET)
+            w = snprintf(buf + n, sz - n, "ovr_%s=%d,%d,%d\n", k_item[i].key, o->v.style_level,
+                         o->v.style_opt1, o->v.style_opt2);
+        else if (i == SND_IR_FILE)
+            w = snprintf(buf + n, sz - n, "ovr_%s=%s\n", k_item[i].key, o->v.ir_file);
         else
             w = snprintf(buf + n, sz - n, "ovr_%s=%d\n", k_item[i].key, get(&o->v, k_item[i].off));
         if (w < 0 || (size_t)w >= sz - n) { buf[n] = 0; return -1; }

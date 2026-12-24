@@ -72,6 +72,13 @@ void style_set(StyleFx *s, const StyleParams *p);
 
 void style_run(StyleFx *s, float *lr, int frames);
 
+/* Names for the sound panels. which: 0 = level, 1 = opt1, 2 = opt2; zh 1 = Chinese.
+ * style_rows() is how many of the three a kind uses. */
+int         style_rows(int kind);
+const char *style_name(int kind, int zh);
+const char *style_label(int kind, int which, int zh);
+const char *style_value(int kind, int which, int i, int zh);
+
 #ifdef __cplusplus
 }
 #endif

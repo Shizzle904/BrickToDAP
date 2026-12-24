@@ -13,6 +13,8 @@ typedef enum {
     SND_XF_ON, SND_XF_FCUT, SND_XF_FEED,
     SND_OS_OUT, SND_OS_FILTER, SND_OS_MULT, SND_OS_DSD, SND_OS_HEADROOM,
     SND_BT_LOUD,
+    SND_STYLE /* tape / vinyl / sampler */, SND_STYLE_SET /* level + two options */,
+    SND_IR_ON, SND_IR_MIX, SND_IR_FILE,
     SND_EQ_ON, SND_EQ_PRESET,
     SND_ITEM_COUNT
 } SndItem;

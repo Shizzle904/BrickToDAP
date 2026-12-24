@@ -102,6 +102,7 @@ typedef struct {
     int xf_on, xf_fcut, xf_feed;
     int ir_mix;                  /* 0..100 */
     char ir_path[640];           /* "" = convolver off */
+    int style, style_level, style_opt1, style_opt2;   /* style_fx.h; excludes the tube */
 } EngineEffects;
 
 int        engine_init(void);

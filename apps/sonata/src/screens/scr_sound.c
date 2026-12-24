@@ -12,10 +12,9 @@
 #include "bu_chain.h"
 #include "bi_sound.h"
 #include "crossfeed.h"
-#include "ir_fx.h"
+#include "ir_list.h"
 #include "style_fx.h"
 
-#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -214,34 +213,9 @@ static void set_flavor(int f) {
 }
 
 static const char *flavor_name(int f) {
-    switch (f) {
-    case FL_TUBE:    return TR("胆味", "Tube");
-    case FL_TAPE:    return TR("磁带", "Tape");
-    case FL_VINYL:   return TR("黑胶", "Vinyl");
-    case FL_SAMPLER: return TR("12 位采样机", "12-bit Sampler");
-    default:         return TR("无", "None");
-    }
+    if (f == FL_TUBE) return TR("胆味", "Tube");
+    return style_name(f == FL_NONE ? STYLE_OFF : STYLE_TAPE + (f - FL_TAPE), g_ui_lang == LANG_ZH);
 }
-
-/* which: 0 level, 1 first option, 2 second option of the current media style */
-static const char *style_label(int f, int which) {
-    if (which == 0) return f == FL_SAMPLER ? TR("规格", "Mode") : TR("强度", "Strength");
-    if (f == FL_SAMPLER) return TR("输入滤波", "Input Filter");
-    if (which == 1) return f == FL_TAPE ? TR("抖晃", "Wow & Flutter") : TR("转速起伏", "Speed Wobble");
-    return f == FL_TAPE ? TR("底噪", "Hiss") : TR("底噪与爆豆", "Noise & Pops");
-}
-
-static const char *style_value(int f, int which, int i) {
-    if (which == 0 && f == FL_SAMPLER)
-        return i == 0 ? TR("32 kHz · 13 位", "32 kHz 13-bit")
-             : i == 1 ? TR("26 kHz · 12 位", "26 kHz 12-bit") : TR("19 kHz · 10 位", "19 kHz 10-bit");
-    if (which == 0) return i == 0 ? TR("轻", "Light") : i == 1 ? TR("中", "Medium") : TR("重", "Strong");
-    if (which == 1 && f == FL_SAMPLER) return i == 0 ? TR("标准", "Normal") : i == 1 ? TR("更暗", "Darker") : on_off(0);
-    if (i == 2) return on_off(0);
-    if (which == 1) return i == 0 ? TR("轻", "Light") : TR("中", "Medium");
-    return i == 0 ? TR("低", "Low") : TR("中", "Medium");
-}
-
 static void style_step(int which, int dir) {
     int v[3];
     engine_get_style(NULL, &v[0], &v[1], &v[2]);
@@ -264,33 +238,16 @@ static char s_ir_list[IR_LIST_MAX][IRFX_NAME_MAX];
 static int  s_ir_count;
 static char s_ir_stat_name[IRFX_NAME_MAX], s_ir_stat[160];
 
-static int ir_cmp(const void *a, const void *b) { return strcasecmp(a, b); }
-
 static void ir_scan(void) {
     char dir[600];
-    size_t len;
     s_ir_count = 0;
     s_ir_stat_name[0] = 0;
     if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir) - 4) != 0) return;
     strcat(dir, "/" IRFX_SUBDIR);
-    DIR *d = opendir(dir);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d)) && s_ir_count < IR_LIST_MAX) {
-        len = strlen(e->d_name);
-        if (e->d_name[0] == '.' || len < 5 || len >= IRFX_NAME_MAX || strcasecmp(e->d_name + len - 4, ".wav")) continue;
-        memcpy(s_ir_list[s_ir_count++], e->d_name, len + 1);
-    }
-    closedir(d);
-    qsort(s_ir_list, (size_t)s_ir_count, sizeof(s_ir_list[0]), ir_cmp);
+    s_ir_count = irlist_scan(dir, s_ir_list, IR_LIST_MAX);
 }
 
-static int ir_index(const char *name) {
-    for (int i = 0; i < s_ir_count; i++)
-        if (!strcmp(s_ir_list[i], name)) return i;
-    return -1;
-}
-
+static int ir_index(const char *name) { return irlist_find(s_ir_list, s_ir_count, name); }
 static void ir_choose(int i) {
     if (i < 0 || i >= s_ir_count) return;
     engine_set_ir_file(s_ir_list[i]);
@@ -385,9 +342,9 @@ static void build_style(BuChainView *v, int row) {
     if (f == FL_TUBE) {
         build_tube_rows(v, dsd);
     } else if (f != FL_NONE) {
-        for (int w = 0; w < (f == FL_SAMPLER ? 2 : 3); w++) {
-            r = add_row(v, R_ST_LEVEL + w, style_label(f, w));
-            SET(r, "%s", style_value(f, w, val[w]));
+        for (int w = 0; w < style_rows(kind); w++) {
+            r = add_row(v, R_ST_LEVEL + w, style_label(kind, w, zh));
+            SET(r, "%s", style_value(kind, w, val[w], zh));
             r->dim = dsd;
         }
     }

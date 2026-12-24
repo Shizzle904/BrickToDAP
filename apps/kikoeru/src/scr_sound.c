@@ -4,6 +4,8 @@
 #include "bu_chain.h"
 #include "crossfeed.h"
 #include "engine.h"
+#include "ir_list.h"
+#include "style_fx.h"
 #include "os_engine.h"
 #include "platform_brick.h"
 #include "scr_hw.h"
@@ -16,11 +18,16 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { ST_TUBE, ST_XF, ST_OS, ST_EQ, ST_OUT, ST_COUNT };
+enum { ST_STYLE, ST_OS, ST_OUT, ST_COUNT };
+
+/* the "flavour": one of these at a time */
+enum { FL_NONE, FL_TUBE, FL_TAPE, FL_VINYL, FL_SAMPLER, FL_COUNT };
 
 enum {
-    R_TUBE_ON, R_TUBE_PRESET, R_TUBE_PARAM, R_TUBE_PARAM_LAST = R_TUBE_PARAM + BI_SOUND_TUBE_PARAMS - 1, R_TUBE_MATCH,
-    R_XF_ON, R_XF_FCUT, R_XF_FEED,
+    R_FLAVOR, R_TUBE_PRESET, R_TUBE_PARAM, R_TUBE_PARAM_LAST = R_TUBE_PARAM + BI_SOUND_TUBE_PARAMS - 1, R_TUBE_MATCH,
+    R_XF_HEAD, R_XF_FCUT, R_XF_FEED,
+    R_ST_LEVEL, R_ST_OPT1, R_ST_OPT2,
+    R_EQ_HEAD, R_IR_HEAD, R_IR_FILE, R_IR_MIX,
     R_OS_OUT, R_OS_FILTER, R_OS_MULT, R_OS_DSD, R_OS_HEADROOM,
     R_EQ_ON, R_EQ_PRESET, R_EQ_NIGHT, R_EQ_EDITOR,
     R_ROUTE, R_BT_LOUD, R_HIRES, R_NATIVE, R_HOTPLUG, R_DAC, R_RELOAD, R_RESTORE
@@ -35,6 +42,11 @@ static int            g_open;
 static int            g_dirty;
 static unsigned int   g_save_at, g_now;
 static int            g_last_os_out = OS_OUT_PCM;   /* what Y switches back on */
+static int            g_last_flavor = FL_TUBE;
+static int            g_open_head = -1;             /* R_*_HEAD that is expanded */
+static int            g_focus;                      /* row id under the cursor on the style page */
+static char           g_ir_list[OPT_POPUP_MAX][IRFX_NAME_MAX];
+static int            g_ir_count;
 
 static const int k_scale[BI_SOUND_TUBE_PARAMS] = { 100, 100, 10, 1, 10 };
 
@@ -44,9 +56,16 @@ static const int k_scale[BI_SOUND_TUBE_PARAMS] = { 100, 100, 10, 1, 10 };
 static int row_item(int id) {
     if (id >= R_TUBE_PRESET && id <= R_TUBE_PARAM_LAST) return SND_TUBE_TONE;
     switch (id) {
-    case R_TUBE_ON:     return SND_TUBE_ON;
+    case R_FLAVOR:      return SND_STYLE;
+    case R_ST_LEVEL:
+    case R_ST_OPT1:
+    case R_ST_OPT2:     return SND_STYLE_SET;
+    case R_IR_HEAD:     return SND_IR_ON;
+    case R_IR_FILE:     return SND_IR_FILE;
+    case R_IR_MIX:      return SND_IR_MIX;
+    case R_EQ_HEAD:     return SND_EQ_ON;
     case R_TUBE_MATCH:  return SND_TUBE_MATCH;
-    case R_XF_ON:       return SND_XF_ON;
+    case R_XF_HEAD:     return SND_XF_ON;
     case R_XF_FCUT:     return SND_XF_FCUT;
     case R_XF_FEED:     return SND_XF_FEED;
     case R_OS_OUT:      return SND_OS_OUT;
@@ -127,6 +146,24 @@ static const char *eq_name(const char *id) {
     return nm;
 }
 
+static int flavor_of(const BiSoundCfg *c) {
+    return c->tube_on ? FL_TUBE : c->style ? FL_TAPE + (c->style - STYLE_TAPE) : FL_NONE;
+}
+
+static const char *flavor_name(int f) {
+    if (f == FL_TUBE) return TR("胆味", "Tube");
+    return style_name(f == FL_NONE ? STYLE_OFF : STYLE_TAPE + (f - FL_TAPE), ui_lang_is_zh());
+}
+
+static void set_flavor_fields(BiSoundCfg *c, int f) {
+    c->tube_on = f == FL_TUBE;
+    c->style = f >= FL_TAPE ? STYLE_TAPE + (f - FL_TAPE) : STYLE_OFF;
+}
+
+static int *style_field(BiSoundCfg *c, int which) {
+    return which == 0 ? &c->style_level : which == 1 ? &c->style_opt1 : &c->style_opt2;
+}
+
 /* A layered row's value under some configuration: used for the row and for "system: ..." in the help. */
 static void row_text(int id, const BiSoundCfg *c, int eq_on, const char *eq_id, char *out, size_t n) {
     int zh = ui_lang_is_zh();
@@ -138,10 +175,21 @@ static void row_text(int id, const BiSoundCfg *c, int eq_on, const char *eq_id, 
     }
     const OsOutMeta *om = os_out_meta((OsOutMode)c->os_out);
     switch (id) {
-    case R_TUBE_ON:     snprintf(out, n, "%s", on_off(c->tube_on)); break;
+    case R_FLAVOR:      snprintf(out, n, "%s", flavor_name(flavor_of(c))); break;
+    case R_ST_LEVEL:
+    case R_ST_OPT1:
+    case R_ST_OPT2: {
+        BiSoundCfg t = *c;
+        int w = id - R_ST_LEVEL;
+        snprintf(out, n, "%s", style_value(c->style, w, *style_field(&t, w), zh));
+        break;
+    }
+    case R_IR_HEAD:     snprintf(out, n, "%s", on_off(c->ir_on)); break;
+    case R_IR_FILE:     snprintf(out, n, "%.70s", c->ir_file[0] ? c->ir_file : TR("（没有 .wav）", "(no .wav)")); break;
+    case R_IR_MIX:      snprintf(out, n, "%d %%", c->ir_mix); break;
     case R_TUBE_PRESET: snprintf(out, n, "%s", tube_preset_name(c->tube_preset)); break;
     case R_TUBE_MATCH:  snprintf(out, n, "%s", c->tube_match ? TR("自动 (±3 dB)", "Auto (+/-3 dB)") : TR("关", "Off")); break;
-    case R_XF_ON:       snprintf(out, n, "%s", on_off(c->xf_on)); break;
+    case R_XF_HEAD:     snprintf(out, n, "%s", on_off(c->xf_on)); break;
     case R_XF_FCUT:     snprintf(out, n, "%d Hz", c->xf_fcut); break;
     case R_XF_FEED:     snprintf(out, n, "%d.%d dB", c->xf_feed / 10, c->xf_feed % 10); break;
     case R_OS_OUT:      snprintf(out, n, "%s", zh ? om->name_zh : om->name_en); break;
@@ -154,6 +202,7 @@ static void row_text(int id, const BiSoundCfg *c, int eq_on, const char *eq_id, 
     case R_OS_DSD:      snprintf(out, n, "%s", os_dsd_mode_label((OsDsdMode)c->os_dsd, zh)); break;
     case R_OS_HEADROOM: snprintf(out, n, "%s", os_headroom_label((OsHeadroomMode)c->os_headroom, zh)); break;
     case R_BT_LOUD:     snprintf(out, n, "%s", bt_loud_name(c->bt_loud)); break;
+    case R_EQ_HEAD:     snprintf(out, n, "%s", eq_on ? eq_name(eq_id) : TR("直通", "Bypass")); break;
     case R_EQ_ON:       snprintf(out, n, "%s", eq_on ? TR("开", "On") : TR("直通", "Bypass")); break;
     case R_EQ_PRESET:   snprintf(out, n, "%s", eq_name(eq_id)); break;
     default:            snprintf(out, n, "--"); break;
@@ -190,26 +239,134 @@ static void help(BuChainView *v, const char *title, const char *text) {
     snprintf(v->help, sizeof(v->help), "%s", text);
 }
 
+/* ---------------- impulse responses ---------------- */
+
+static void ir_scan(void) {
+    char dir[600];
+    g_ir_count = 0;
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir) - 4) != 0) return;
+    strcat(dir, "/" IRFX_SUBDIR);
+    g_ir_count = irlist_scan(dir, g_ir_list, OPT_POPUP_MAX);
+}
+
+/* Length and channels of the chosen file, or why it cannot be used. Opened once per file. */
+static const char *ir_status(void) {
+    static char seen[IRFX_NAME_MAX], text[160];
+    const BiSoundCfg *e = sound_effective();
+    if (!g_ir_count) return TR("把 .wav 放进配置目录的 ir 文件夹", "Put .wav files in the ir folder of the config dir");
+    if (!e->ir_file[0]) return TR("还没有选择文件", "No file chosen");
+    if (strcmp(seen, e->ir_file) != 0) {
+        BiSoundCfg c = *e;
+        char path[700], err[96] = "";
+        c.ir_on = 1;
+        snprintf(seen, sizeof(seen), "%s", e->ir_file);
+        IrFx *fx = bi_sound_ir_path(&c, path, sizeof(path)) == 0 ? irfx_open(path, 44100, 1.0f, err, sizeof(err)) : NULL;
+        if (fx) {
+            double sec;
+            int ch;
+            irfx_info(fx, &sec, &ch);
+            snprintf(text, sizeof(text), TR("%.2f 秒 · %s", "%.2f s · %s"), sec,
+                     ch == 1 ? TR("单声道", "mono") : ch == 2 ? TR("立体声", "stereo") : TR("四声道", "4 ch"));
+            irfx_close(fx);
+        } else {
+            snprintf(text, sizeof(text), TR("无法使用: %s", "Cannot use: %s"), err);
+        }
+    }
+    return text;
+}
+
+static int pinned_range(SndItem a, SndItem b) { return snd_ovr_any(sound_ovr(), a, b); }
+
+/* A group's first row: A opens its details in place, Left/Right switches it on and off. */
+static void add_head(BuChainView *v, int id, const char *label, int changed) {
+    BuChainRow *r = add_item(v, id, label, 0);
+    size_t n = strlen(r->value);
+    snprintf(r->value + n, sizeof(r->value) - n, "   %s", g_open_head == id ? TR("收起", "Close") : "\xE2\x80\xBA");
+    r->changed = changed;
+}
+
+static BuChainRow *add_detail(BuChainView *v, int id, const char *label, int dim) {
+    BuChainRow *r = add_item(v, id, label, dim);
+    r->indent = 1;
+    return r;
+}
+
+static int in_eq(int id) { return id == R_EQ_HEAD || id == R_EQ_PRESET || id == R_EQ_NIGHT || id == R_EQ_EDITOR; }
+static int in_ir(int id) { return id == R_IR_HEAD || id == R_IR_FILE || id == R_IR_MIX; }
+static int in_xf(int id) { return id == R_XF_HEAD || id == R_XF_FCUT || id == R_XF_FEED; }
+
+static void build_style(BuChainView *v, int row) {
+    const BiSoundCfg *e = sound_effective();
+    int zh = ui_lang_is_zh(), f = flavor_of(e), on, ok = sound_eq_supported();
+    sound_eq_state(&on, NULL, 0, NULL, NULL, 0);
+
+    add_item(v, R_FLAVOR, TR("味道", "Flavour"), 0);
+    v->rows[0].changed = pinned_range(SND_TUBE_ON, SND_TUBE_ON) || pinned_range(SND_STYLE, SND_STYLE);
+    if (f == FL_TUBE) {
+        add_item(v, R_TUBE_PRESET, TR("预设", "Preset"), 0);
+        for (int i = 0; i < BI_SOUND_TUBE_PARAMS; i++)
+            add_item(v, R_TUBE_PARAM + i, tube_param_name(i), i == 4 && e->tube_match);
+        add_item(v, R_TUBE_MATCH, TR("响度补偿 (开启时忽略输出增益)", "Loudness Match (overrides Gain)"), 0);
+    } else if (f != FL_NONE) {
+        for (int w = 0; w < style_rows(e->style); w++)
+            add_item(v, R_ST_LEVEL + w, style_label(e->style, w, zh), 0);
+    }
+
+    add_head(v, R_EQ_HEAD, TR("均衡器", "Equalizer"), pinned_range(SND_EQ_ON, SND_EQ_PRESET));
+    if (g_open_head == R_EQ_HEAD) {
+        add_detail(v, R_EQ_PRESET, TR("预设", "Preset"), !ok || !on);
+        BuChainRow *r = add_row(v, R_EQ_NIGHT, TR("暗屏时自动换 EQ", "EQ in Dim Mode"));
+        g_h.out_value(SP_OUT_NIGHT_EQ, r->value, (int)sizeof(r->value));
+        r->indent = 1;
+        r = add_row(v, R_EQ_EDITOR, TR("编辑全局 10 段 EQ (影响所有应用)", "System 10-Band Editor (all apps)"));
+        r->kind = BU_CHAIN_ROW_ACTION;
+        r->indent = 1;
+        snprintf(r->value, sizeof(r->value), "%s", TR("按 A 打开  \xE2\x80\xBA", "Press A  \xE2\x80\xBA"));
+    }
+
+    add_head(v, R_IR_HEAD, TR("卷积 (IR)", "Convolver (IR)"), pinned_range(SND_IR_ON, SND_IR_FILE));
+    if (g_open_head == R_IR_HEAD) {
+        add_detail(v, R_IR_FILE, TR("IR 文件", "IR File"), !e->ir_on);
+        add_detail(v, R_IR_MIX, TR("混合比例", "Mix"), !e->ir_on);
+    }
+
+    add_head(v, R_XF_HEAD, TR("串扰馈送", "Crossfeed"), pinned_range(SND_XF_ON, SND_XF_FEED));
+    if (g_open_head == R_XF_HEAD) {
+        add_detail(v, R_XF_FCUT, TR("截止频率", "Cut Frequency"), !e->xf_on);
+        add_detail(v, R_XF_FEED, TR("声道衰减 (越小越强)", "Feed Level (lower = stronger)"), !e->xf_on);
+    }
+
+    g_focus = row >= 0 && row < v->row_count ? v->rows[row].id : R_FLAVOR;
+    if (in_eq(g_focus)) {
+        help(v, TR("均衡器", "Equalizer"),
+             !ok ? TR("系统里的 EQ 组件还是旧版，暂时不能单独设置。更新 USB 音频组件后即可使用。",
+                      "The installed EQ component is too old for per-app settings; update the USB audio service.")
+             : os_out_meta((OsOutMode)e->os_out)->is_dsd
+                 ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。", "EQ is bypassed for DSD on a USB DAC.")
+                 : TR("这里选的预设只影响 Kikoeru，约一秒内生效。", "A preset chosen here only affects Kikoeru, within about a second."));
+    } else if (in_ir(g_focus)) {
+        help(v, ir_status(), TR("耳机校正用 100%，空间或染色类用 10–40%。关闭时完全绕过，不加延迟。",
+                                "Headphone correction: 100%. Rooms and colour: 10-40%. Off adds nothing, not even delay."));
+    } else if (in_xf(g_focus)) {
+        help(v, TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed"),
+             TR("双耳录音 / ASMR 自带空间感，再加串扰会变糊，这类作品建议关闭。外放时也请关闭。",
+                "Binaural / ASMR recordings already carry their own space: turn this off for them, and for speakers."));
+    } else {
+        help(v, flavor_name(f),
+             f == FL_TUBE    ? TR("预设和五个参数算同一项，一起独立、一起还原。", "The preset and its five parameters are pinned together.")
+             : f == FL_TAPE  ? TR("软饱和、低频隆起、高频变柔、轻微抖晃。", "Soft saturation, fuller bass, softer treble, slight wow.")
+             : f == FL_VINYL ? TR("低频合为单声道、高频收敛、转速起伏、底噪和爆豆。", "Mono bass, rounder treble, speed wobble, noise and pops.")
+             : f == FL_SAMPLER ? TR("老采样机的颗粒感和高频毛边。", "Grain and images of an early sampler.")
+                             : TR("左右键选一种味道；一次只开一个。", "Left/Right picks one flavour at a time."));
+    }
+}
+
 static void build_stage(int stage, int row, BuChainView *v) {
     const BiSoundCfg *e = sound_effective();
     int zh = ui_lang_is_zh();
     switch (stage) {
-    case ST_TUBE:
-        add_item(v, R_TUBE_ON, TR("开关", "Tube Glow"), 0);
-        add_item(v, R_TUBE_PRESET, TR("预设", "Preset"), !e->tube_on);
-        for (int i = 0; i < BI_SOUND_TUBE_PARAMS; i++)
-            add_item(v, R_TUBE_PARAM + i, tube_param_name(i), !e->tube_on || (i == 4 && e->tube_match));
-        add_item(v, R_TUBE_MATCH, TR("响度补偿 (开启时忽略输出增益)", "Loudness Match (overrides Gain)"), !e->tube_on);
-        help(v, TR("胆味模拟 (电子管 H2)", "Tube Glow (H2)"),
-             TR("预设和五个参数算同一项，一起独立、一起还原。", "The preset and its five parameters are pinned and restored together."));
-        break;
-    case ST_XF:
-        add_item(v, R_XF_ON, TR("开关", "Crossfeed"), 0);
-        add_item(v, R_XF_FCUT, TR("截止频率", "Cut Frequency"), !e->xf_on);
-        add_item(v, R_XF_FEED, TR("声道衰减 (越小越强)", "Feed Level (lower = stronger)"), !e->xf_on);
-        help(v, TR("耳机串扰馈送 (Crossfeed)", "Headphone Crossfeed"),
-             TR("双耳录音 / ASMR 自带空间感，再加串扰会变糊，这类作品建议关闭。外放时也请关闭。",
-                "Binaural / ASMR recordings already carry their own space: turn this off for them, and for speakers."));
+    case ST_STYLE:
+        build_style(v, row);
         break;
     case ST_OS: {
         AudioLinkState ust;
@@ -238,23 +395,6 @@ static void build_stage(int stage, int row, BuChainView *v) {
                                "Warning: the CPU or screen-off tier is low for this; see Power in the menu.\n")
                           : "",
                  by_out ? (zh ? om->desc_zh : om->desc_en) : (zh ? fm->desc_zh : fm->desc_en));
-        break;
-    }
-    case ST_EQ: {
-        int on, ok = sound_eq_supported();
-        sound_eq_state(&on, NULL, 0, NULL, NULL, 0);
-        add_item(v, R_EQ_ON, TR("开关", "EQ"), !ok);
-        add_item(v, R_EQ_PRESET, TR("预设", "Preset"), !ok || !on);
-        add_out(v, R_EQ_NIGHT, SP_OUT_NIGHT_EQ, TR("暗屏时自动换 EQ", "EQ in Dim Mode"));
-        BuChainRow *r = add_row(v, R_EQ_EDITOR, TR("编辑全局 10 段 EQ (影响所有应用)", "System 10-Band Editor (all apps)"));
-        r->kind = BU_CHAIN_ROW_ACTION;
-        snprintf(r->value, sizeof(r->value), "%s", TR("按 A 打开  \xE2\x80\xBA", "Press A  \xE2\x80\xBA"));
-        help(v, TR("均衡器", "Equalizer"),
-             !ok ? TR("系统里的 EQ 组件还是旧版，暂时不能单独设置。更新 USB 音频组件后即可使用。",
-                      "The installed EQ component is too old for per-app settings; update the USB audio service.")
-             : os_out_meta((OsOutMode)e->os_out)->is_dsd
-                 ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。", "EQ is bypassed for DSD on a USB DAC.")
-                 : TR("这里选的预设只影响 Kikoeru，约一秒内生效。", "A preset chosen here only affects Kikoeru, within about a second."));
         break;
     }
     default: {
@@ -301,10 +441,9 @@ static void panel_build(void *u, int stage, int row, BuChainView *v) {
     int eq_on;
     sound_eq_state(&eq_on, NULL, 0, NULL, NULL, 0);
     const struct { const char *name; int state, changed; } st[ST_COUNT] = {
-        { TR("胆味", "Tube"),      e->tube_on, snd_ovr_any(o, SND_TUBE_ON, SND_TUBE_MATCH) },
-        { TR("串扰馈送", "XFeed"), e->xf_on,   snd_ovr_any(o, SND_XF_ON, SND_XF_FEED) },
+        { TR("风格", "Style"), flavor_of(e) != FL_NONE || e->xf_on || e->ir_on || eq_on,
+          snd_ovr_any(o, SND_TUBE_ON, SND_XF_FEED) || snd_ovr_any(o, SND_STYLE, SND_EQ_PRESET) },
         { TR("超采样", "OS"),      e->os_out != OS_OUT_OFF, snd_ovr_any(o, SND_OS_OUT, SND_OS_HEADROOM) },
-        { TR("均衡器", "EQ"),      eq_on,      snd_ovr_any(o, SND_EQ_ON, SND_EQ_PRESET) },
         { TR("输出", "Output"),    -1,         snd_ovr_has(o, SND_BT_LOUD) },
     };
     v->stage_count = ST_COUNT;
@@ -326,7 +465,10 @@ static void panel_build(void *u, int stage, int row, BuChainView *v) {
         int id = v->rows[row].id, sys_on;
         char sys_id[32], val[80], body[sizeof(v->help)];
         sound_eq_state(NULL, NULL, 0, &sys_on, sys_id, sizeof(sys_id));
-        row_text(id, sound_system(), sys_on, sys_id, val, sizeof(val));
+        BiSoundCfg sys = *sound_system();
+        if (id >= R_ST_LEVEL && id <= R_ST_OPT2) sys.style = sound_effective()->style;   /* same wording */
+        row_text(id, &sys, sys_on, sys_id, val, sizeof(val));
+        if (id == R_EQ_HEAD) snprintf(val, sizeof(val), "%s", sys_on ? eq_name(sys_id) : TR("直通", "Bypass"));
         snprintf(body, sizeof(body), "%s", v->help);
         snprintf(v->help, sizeof(v->help),
                  v->rows[row].changed ? TR("仅 Kikoeru 使用此值；全局为「%s」，按 X 还原。\n%.380s",
@@ -337,8 +479,11 @@ static void panel_build(void *u, int stage, int row, BuChainView *v) {
     }
     trim_utf8(v->help);
     snprintf(v->footer, sizeof(v->footer), "%s",
-             TR("L1/R1 切页   左右 调整   L2/R2 快调   A 列表   X 还原此项   Y 开关   B 关闭",
-                "L1/R1 Page   L/R Adjust   L2/R2 Fast   A List   X Restore   Y On/Off   B Close"));
+             g_open_head >= 0 && stage == ST_STYLE
+                 ? TR("L1/R1 切页   左右 调整   A 列表   X 还原此项   Y 开关   B 收起",
+                      "L1/R1 Page   L/R Adjust   A List   X Restore   Y On/Off   B Fold")
+                 : TR("L1/R1 切页   左右 调整   A 展开/列表   X 还原此项   Y 开关   B 关闭",
+                      "L1/R1 Page   L/R Adjust   A Open/List   X Restore   Y On/Off   B Close"));
 }
 
 /* ---------------- edits ---------------- */
@@ -394,10 +539,19 @@ static void set_tube_param(int i, int val) {
 static int set_simple(int id, int val) {
     BiSoundCfg c = *sound_effective();
     switch (id) {
-    case R_TUBE_ON:     c.tube_on = val; break;
+    case R_FLAVOR:
+        if (flavor_of(&c) != FL_NONE) g_last_flavor = flavor_of(&c);
+        set_flavor_fields(&c, val);
+        snd_ovr_pin(sound_ovr(), SND_TUBE_ON, &c);   /* both sides, so neither follows into a clash */
+        break;
+    case R_ST_LEVEL:    c.style_level = val; break;
+    case R_ST_OPT1:     c.style_opt1 = val; break;
+    case R_ST_OPT2:     c.style_opt2 = val; break;
+    case R_IR_HEAD:     c.ir_on = val; break;
+    case R_IR_MIX:      c.ir_mix = clampi(val, 0, 100); break;
     case R_TUBE_PRESET: c.tube_preset = val; break;
     case R_TUBE_MATCH:  c.tube_match = val; break;
-    case R_XF_ON:       c.xf_on = val; break;
+    case R_XF_HEAD:     c.xf_on = val; break;
     case R_XF_FCUT:     c.xf_fcut = xf_clamp_fcut(val); break;
     case R_XF_FEED:     c.xf_feed = xf_clamp_feed(val); break;
     case R_OS_MULT:     c.os_mult = val; break;
@@ -415,10 +569,14 @@ static int set_simple(int id, int val) {
 static int row_choices(int id, int *cur) {
     const BiSoundCfg *e = sound_effective();
     switch (id) {
-    case R_TUBE_ON:     *cur = e->tube_on;     return 2;
+    case R_FLAVOR:      *cur = flavor_of(e);   return FL_COUNT;
+    case R_ST_LEVEL:    *cur = e->style_level; return STYLE_LEVELS;
+    case R_ST_OPT1:     *cur = e->style_opt1;  return STYLE_LEVELS;
+    case R_ST_OPT2:     *cur = e->style_opt2;  return STYLE_LEVELS;
+    case R_IR_HEAD:     *cur = e->ir_on;       return 2;
     case R_TUBE_PRESET: *cur = e->tube_preset; return BI_SOUND_TUBE_CUSTOM + 1;
     case R_TUBE_MATCH:  *cur = e->tube_match;  return 2;
-    case R_XF_ON:       *cur = e->xf_on;       return 2;
+    case R_XF_HEAD:     *cur = e->xf_on;       return 2;
     case R_OS_MULT:     *cur = e->os_mult;     return OS_MULT_COUNT;
     case R_OS_DSD:      *cur = e->os_dsd;      return OS_DSD_MODE_COUNT;
     case R_OS_HEADROOM: *cur = e->os_headroom; return OS_HR_COUNT;
@@ -433,6 +591,25 @@ static int dsd_mode_fixed(void) {
     return 1;
 }
 
+static void choose_ir(int i) {
+    BiSoundCfg c = *sound_effective();
+    if (i < 0 || i >= g_ir_count) return;
+    snprintf(c.ir_file, sizeof(c.ir_file), "%s", g_ir_list[i]);
+    pin(SND_IR_FILE, &c);
+}
+
+/* Switching on without a usable choice takes the first file in the folder. */
+static void toggle_ir(void) {
+    const BiSoundCfg *e = sound_effective();
+    int on = !e->ir_on;
+    if (on) {
+        ir_scan();
+        if (!g_ir_count) g_h.toast(TR("请先把 .wav 放进 ir 文件夹", "Put a .wav in the ir folder first"));
+        else if (irlist_find(g_ir_list, g_ir_count, sound_effective()->ir_file) < 0) choose_ir(0);
+    }
+    set_simple(R_IR_HEAD, on);
+}
+
 static int out_opt(int id) {
     switch (id) {
     case R_ROUTE:    return SP_OUT_ROUTE;
@@ -445,11 +622,21 @@ static int out_opt(int id) {
     }
 }
 
+static void panel_step(void *u, int id, int dir, int big);
+
 static void panel_step(void *u, int id, int dir, int big) {
     (void)u;
     const BiSoundCfg *e = sound_effective();
     int cur, n = row_choices(id, &cur), oo = out_opt(id);
     if (id == R_OS_DSD && dsd_mode_fixed()) return;
+    if (id == R_IR_HEAD) { toggle_ir(); return; }
+    if (id == R_EQ_HEAD) { panel_step(NULL, R_EQ_ON, dir, big); return; }
+    if (id == R_IR_FILE) {
+        ir_scan();
+        if (g_ir_count) choose_ir(wrap(irlist_find(g_ir_list, g_ir_count, e->ir_file), dir, g_ir_count));
+        return;
+    }
+    if (id == R_IR_MIX) { set_simple(id, e->ir_mix + dir * (big ? 20 : 5)); return; }
     if (n) { set_simple(id, wrap(cur, dir, n)); return; }
     if (oo >= 0) { g_h.out_step((SoundOutOpt)oo, dir); return; }
     if (id >= R_TUBE_PARAM && id <= R_TUBE_PARAM_LAST) {
@@ -513,9 +700,21 @@ static void open_list(int id) {
     BiSoundCfg c = *sound_effective();
     int cur = 0, n = row_choices(id, &cur), lo, step, val;
     for (int i = 0; i < OPT_POPUP_MAX; i++) opts[i] = text[i];
-    if (n) {
+    if (id == R_FLAVOR) {
+        for (int i = 0; i < n; i++) snprintf(text[i], sizeof(text[i]), "%s", flavor_name(i));
+    } else if (n && id >= R_ST_LEVEL && id <= R_ST_OPT2) {
+        for (int i = 0; i < n; i++)
+            snprintf(text[i], sizeof(text[i]), "%s", style_value(c.style, id - R_ST_LEVEL, i, ui_lang_is_zh()));
+    } else if (id == R_IR_FILE) {
+        ir_scan();
+        n = g_ir_count;
+        if (!n) g_h.toast(TR("请先把 .wav 放进 ir 文件夹", "Put a .wav in the ir folder first"));
+        for (int i = 0; i < n; i++) opts[i] = g_ir_list[i];
+        cur = irlist_find(g_ir_list, g_ir_count, c.ir_file);
+        if (cur < 0) cur = 0;
+    } else if (n) {
         for (int i = 0; i < n; i++) {
-            c.tube_on = c.tube_preset = c.tube_match = c.xf_on = c.os_mult = c.os_dsd = c.os_headroom = c.bt_loud = i;
+            c.tube_preset = c.tube_match = c.xf_on = c.os_mult = c.os_dsd = c.os_headroom = c.bt_loud = i;
             row_text(id, &c, 0, "", text[i], sizeof(text[i]));
         }
     } else if (id == R_EQ_PRESET) {
@@ -549,6 +748,18 @@ static void restore_all(void) {
     g_h.toast(TR("已全部还原为全局设置", "Everything follows the system again"));
 }
 
+/* Expands one group (or none) and keeps the cursor on the head row it belongs to. */
+static void set_open(int head) {
+    static BuChainView v;
+    int keep = head >= 0 ? head : g_open_head;
+    g_open_head = head;
+    if (head == R_IR_HEAD) ir_scan();
+    memset(&v, 0, sizeof(v));
+    build_style(&v, 0);
+    for (int i = 0; i < v.row_count; i++)
+        if (v.rows[i].id == keep) g_chain.row[ST_STYLE] = i;
+}
+
 static void panel_activate(void *u, int id) {
     (void)u;
     int cur, oo = out_opt(id);
@@ -557,6 +768,9 @@ static void panel_activate(void *u, int id) {
     switch (id) {
     case R_OS_OUT:    scr_hw_os_pick(0); return;
     case R_OS_FILTER: scr_hw_os_pick(1); return;
+    case R_EQ_HEAD:
+    case R_IR_HEAD:
+    case R_XF_HEAD:   set_open(g_open_head == id ? -1 : id); return;
     case R_EQ_ON:     panel_step(NULL, id, 1, 0); return;
     case R_EQ_EDITOR: g_h.open_eq_editor(); return;
     case R_RELOAD:    g_h.reload(); return;
@@ -568,6 +782,7 @@ static void panel_activate(void *u, int id) {
     default: break;
     }
     if (id == R_EQ_PRESET && !eq_ready()) return;
+    if (id == R_IR_MIX) { panel_step(NULL, id, 1, 0); return; }
     if (row_choices(id, &cur) == 2) panel_step(NULL, id, 1, 0);     /* on/off: just flip it */
     else open_list(id);
 }
@@ -582,6 +797,8 @@ int scr_sound_popup_result(int tag, int picked) {
         BiEqPresetSummary list[BI_EQ_MAX_PRESETS];
         int n = bi_common_eq_list_presets(list, BI_EQ_MAX_PRESETS, ui_lang_is_zh());
         if (picked < n) set_eq_preset(list[picked].id);
+    } else if (id == R_IR_FILE) {
+        choose_ir(picked);
     } else if (row_choices(id, &cur)) {
         set_simple(id, picked);
     } else if (number_list(id, &lo, &step, &val)) {
@@ -594,9 +811,15 @@ int scr_sound_popup_result(int tag, int picked) {
 static void panel_bypass(void *u, int stage) {
     (void)u;
     const BiSoundCfg *e = sound_effective();
-    if (stage == ST_TUBE) set_simple(R_TUBE_ON, !e->tube_on);
-    else if (stage == ST_XF) set_simple(R_XF_ON, !e->xf_on);
-    else if (stage == ST_EQ) panel_step(NULL, R_EQ_ON, 1, 0);
+    if (stage == ST_STYLE) {                     /* the effect under the cursor */
+        if (in_eq(g_focus)) panel_step(NULL, R_EQ_ON, 1, 0);
+        else if (in_ir(g_focus)) toggle_ir();
+        else if (in_xf(g_focus)) set_simple(R_XF_HEAD, !e->xf_on);
+        else {
+            int f = flavor_of(e);
+            set_simple(R_FLAVOR, f != FL_NONE ? FL_NONE : g_last_flavor);
+        }
+    }
     else if (stage == ST_OS) {
         BiSoundCfg c = *e;
         if (e->os_out != OS_OUT_OFF) g_last_os_out = e->os_out;
@@ -613,11 +836,14 @@ static void panel_reset_row(void *u, int stage, int id) {
         g_h.toast(TR("这一项没有全局值", "This row has no system value"));
         return;
     }
-    if (!snd_ovr_has(sound_ovr(), (SndItem)it)) {
+    /* a head row or the flavour stands for two items */
+    int other = id == R_FLAVOR ? SND_TUBE_ON : id == R_EQ_HEAD ? SND_EQ_PRESET : it;
+    if (!snd_ovr_has(sound_ovr(), (SndItem)it) && !snd_ovr_has(sound_ovr(), (SndItem)other)) {
         g_h.toast(TR("这一项已在跟随全局", "Already following the system"));
         return;
     }
     snd_ovr_clear(sound_ovr(), (SndItem)it);
+    snd_ovr_clear(sound_ovr(), (SndItem)other);
     edited();
     g_h.toast(TR("已还原为全局设置", "Restored to the system value"));
 }
@@ -630,6 +856,7 @@ void scr_sound_init(const SoundPanelHost *host) { g_h = *host; }
 
 void scr_sound_open(void) {
     g_open = 1;
+    ir_scan();
     sound_eq_recheck();
     audio_ipc_poll(1);
     engine_set_tuning(1);
@@ -674,6 +901,10 @@ void scr_sound_key(int bt) {
     case BT_START: g_h.reload(); return;
     case BT_B: case BT_MENU: case BT_SOUND: k = BU_CHAIN_BACK; break;
     default: return;
+    }
+    if (k == BU_CHAIN_BACK && g_chain.stage == ST_STYLE && g_open_head >= 0) {
+        set_open(-1);                            /* fold first, the next B closes */
+        return;
     }
     if (bu_chain_key(&g_chain, &k_ops, k)) scr_sound_close();
 }

@@ -61,6 +61,10 @@ int sound_refresh(void) {
     fx.xf_on = e.xf_on;
     fx.xf_fcut = e.xf_fcut;
     fx.xf_feed = e.xf_feed;
+    fx.style = e.style;
+    fx.style_level = e.style_level;
+    fx.style_opt1 = e.style_opt1;
+    fx.style_opt2 = e.style_opt2;
     fx.ir_mix = e.ir_mix;
     if (bi_sound_ir_path(&e, fx.ir_path, sizeof(fx.ir_path)) != 0) fx.ir_path[0] = 0;
     engine_set_effects(&fx);

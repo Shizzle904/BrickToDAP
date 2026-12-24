@@ -481,7 +481,7 @@ static void settings_load(void) {
 }
 
 static void settings_save(void) {
-    char ovr[512];
+    char ovr[1024];
     if (snd_ovr_format(sound_ovr(), ovr, sizeof(ovr)) < 0) ovr[0] = '\0';
     FILE *f = fopen("kikoeru.cfg.tmp", "w");
     if (!f) return;

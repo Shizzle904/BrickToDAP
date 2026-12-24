@@ -13,6 +13,7 @@
 #include "brick_audio.h"
 #include "brick_ipc.h"
 #include "os_alsa_dsd.h"
+#include "style_fx.h"
 #include "os_dither.h"
 #include "bi_sound.h"
 #include "crossfeed.h"
@@ -1635,6 +1636,8 @@ typedef struct {
 } FxTrack;
 
 static TubeState s_tube, s_tube_prev;   /* decoder thread only */
+static StyleFx   s_style;               /* decoder thread only */
+static int       s_style_gen = -1;
 static int       s_tube_valid;
 static Crossfeed s_xf;
 static int       s_xf_gen = -1;
@@ -1655,6 +1658,11 @@ static void fx_tube_params(const EngineEffects *fx, TubeParams *p) {
     p->knee_db   = fx->tube_v[2] / 10.0;
     p->soft_pct  = fx->tube_v[3];
     p->output_db = fx->tube_v[4] / 10.0;
+}
+
+static StyleParams fx_style(const EngineEffects *fx) {
+    StyleParams p = { fx->style, fx->style_level, fx->style_opt1, fx->style_opt2 };
+    return p;
 }
 
 static void fx_track_begin(FxTrack *t, int gen, int rate) {
@@ -1679,6 +1687,13 @@ static void fx_track_begin(FxTrack *t, int gen, int rate) {
         xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);   /* gapless: keep the filter memory */
     }
     irtrack_begin(&s_ir, fx.ir_path, rate, fx.ir_mix / 100.f, gen);
+    StyleParams sp = fx_style(&fx);
+    if (gen != s_style_gen || s_style.fs != (double)rate) {
+        style_init(&s_style, (double)rate, &sp);
+        s_style_gen = gen;
+    } else {
+        style_set(&s_style, &sp);            /* gapless: keep the delay line and filters */
+    }
     pthread_mutex_lock(&mu);
     fx_tube_live = t->tube;
     pthread_mutex_unlock(&mu);
@@ -1695,6 +1710,8 @@ static int fx_render(FxTrack *t, float *f, int n) {
             tube_set_target(&s_tube, &p, fx.tube_on, fx.tube_match);
         }
         xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);
+        StyleParams sp = fx_style(&fx);
+        style_set(&s_style, &sp);
         /* another file or on/off waits for the re-render in engine_set_effects() */
         if (s_ir.on) irfx_set_mix(s_ir.fx, fx.ir_mix / 100.f);
     }
@@ -1708,6 +1725,7 @@ static int fx_render(FxTrack *t, float *f, int n) {
             t->skip -= d;
         }
     }
+    if (n > 0) style_run(&s_style, f, n);
     if (n > 0) xf_run(&s_xf, f, n);
     return irtrack_render(&s_ir, f, n);
 }
@@ -2726,9 +2744,9 @@ void engine_set_effects(const EngineEffects *fx) {
     pthread_mutex_lock(&mu);
     if (memcmp(&fx_cfg, fx, sizeof(*fx)) != 0) {
         /* Values of a stage that is off before and after make no audible difference. */
-        int audible = fx->tube_on || fx_cfg.tube_on || fx->xf_on || fx_cfg.xf_on || fx->ir_path[0] || fx_cfg.ir_path[0];
+        int audible = fx->tube_on || fx_cfg.tube_on || fx->style || fx_cfg.style || fx->xf_on || fx_cfg.xf_on || fx->ir_path[0] || fx_cfg.ir_path[0];
         /* a new tube stage, or another IR, cannot be switched into audio already rendered */
-        int rebuild = (fx->tube_on && !fx_tube_live) || strcmp(fx->ir_path, fx_cfg.ir_path) != 0;
+        int rebuild = (fx->tube_on && !fx_tube_live) || (fx->style && !fx_cfg.style) || strcmp(fx->ir_path, fx_cfg.ir_path) != 0;
         fx_cfg = *fx;
         __atomic_add_fetch(&fx_rev, 1, __ATOMIC_ACQ_REL);
         int64_t r = out_rate > 0 ? out_rate : DEFAULT_OUT_RATE;

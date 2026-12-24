@@ -272,3 +272,35 @@ void style_run(StyleFx *s, float *lr, int frames) {
         lr[2 * i + 1] = (float)(r + s->mix * (soft_ceiling(y[1]) - r));
     }
 }
+
+int style_rows(int kind) { return kind == STYLE_OFF ? 0 : kind == STYLE_SAMPLER ? 2 : 3; }
+
+#define T(c, e) (zh ? (c) : (e))
+
+const char *style_name(int kind, int zh) {
+    switch (kind) {
+    case STYLE_TAPE:    return T("磁带", "Tape");
+    case STYLE_VINYL:   return T("黑胶", "Vinyl");
+    case STYLE_SAMPLER: return T("12 位采样机", "12-bit Sampler");
+    default:            return T("无", "None");
+    }
+}
+
+const char *style_label(int kind, int which, int zh) {
+    if (which == 0) return kind == STYLE_SAMPLER ? T("规格", "Mode") : T("强度", "Strength");
+    if (kind == STYLE_SAMPLER) return T("输入滤波", "Input Filter");
+    if (which == 1) return kind == STYLE_TAPE ? T("抖晃", "Wow & Flutter") : T("转速起伏", "Speed Wobble");
+    return kind == STYLE_TAPE ? T("底噪", "Hiss") : T("底噪与爆豆", "Noise & Pops");
+}
+
+const char *style_value(int kind, int which, int i, int zh) {
+    if (which == 0 && kind == STYLE_SAMPLER)
+        return i == 0 ? T("32 kHz · 13 位", "32 kHz 13-bit")
+             : i == 1 ? T("26 kHz · 12 位", "26 kHz 12-bit") : T("19 kHz · 10 位", "19 kHz 10-bit");
+    if (which == 0) return i == 0 ? T("轻", "Light") : i == 1 ? T("中", "Medium") : T("重", "Strong");
+    if (which == 1 && kind == STYLE_SAMPLER)
+        return i == 0 ? T("标准", "Normal") : i == 1 ? T("更暗", "Darker") : T("关", "Off");
+    if (i == 2) return T("关", "Off");
+    if (which == 1) return i == 0 ? T("轻", "Light") : T("中", "Medium");
+    return i == 0 ? T("低", "Low") : T("中", "Medium");
+}

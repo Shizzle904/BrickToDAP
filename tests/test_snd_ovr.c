@@ -58,6 +58,44 @@ static void test_overrides(void) {
     assert(snd_ovr_parse_line(&back, "ovr_xfeed=") == 1 && back.mask == 0);
     assert(snd_ovr_parse_line(&back, "ovr_xfeed_fcut=99999") == 1 && back.v.xf_fcut == 2000);
     assert(snd_ovr_format(&o, buf, 12) == -1);                    /* never half a line */
+
+    {   /* one flavour at a time, whichever side it comes from; style settings and IR round-trip */
+        SndOvr s, again;
+        BiSoundCfg base, set, got;
+        char text[768];
+        bi_sound_defaults(&base);
+        base.tube_on = 1;
+        set = base;
+        set.style = 2;
+        snd_ovr_init(&s);
+        snd_ovr_pin(&s, SND_STYLE, &set);
+        snd_ovr_effective(&s, &base, &got);
+        assert(got.style == 2 && got.tube_on == 0);
+        base.tube_on = 0;
+        base.style = 1;
+        set.tube_on = 1;
+        snd_ovr_init(&s);
+        snd_ovr_pin(&s, SND_TUBE_ON, &set);
+        snd_ovr_effective(&s, &base, &got);
+        assert(got.tube_on == 1 && got.style == 0);
+
+        set.style_level = 2; set.style_opt1 = 1; set.style_opt2 = 2;
+        set.ir_on = 1; set.ir_mix = 35;
+        snprintf(set.ir_file, sizeof(set.ir_file), "%s", "Example Room 48k.wav");
+        snd_ovr_init(&s);
+        snd_ovr_pin(&s, SND_STYLE_SET, &set);
+        snd_ovr_pin(&s, SND_IR_ON, &set);
+        snd_ovr_pin(&s, SND_IR_MIX, &set);
+        snd_ovr_pin(&s, SND_IR_FILE, &set);
+        assert(snd_ovr_format(&s, text, sizeof(text)) > 0);
+        snd_ovr_init(&again);
+        parse_all(&again, text);
+        bi_sound_defaults(&base);
+        snd_ovr_effective(&again, &base, &got);
+        assert(got.style_level == 2 && got.style_opt1 == 1 && got.style_opt2 == 2);
+        assert(got.ir_on == 1 && got.ir_mix == 35 && !strcmp(got.ir_file, "Example Room 48k.wav"));
+        assert(snd_ovr_parse_line(&again, "ovr_ir_file=sub/x.wav\n") == 1 && !strcmp(again.v.ir_file, "Example Room 48k.wav"));
+    }
 }
 
 static void test_sound_file(const char *dir) {
