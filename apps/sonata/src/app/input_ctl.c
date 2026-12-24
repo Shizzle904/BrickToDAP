@@ -141,6 +141,9 @@ static void handle_cmd_code(int code) {
             g_fn_hold_lock || g_poweroff_modal) break;
         sound_toggle();
         break;
+    case 12: screen_off_enter(); break;      /* ctl "screenoff" (test scripts) */
+    case 13: wake(); break;                  /* ctl "screenon" */
+    case 14: sonata_open_now_playing_or_resume(); break; /* ctl "resume" */
     }
     dirty = 1;
 }
@@ -329,7 +332,8 @@ static void *ctl_main(void *a) {
         for (char *l = strtok_r(buf, "\r\n", &saveptr); l; l = strtok_r(NULL, "\r\n", &saveptr)) {
             int code = !strcmp(l, "toggle") ? 1 : !strcmp(l, "play") ? 2 : !strcmp(l, "pause") ? 3 :
                        !strcmp(l, "next") ? 4 : !strcmp(l, "prev") ? 5 : !strcmp(l, "show") ? 6 :
-                       !strcmp(l, "quit") ? 7 : 0;
+                       !strcmp(l, "quit") ? 7 : !strcmp(l, "screenoff") ? 12 :
+                       !strcmp(l, "screenon") ? 13 : !strcmp(l, "resume") ? 14 : 0;
             if (code && !__atomic_load_n(&bg_thr_quit, __ATOMIC_ACQUIRE)) {
                 SDL_Event ev;
                 SDL_zero(ev);
