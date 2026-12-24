@@ -816,8 +816,9 @@ int os_process(OsContext *ctx, const float *in_stereo, int in_frames,
                 /* These hand out different amounts depending on how the input is
                  * cut, so they keep seeing the whole block; only the half-bands
                  * after them are pipelined. */
-                if (!ensure_tmp1(ctx, stage1_max_out(ctx, in_frames))) return 0;
-                p.frames = run_stage1_process(ctx, in_stereo, in_frames, ctx->tmp1, ctx->tmp1_cap);
+                int need = stage1_max_out(ctx, in_frames);
+                if (!ensure_tmp1(ctx, need)) return 0;
+                p.frames = run_stage1_process(ctx, in_stereo, in_frames, ctx->tmp1, need);
                 if (p.frames <= 0) return 0;
                 p.in = ctx->tmp1;
                 p.step = p.cap = DSD_PIECE * ctx->stage1_mult;
@@ -834,7 +835,9 @@ int os_process(OsContext *ctx, const float *in_stereo, int in_frames,
         }
         int s1_need = stage1_max_out(ctx, in_frames);
         if (!ensure_tmp1(ctx, s1_need)) return 0;
-        int n_s1 = run_stage1_process(ctx, in_stereo, in_frames, ctx->tmp1, ctx->tmp1_cap);
+        /* s1_need, not the (rounded up) buffer size: os_max_output_frames counts on
+         * it, and SoXR keeps what does not fit for the next call */
+        int n_s1 = run_stage1_process(ctx, in_stereo, in_frames, ctx->tmp1, s1_need);
         if (n_s1 <= 0) return 0;
         return os_dsd_process(ctx->dsd, ctx->tmp1, n_s1, (int32_t *)out_buf, out_cap_frames);
     }
