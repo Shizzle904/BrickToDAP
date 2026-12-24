@@ -788,15 +788,16 @@ static int run_pcm_post_stages(OsContext *ctx, const float *s1_out, int n_s1,
 typedef struct {
     OsContext   *ctx;
     const float *in;
-    int          frames, cap;
+    int          frames, step, cap;
+    int          stage1;          /* the pre-filter still has to run, piece by piece */
 } DsdPieces;
 
 static const float *dsd_piece(void *user, int index, int *frames) {
     DsdPieces *p = user;
-    int at = index * DSD_PIECE;
-    int n = p->frames - at < DSD_PIECE ? p->frames - at : DSD_PIECE;
+    int at = index * p->step;
+    int n = p->frames - at < p->step ? p->frames - at : p->step;
     const float *src = p->in + (size_t)at * 2u;
-    if (p->ctx->stage1_mult <= 1) {
+    if (!p->stage1) {
         *frames = n;
         return src;
     }
@@ -810,12 +811,22 @@ int os_process(OsContext *ctx, const float *in_stereo, int in_frames,
 
     if (ctx->dsd) {
         if (in_frames >= 2 * DSD_PIECE && os_dsd_pipe_wanted(ctx->dsd)) {
-            DsdPieces p = { ctx, in_stereo, in_frames, DSD_PIECE };
-            if (ctx->stage1_mult > 1) {
+            DsdPieces p = { ctx, in_stereo, in_frames, DSD_PIECE, DSD_PIECE, ctx->stage1_mult > 1 };
+            if (ctx->soxr || ctx->r8b) {
+                /* These hand out different amounts depending on how the input is
+                 * cut, so they keep seeing the whole block; only the half-bands
+                 * after them are pipelined. */
+                if (!ensure_tmp1(ctx, stage1_max_out(ctx, in_frames))) return 0;
+                p.frames = run_stage1_process(ctx, in_stereo, in_frames, ctx->tmp1, ctx->tmp1_cap);
+                if (p.frames <= 0) return 0;
+                p.in = ctx->tmp1;
+                p.step = p.cap = DSD_PIECE * ctx->stage1_mult;
+                p.stage1 = 0;
+            } else if (p.stage1) {
                 p.cap = 2 * stage1_max_out(ctx, DSD_PIECE);
                 if (!ensure_tmp1(ctx, p.cap)) return 0;
             }
-            return os_dsd_process_pipe(ctx->dsd, dsd_piece, &p, (in_frames + DSD_PIECE - 1) / DSD_PIECE,
+            return os_dsd_process_pipe(ctx->dsd, dsd_piece, &p, (p.frames + p.step - 1) / p.step,
                                        p.cap, (int32_t *)out_buf, out_cap_frames);
         }
         if (ctx->stage1_mult <= 1) {

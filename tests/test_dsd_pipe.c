@@ -65,6 +65,10 @@ int main(void) {
             int na = render((OsFilter)f, FMT[m], in, &a);
             unsetenv("BRICK_DSD_PIPE");
             int nb = render((OsFilter)f, FMT[m], in, &b);
+            if (na < 0 && nb < 0) {   /* backend not in this build (r8brain on the host) */
+                printf("  filter %2d fmt %u: not built here, skipped\n", f, FMT[m]);
+                continue;
+            }
             int ok = na > 0 && na == nb && !memcmp(a, b, (size_t)na * 2u * sizeof *a);
             int first = -1;
             if (!ok)
