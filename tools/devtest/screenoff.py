@@ -8,6 +8,12 @@ An isolated Sonata plays generated tones from /tmp; the user's library and setti
 The powertuner daemon is stopped for the run so that this script is the only one setting the clock
 (stock voltage). Everything is put back afterwards, and a watchdog on the device does the same if
 the connection is lost. Nothing may be playing when it starts.
+
+Do not inject keys while the desktop is stopped (kill -STOP): the stopped process still receives them,
+queues them and acts on all of them after kill -CONT, which can open an app and resume the user's
+music. This script still does that; until it is changed, after a run check that no player has been
+opened (pidof vibe kikoeru) before calling the handheld free. ALSA card numbers can swap after a
+reboot, so the amixer -c0 / -c1 calls here need checking against /proc/asound/cards.
 """
 import argparse
 import io
