@@ -547,7 +547,7 @@ int os_dsd_process_pipe(OsDsdMod *st, OsDsdPull pull, void *user, int pieces, in
     if (!st || !pull || pieces <= 0 || max_in <= 0 || !out_stereo || out_cap_frames <= 0) return 0;
     int total = 0;
     if (!pipe_prepare(st, max_in * (16 / st->in_mult))) {
-        for (int k = 0; k < pieces && total < out_cap_frames; k++) {
+        for (int k = 0; k < pieces; k++) {
             int n = 0;
             const float *src = pull(user, k, &n);
             if (src && n > 0)
@@ -566,7 +566,7 @@ int os_dsd_process_pipe(OsDsdMod *st, OsDsdPull pull, void *user, int pieces, in
         while (st->f_head <= k) pthread_cond_wait(&st->f_cv, &st->f_mu);
         pthread_mutex_unlock(&st->f_mu);
         int n16 = st->f_n16[k & 1];
-        if (n16 > 0 && total < out_cap_frames)
+        if (n16 > 0)   /* even with the output full: the modulator state must advance */
             total += modulate_16x(st, st->f_buf[k & 1], n16, out_stereo + (size_t)total * 2u,
                                   out_cap_frames - total);
         pthread_mutex_lock(&st->f_mu);
