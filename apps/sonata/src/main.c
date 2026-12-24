@@ -573,7 +573,7 @@ int main(int argc, char **argv) {
             int need_khz = 0, need_cores = 0;
             if (playing) {
                 (platform_is_screen_off() ? os_adaptive_need_off : os_adaptive_need)(
-                    fi.os_out_mode, fi.os_filter, engine_tube_active(), fi.src_sample_rate, &need_khz, &need_cores);
+                    fi.os_out_mode, fi.os_filter, engine_tube_active() || engine_get_ir(), fi.src_sample_rate, &need_khz, &need_cores);
             } else if (!bg) {
                 need_khz = 408000;
                 need_cores = 2;
