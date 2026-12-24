@@ -35,6 +35,8 @@ void pad_fsm_set_passthrough(PadInputFsm *fsm, int on, uint32_t now_ms) {
     fsm->ui_held_dir      = -1;
     fsm->prev_mask        = fsm->raw_mask;
     fsm->effective_valid  = 0;
+    /* Keys still held from the local UI (e.g. B that closed the menu) must not reach the host. */
+    fsm->suppress_mask    = next ? fsm->raw_mask : 0;
 }
 
 static int is_dir_btn(BpButton b) {
@@ -57,6 +59,7 @@ PadSpecialAction pad_fsm_step(PadInputFsm *fsm, uint32_t raw_mask, int fn_on,
         if (out_fn_changed) *out_fn_changed = 1;
     }
     fsm->raw_mask = raw_mask;
+    fsm->suppress_mask &= raw_mask;
 
     if (fsm->passthrough) {
         PadSpecialAction act = PAD_ACT_NONE;
@@ -92,7 +95,7 @@ PadSpecialAction pad_fsm_step(PadInputFsm *fsm, uint32_t raw_mask, int fn_on,
             eff.btn_mask = 0;
         } else {
             /* Suppress raw MENU while deciding short-tap vs hold/chord */
-            eff.btn_mask = raw_mask & ~PAD_BIT(BP_BTN_MENU);
+            eff.btn_mask = raw_mask & ~(PAD_BIT(BP_BTN_MENU) | fsm->suppress_mask);
             if (fsm->menu_pulse_until != 0) {
                 if ((int32_t)(fsm->menu_pulse_until - now_ms) > 0) {
                     eff.btn_mask |= PAD_BIT(BP_BTN_MENU);
@@ -264,7 +267,10 @@ int pad_hw_fd(void) {
     return s_js_fd;
 }
 
-void pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
+/* Stops after each button-state change so a press+release queued together is not merged
+ * away; returns 1 when the caller should call again. */
+int pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
+    int more = 0;
     if (s_js_fd < 0) (void)pad_hw_open();
     if (s_js_fd >= 0) {
         struct js_event ev;
@@ -276,12 +282,15 @@ void pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
                 break;
             }
             if (n != (ssize_t)sizeof(ev)) break;
+            uint32_t before = s_hw_mask;
             apply_js_event(&ev);
+            if (s_hw_mask != before) { more = 1; break; }
         }
     }
     if (s_gpio_ok) (void)read_fn_gpio(&s_hw_fn);
     if (out_mask)  *out_mask  = s_hw_mask;
     if (out_fn_on) *out_fn_on = s_hw_fn;
+    return more;
 }
 
 #endif /* !BRICK_GAMEPAD_NO_HW_INPUT */

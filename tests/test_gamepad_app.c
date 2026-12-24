@@ -48,8 +48,8 @@ static int m_script_n, m_step;
 int  pad_hw_open(void) { return 0; }
 void pad_hw_close(void) {}
 int  pad_hw_fd(void) { return -1; }
-void pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
-    if (m_step >= m_script_n) { g_quit = 1; *out_mask = 0; *out_fn_on = 0; return; }
+int pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
+    if (m_step >= m_script_n) { g_quit = 1; *out_mask = 0; *out_fn_on = 0; return 0; }
     if (m_script[m_step].hook) m_script[m_step].hook();
     m_raw_mask = m_script[m_step].mask;
     m_fn_on    = m_script[m_step].fn;
@@ -57,6 +57,7 @@ void pad_hw_poll(uint32_t *out_mask, int *out_fn_on) {
     m_step++;
     *out_mask  = m_raw_mask;
     *out_fn_on = m_fn_on;
+    return 0;
 }
 
 uint32_t bp_now_ms(void) { return m_now; }
@@ -107,6 +108,7 @@ int  bu_menu_get_item_choice(const BuMenu *m, int id) {
     return 0;
 }
 int  bu_menu_handle_input(BuMenu *m, const BpInputEvent *ev, int *id) {
+    if (ev->kind == BP_EV_DIR_RELEASE) return 1; /* like the real menu: releases do nothing */
     if (ev->btn == BP_BTN_B) m->open = 0;
     else if (ev->btn == BP_BTN_RIGHT && m->items[m->selected].choice_count > 1)
         m->items[m->selected].choice_idx = (m->items[m->selected].choice_idx + 1) % m->items[m->selected].choice_count;
@@ -169,6 +171,9 @@ int main(void) {
         }
     }
     assert(saw_media_play == 1);
+    /* The B that closed the menu is still held on re-entry and must not reach the host. */
+    for (int i = 0; i < m_tx_count && i < 64; i++)
+        assert(!(m_tx_log[i].data[0] == HID_RPT_ID_CONSUMER && m_tx_log[i].data[1] == 0xB7u));
     assert(strstr(m_menu_dump, "操控模式") != NULL);
 
     ui_dump("gamepad_final");

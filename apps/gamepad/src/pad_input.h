@@ -17,6 +17,7 @@ typedef enum {
 typedef struct {
     uint32_t raw_mask;          /* Physical buttons currently held */
     uint32_t prev_mask;         /* Previous physical buttons (for UI edge detection) */
+    uint32_t suppress_mask;     /* Held when passthrough began; hidden from host until released */
     int      fn_on;             /* Physical FN toggle state */
     int      prev_fn_on;
     int      passthrough;       /* 1 = forwarding to BT host, 0 = local UI navigation */
@@ -53,6 +54,6 @@ PadSpecialAction pad_fsm_step(PadInputFsm *fsm, uint32_t raw_mask, int fn_on,
 int  pad_hw_open(void);
 void pad_hw_close(void);
 int  pad_hw_fd(void);
-void pad_hw_poll(uint32_t *out_mask, int *out_fn_on);
+int  pad_hw_poll(uint32_t *out_mask, int *out_fn_on); /* 1 = more events pending */
 
 #endif

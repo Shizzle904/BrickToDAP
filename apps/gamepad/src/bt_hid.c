@@ -177,6 +177,10 @@ int bt_parse_paired_devices(const char *text, BtPairedHost *out, int max_n) {
 #ifndef L2CAP_LM
 #define L2CAP_LM       0x03
 #endif
+#ifndef BTPROTO_HCI
+#define BTPROTO_HCI    1
+#endif
+#define L2CAP_CONNINFO_OPT 0x02
 #define L2CAP_PSM_HID_CTRL 0x0011u
 #define L2CAP_PSM_HID_INTR 0x0013u
 
@@ -465,6 +469,7 @@ static struct {
     int             quit;
     int             wake_pipe[2];
     char            bt_name[32];
+    int             tx_fd;   /* Interrupt channel published to bt_hid_send_report, -1 = none */
 
     /* Pending latest report per Report ID (coalesced so rapid presses never queue stale frames) */
     PadHidPacket    last_rpt[3];
@@ -478,7 +483,8 @@ static struct {
     BtHidStatus     st;
 } s_srv = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
-    .wake_pipe = { -1, -1 }
+    .wake_pipe = { -1, -1 },
+    .tx_fd = -1
 };
 
 static void wake_server(void) {
@@ -487,6 +493,47 @@ static void wake_server(void) {
         ssize_t r = write(s_srv.wake_pipe[1], &b, 1);
         (void)r;
     }
+}
+
+/* Caller holds s_srv.mu. Sends slot r now; leaves it dirty for the server thread if the
+ * link is congested. Never blocks. */
+static void send_slot_locked(int r) {
+    if (s_srv.tx_fd < 0) return;
+    uint8_t frame[HID_RPT_MAX_LEN + 2u];
+    size_t flen = bt_hidp_wrap_input(&s_srv.last_rpt[r], frame, sizeof(frame));
+    s_srv.dirty_rpt[r] = 0;
+    if (flen == 0) return;
+    ssize_t w = send(s_srv.tx_fd, frame, flen, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (w == (ssize_t)flen) {
+        s_srv.st.tx_reports++;
+    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        s_srv.dirty_rpt[r] = 1;
+        s_srv.st.tx_dropped++;
+    }
+    /* Other errors: the server thread sees POLLERR/POLLHUP and closes the link. */
+}
+
+/* Keep this ACL link out of sniff/hold/park: a sniffing link only carries HID reports once per
+ * sniff interval (tens of ms). Both settings are per connection and vanish on disconnect. */
+static void tune_link_latency(int l2_fd) {
+    struct { uint16_t hci_handle; uint8_t dev_class[3]; } info;
+    socklen_t len = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (getsockopt(l2_fd, SOL_L2CAP, L2CAP_CONNINFO_OPT, &info, &len) != 0) return;
+
+    int hci = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI);
+    if (hci < 0) return;
+    struct { sa_family_t family; uint16_t dev; uint16_t channel; } sa = { AF_BLUETOOTH, 0, 0 };
+    if (bind(hci, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
+        uint8_t lo = (uint8_t)(info.hci_handle & 0xFFu), hi = (uint8_t)(info.hci_handle >> 8);
+        /* HCI_Write_Link_Policy_Settings (0x080D): role switch only */
+        const uint8_t policy[] = { 0x01, 0x0D, 0x08, 0x04, lo, hi, 0x01, 0x00 };
+        /* HCI_Exit_Sniff_Mode (0x0804): harmless error if the link is already active */
+        const uint8_t unsniff[] = { 0x01, 0x04, 0x08, 0x02, lo, hi };
+        if (write(hci, policy, sizeof(policy)) < 0 || write(hci, unsniff, sizeof(unsniff)) < 0)
+            perror("[bt_hid] link latency tuning");
+    }
+    close(hci);
 }
 
 static int run_shell_rc(const char *cmd) {
@@ -579,6 +626,9 @@ static int l2cap_connect_psm(const char *mac, uint16_t psm) {
 }
 
 static void close_client(int *ctrl_fd, int *intr_fd) {
+    pthread_mutex_lock(&s_srv.mu);
+    s_srv.tx_fd = -1; /* unpublish before close so no sender touches a recycled fd */
+    pthread_mutex_unlock(&s_srv.mu);
     if (*intr_fd >= 0) { close(*intr_fd); *intr_fd = -1; }
     if (*ctrl_fd >= 0) { close(*ctrl_fd); *ctrl_fd = -1; }
     pthread_mutex_lock(&s_srv.mu);
@@ -644,6 +694,7 @@ static void *server_thread(void *arg) {
 
     int cli_ctrl = -1, cli_intr = -1;
     time_t discov_until = 0;
+    int just_connected = 0;
 
     for (;;) {
         pthread_mutex_lock(&s_srv.mu);
@@ -710,13 +761,7 @@ static void *server_thread(void *arg) {
             if (cfd >= 0 && ifd >= 0) {
                 cli_ctrl = cfd;
                 cli_intr = ifd;
-                char hname[64];
-                trust_and_lookup_host(want_mac, hname, sizeof(hname));
-                pthread_mutex_lock(&s_srv.mu);
-                s_srv.st.state = BT_HID_CONNECTED;
-                snprintf(s_srv.st.host_mac, sizeof(s_srv.st.host_mac), "%s", want_mac);
-                snprintf(s_srv.st.host_name, sizeof(s_srv.st.host_name), "%s", hname);
-                pthread_mutex_unlock(&s_srv.mu);
+                just_connected = 1;
             } else {
                 if (ifd >= 0) close(ifd);
                 if (cfd >= 0) close(cfd);
@@ -724,38 +769,38 @@ static void *server_thread(void *arg) {
             }
         }
 
-        /* Pump pending HID reports on Interrupt Channel */
-        if (cli_intr >= 0) {
-            for (int r = 0; r < 3; r++) {
-                PadHidPacket pkt;
-                int send_it = 0;
-                pthread_mutex_lock(&s_srv.mu);
-                if (s_srv.dirty_rpt[r]) {
-                    pkt = s_srv.last_rpt[r];
-                    s_srv.dirty_rpt[r] = 0;
-                    send_it = 1;
-                }
-                pthread_mutex_unlock(&s_srv.mu);
-                if (!send_it) continue;
+        if (just_connected && cli_intr < 0) just_connected = 0; /* dropped before setup */
+        if (just_connected) {
+            just_connected = 0;
+            char mac[18], hname[64];
+            tune_link_latency(cli_intr);
+            pthread_mutex_lock(&s_srv.mu);
+            s_srv.tx_fd = cli_intr;
+            s_srv.st.state = BT_HID_CONNECTED;
+            snprintf(mac, sizeof(mac), "%s", s_srv.st.host_mac);
+            snprintf(s_srv.st.host_name, sizeof(s_srv.st.host_name), "%s", mac);
+            s_srv.st.discoverable = 0;
+            s_srv.st.discoverable_left_s = 0;
+            pthread_mutex_unlock(&s_srv.mu);
 
-                uint8_t frame[HID_RPT_MAX_LEN + 2u];
-                size_t flen = bt_hidp_wrap_input(&pkt, frame, sizeof(frame));
-                if (flen > 0) {
-                    ssize_t w = send(cli_intr, frame, flen, MSG_DONTWAIT | MSG_NOSIGNAL);
-                    pthread_mutex_lock(&s_srv.mu);
-                    if (w == (ssize_t)flen) {
-                        s_srv.st.tx_reports++;
-                    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                        s_srv.dirty_rpt[r] = 1; /* Retry on next wake/poll */
-                        s_srv.st.tx_dropped++;
-                    } else {
-                        pthread_mutex_unlock(&s_srv.mu);
-                        close_client(&cli_ctrl, &cli_intr);
-                        break;
-                    }
-                    pthread_mutex_unlock(&s_srv.mu);
-                }
+            /* Inquiry/page scans steal air time from the live link, so end the pairing window. */
+            if (discov_until > 0) {
+                discov_until = 0;
+                (void)run_shell_rc("sh ./btpad.sh discoverable off >>/tmp/brick_gamepad_bt.log 2>&1");
             }
+            trust_and_lookup_host(mac, hname, sizeof(hname));
+            refresh_paired_locked_outside();
+            pthread_mutex_lock(&s_srv.mu);
+            if (cli_intr >= 0) snprintf(s_srv.st.host_name, sizeof(s_srv.st.host_name), "%s", hname);
+            pthread_mutex_unlock(&s_srv.mu);
+        }
+
+        /* Retry reports that hit a congested link (the normal path sends from the caller). */
+        if (cli_intr >= 0) {
+            pthread_mutex_lock(&s_srv.mu);
+            for (int r = 0; r < 3; r++)
+                if (s_srv.dirty_rpt[r]) send_slot_locked(r);
+            pthread_mutex_unlock(&s_srv.mu);
         }
 
         if (dbus_conn) {
@@ -806,17 +851,18 @@ static void *server_thread(void *arg) {
             if (fd >= 0) {
                 int fl = fcntl(fd, F_GETFL, 0);
                 if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+                pthread_mutex_lock(&s_srv.mu);
+                s_srv.tx_fd = -1;
+                pthread_mutex_unlock(&s_srv.mu);
                 if (cli_intr >= 0) close(cli_intr);
                 cli_intr = fd;
-                char mac[18], hname[64];
+                char mac[18];
                 bdaddr_to_str(&peer.l2_bdaddr, mac);
-                trust_and_lookup_host(mac, hname, sizeof(hname));
-                refresh_paired_locked_outside();
                 pthread_mutex_lock(&s_srv.mu);
-                s_srv.st.state = BT_HID_CONNECTED;
                 snprintf(s_srv.st.host_mac, sizeof(s_srv.st.host_mac), "%s", mac);
-                snprintf(s_srv.st.host_name, sizeof(s_srv.st.host_name), "%s", hname);
                 pthread_mutex_unlock(&s_srv.mu);
+                just_connected = 1; /* handled at the top of the next iteration */
+                wake_server();
             }
         }
 
@@ -928,8 +974,10 @@ void bt_hid_send_report(const PadHidPacket *pkt) {
     pthread_mutex_lock(&s_srv.mu);
     s_srv.last_rpt[rid - 1u]  = *pkt;
     s_srv.dirty_rpt[rid - 1u] = 1;
+    send_slot_locked(rid - 1u); /* straight to the socket: no thread hop, no waiting on scripts */
+    int retry = s_srv.tx_fd >= 0 && s_srv.dirty_rpt[rid - 1u];
     pthread_mutex_unlock(&s_srv.mu);
-    wake_server();
+    if (retry) wake_server();
 }
 
 void bt_hid_set_discoverable(int on, int window_sec) {

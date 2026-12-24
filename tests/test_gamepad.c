@@ -154,6 +154,16 @@ static void test_input_fsm(void) {
     pad_fsm_step(&fsm, 0, 0, 1, 3100, &dirty, &fn_ch, evs, 8, &ui_n);
     assert(pad_fsm_step(&fsm, BIT(BP_BTN_A), 1, 1, 3200, &dirty, &fn_ch, evs, 8, &ui_n) == PAD_ACT_NONE);
     assert(fn_ch == 1 && fsm.effective.btn_mask == 0);
+
+    /* Keys held while the local UI closes stay hidden from the host until released */
+    pad_fsm_init(&fsm);
+    pad_fsm_step(&fsm, BIT(BP_BTN_B), 0, 0, 100, &dirty, &fn_ch, evs, 8, &ui_n);
+    pad_fsm_set_passthrough(&fsm, 1, 110);
+    pad_fsm_step(&fsm, BIT(BP_BTN_B) | BIT(BP_BTN_A), 0, 0, 120, &dirty, &fn_ch, evs, 8, &ui_n);
+    assert(fsm.effective.btn_mask == BIT(BP_BTN_A));
+    pad_fsm_step(&fsm, 0, 0, 0, 130, &dirty, &fn_ch, evs, 8, &ui_n);
+    pad_fsm_step(&fsm, BIT(BP_BTN_B), 0, 0, 140, &dirty, &fn_ch, evs, 8, &ui_n);
+    assert(dirty == 1 && fsm.effective.btn_mask == BIT(BP_BTN_B));
 }
 
 static void test_hidp_and_parsers(void) {
