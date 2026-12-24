@@ -63,8 +63,8 @@ typedef enum {
     OS_FLT_R8B_MIN,          /* r8brain 64-bit 218dB 最小相位 */
     OS_FLT_R8B_LIN,          /* r8brain 64-bit 218dB 线性 */
     OS_FLT_SOXR_INT,         /* SoXR 33-bit 混合相位 (25%) */
-    OS_FLT_GAUSS_XLA,        /* 65K 64-bit 高斯消振 (Gauss-XLA) */
-    OS_FLT_SINC_131K,        /* 131K 64-bit 极长 Sinc (WTA 级) */
+    OS_FLT_GAUSS_XLA,        /* 65K 高斯消振 (Gauss-XLA) */
+    OS_FLT_SINC_131K,        /* 131K 极长 Sinc (WTA 级) */
     /* DSD-Only Bypass (uses built-in lightweight 191t HB) */
     OS_FLT_DSD_DIRECT,       /* DSD 轻量直连 (绕过重前置 · 最省电) */
     OS_FLT_COUNT

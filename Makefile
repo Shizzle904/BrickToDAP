@@ -62,7 +62,7 @@ $(addprefix lib-,$(LIB_NAMES)): lib-%:
 			echo "[CC] $$s -> $$o"; \
 			if [ "$*" = "brick_audio" ]; then \
 				opt="-O2"; \
-				case "$$s" in */tube_h2.c) opt="-O3 -mcpu=cortex-a53";; esac; \
+				case "$$s" in */tube_h2.c|*/os_pffft.c) opt="-O3 -mcpu=cortex-a53";; esac; \
 				$(CC) -std=c99 $$opt -fPIC -pthread -D_REENTRANT -Wall -Wno-unused-parameter -Wno-unused-result $(SEC_CFLAGS) -Werror=format-security \
 					-Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -Ilibs/brick_ipc/include \
 					-I$(DEPS)/include -I$(DEPS)/include/r8brain -c "$$s" -o "$$o" || exit 1; \
@@ -339,6 +339,7 @@ host-tests:
 				libs/brick_audio/oversample/os_char_filters.c \
 				libs/brick_audio/oversample/os_dsd.c \
 				libs/brick_audio/oversample/os_fdl.c \
+				libs/brick_audio/oversample/os_pffft.c \
 				libs/brick_audio/oversample/os_fft_core.c \
 				libs/brick_audio/oversample/os_fir.c \
 				libs/brick_audio/oversample/os_limiter.c \
@@ -356,6 +357,7 @@ host-tests:
 				libs/brick_audio/oversample/os_char_filters.c \
 				libs/brick_audio/oversample/os_dsd.c \
 				libs/brick_audio/oversample/os_fdl.c \
+				libs/brick_audio/oversample/os_pffft.c \
 				libs/brick_audio/oversample/os_fft_core.c \
 				libs/brick_audio/oversample/os_fir.c \
 				libs/brick_audio/oversample/os_limiter.c \

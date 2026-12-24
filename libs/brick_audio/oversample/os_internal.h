@@ -57,7 +57,7 @@ int           os_char_process(OsCharFilter *st, const float *in_stereo, int in_f
                               float *out_stereo, int out_cap_frames);
 int           os_char_flush(OsCharFilter *st, float *out_stereo, int out_cap_frames);
 
-/* ---- os_fdl.c (64-bit Double PFFFT Partitioned Uniform Overlap-Save FDL) ---- */
+/* ---- os_fdl.c (float PFFFT Partitioned Uniform Overlap-Save FDL) ---- */
 typedef struct OsFdl2x OsFdl2x;
 
 /* mode: 0 = 65K Apodizing Gaussian-Sinc (Gauss-XLA), 1 = 131K Half-Band Kaiser/WTA Sinc */
