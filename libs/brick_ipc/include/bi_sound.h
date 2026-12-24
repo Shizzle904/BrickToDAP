@@ -1,6 +1,8 @@
 #ifndef BI_SOUND_H
 #define BI_SOUND_H
 
+#include <stddef.h>
+
 /*
  * The system-wide sound settings (everything the sound panel sets apart from the EQ, which the
  * usbaudio service owns). Sonata's sound panel is the only writer; other apps read the file and
@@ -20,6 +22,8 @@ typedef struct {
     int xf_on, xf_fcut, xf_feed;      /* Hz, dB x10 */
     int os_out, os_filter, os_mult, os_dsd, os_headroom;   /* os_engine.h enum values */
     int bt_loud;                      /* 0 off .. 3 */
+    int ir_on, ir_mix;                /* convolver: on, filtered share in % */
+    char ir_file[112];                /* file name inside <config dir>/ir/, "" = none */
 } BiSoundCfg;
 
 void bi_sound_defaults(BiSoundCfg *c);
@@ -32,6 +36,9 @@ int  bi_sound_load_file(const char *path, BiSoundCfg *c);
 
 /* Writes sound.cfg atomically, only when something changed (spares the SD card). */
 int  bi_sound_save(const BiSoundCfg *c);
+
+/* Full path of the convolver's IR file. -1 when the convolver is off or has no file chosen. */
+int  bi_sound_ir_path(const BiSoundCfg *c, char *out, size_t sz);
 
 /* Changes whenever the file is replaced; cheap enough to poll once a second. 0 = no file. */
 long long bi_sound_stamp(void);

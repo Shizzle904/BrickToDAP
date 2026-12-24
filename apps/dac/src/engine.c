@@ -5,6 +5,7 @@
 #include "crossfeed.h"
 #include "os_engine.h"
 #include "tube_h2.h"
+#include "ir_fx.h"
 
 #include <alsa/asoundlib.h>
 #include <errno.h>
@@ -55,6 +56,10 @@ static Drift      s_drift;
 static TubeState  s_tube;
 static Crossfeed  s_xf;
 static BiSoundCfg s_snd;
+static IrFx      *s_ir;                     /* NULL = convolver off: nothing in the path */
+static char       s_ir_path[640];           /* what s_ir was opened from */
+static int        s_ir_change;              /* replace s_ir behind a fade */
+static int        s_ir_fade_in;
 static long long  s_os_in, s_os_out;        /* frames that went into and came out of the oversampler */
 static double     s_target;                 /* queue, ms, when the output (re)started: silence keeps it there; 0 = not yet */
 static double     s_level;                  /* queue, ms, when the sound (re)started: the clock matching holds it; 0 = not yet */
@@ -279,6 +284,38 @@ fail:
 
 /* ---------------- processing ---------------- */
 
+/* Opens, changes or closes the convolver to match the settings and the input rate. */
+static void ir_apply(void) {
+    char path[640] = "";
+    if (bi_sound_ir_path(&s_snd, path, sizeof(path)) != 0 || s_in_rate > IRFX_MAX_RATE) path[0] = 0;
+    if (s_ir && irfx_rate(s_ir) == s_in_rate && strcmp(path, s_ir_path) == 0) {
+        irfx_set_mix(s_ir, s_snd.ir_mix / 100.f);
+        return;
+    }
+    irfx_close(s_ir);
+    s_ir = NULL;
+    snprintf(s_ir_path, sizeof(s_ir_path), "%s", path);
+    if (!path[0]) return;
+    char err[64];
+    s_ir = irfx_open(path, s_in_rate, s_snd.ir_mix / 100.f, err, sizeof(err));
+    if (!s_ir) fprintf(stderr, "[dac] IR %s: %s\n", path, err);
+}
+
+/* Whether ir_apply() would open or close something rather than just set the mix. */
+static int ir_differs(void) {
+    char path[640] = "";
+    if (bi_sound_ir_path(&s_snd, path, sizeof(path)) != 0 || s_in_rate > IRFX_MAX_RATE) path[0] = 0;
+    return strcmp(path, s_ir_path) != 0;
+}
+
+static void ramp(float *f, int frames, int up) {
+    for (int i = 0; i < frames; i++) {
+        float g = (up ? i : frames - 1 - i) / (float)frames;
+        f[2 * i] *= g;
+        f[2 * i + 1] *= g;
+    }
+}
+
 static void sound_apply(int init) {
     TubeParams p;
     if (s_snd.tube_preset == BI_SOUND_TUBE_CUSTOM) {
@@ -293,9 +330,15 @@ static void sound_apply(int init) {
     if (init) {
         tube_init(&s_tube, s_in_rate, &p, s_snd.tube_on, s_snd.tube_match);
         xf_init(&s_xf, s_in_rate, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
+        ir_apply();
+        if (s_ir) irfx_reset(s_ir);
+        s_ir_change = s_ir_fade_in = 0;
     } else {
         tube_set_target(&s_tube, &p, s_snd.tube_on, s_snd.tube_match);
         xf_set(&s_xf, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
+        /* opening or closing waits for process() to fade the old path out */
+        if (ir_differs()) s_ir_change = 1;
+        else if (s_ir) irfx_set_mix(s_ir, s_snd.ir_mix / 100.f);
     }
 }
 
@@ -366,6 +409,10 @@ static int process(float *f, int frames, int muted, int metering, int live) {
     tube_run(&s_tube, f, frames);
     tube_flush_denormals(&s_tube);
     xf_run(&s_xf, f, frames);
+    if (s_ir_fade_in) { ramp(f, frames, 1); s_ir_fade_in = 0; }
+    if (s_ir) irfx_process(s_ir, f, frames);
+    int swap_ir = s_ir_change;
+    if (swap_ir) ramp(f, frames, 0);
     if (metering) meter(f, frames);
 
     double ppm = s_drift.integ;
@@ -390,7 +437,13 @@ static int process(float *f, int frames, int muted, int metering, int live) {
         s_os_out += n;
         out = s_f_os;
     }
-    return n > 0 ? out_write(out, n, muted) : 0;
+    int rc = n > 0 ? out_write(out, n, muted) : 0;
+    if (swap_ir) {                  /* the faded block is queued: now there is time to load */
+        s_ir_change = 0;
+        s_ir_fade_in = 1;
+        ir_apply();
+    }
+    return rc;
 }
 
 /* Where the sound should go; returns 1 when it moved. */

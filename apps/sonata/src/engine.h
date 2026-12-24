@@ -159,3 +159,11 @@ void  engine_set_crossfeed(int on);
 int   engine_get_crossfeed(void);
 void  engine_set_crossfeed_params(int fcut_hz, int feed_db10);
 void  engine_get_crossfeed_params(int *fcut_hz, int *feed_db10);
+/* Convolver with an impulse response from <config dir>/ir/ (libs/brick_audio/include/ir_fx.h);
+ * the file name has no path. Off or no file = not in the signal path. */
+void  engine_set_ir(int on);
+int   engine_get_ir(void);
+void  engine_set_ir_file(const char *name);
+void  engine_get_ir_file(char *out, size_t n);
+void  engine_set_ir_mix(int percent);
+int   engine_get_ir_mix(void);

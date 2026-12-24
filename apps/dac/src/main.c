@@ -449,7 +449,8 @@ static void cpu_floor(void) {
     int need = 408000;
     if (s_st.receiving) {
         const BiSoundCfg *c = panel_sound();
-        need = os_adaptive_dac_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter, c->tube_on, s_st.in_rate, s_bt_app);
+        /* the convolver counts like Tube H2: one more stage at the input rate */
+        need = os_adaptive_dac_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter, c->tube_on || c->ir_on, s_st.in_rate, s_bt_app);
     }
     bi_powertuner_adapt_steady(need, 2, 1);
     bi_powertuner_adapt_xruns(s_st.dropouts + s_st.overruns);

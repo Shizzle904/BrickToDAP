@@ -84,6 +84,21 @@ void os_limiter_reset(OsLimiter *st) {
     st->gain = 1.0;
 }
 
+/* Same-rate instances only: dst takes over src's state, keeping its own buffers. */
+void os_limiter_copy(OsLimiter *dst, const OsLimiter *src) {
+    if (!dst || !src || dst->delay != src->delay) return;
+    OsLimiter own = *dst;
+    *dst = *src;
+    dst->ring = own.ring;
+    dst->peak_ring = own.peak_ring;
+    dst->dq_idx = own.dq_idx;
+    dst->dq_val = own.dq_val;
+    memcpy(dst->ring, src->ring, (size_t)src->delay * 2u * sizeof(float));
+    memcpy(dst->peak_ring, src->peak_ring, (size_t)src->delay * sizeof(float));
+    memcpy(dst->dq_idx, src->dq_idx, (size_t)src->dq_cap * sizeof(int));
+    memcpy(dst->dq_val, src->dq_val, (size_t)src->dq_cap * sizeof(float));
+}
+
 int os_limiter_delay(const OsLimiter *st) {
     return st ? st->delay : 0;
 }

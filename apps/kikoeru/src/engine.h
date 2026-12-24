@@ -94,12 +94,14 @@ typedef enum {
     REPEAT_COUNT
 } RepeatMode;
 
-/* Effects rendered by the decoder, before oversampling: Tube H2, then crossfeed. Units as in
+/* Effects rendered by the decoder, before oversampling: Tube H2, crossfeed, convolver. Units as in
  * bi_sound.h; tube_v is used when tube_preset is BI_SOUND_TUBE_CUSTOM. */
 typedef struct {
     int tube_on, tube_preset, tube_match;
     int tube_v[5];
     int xf_on, xf_fcut, xf_feed;
+    int ir_mix;                  /* 0..100 */
+    char ir_path[640];           /* "" = convolver off */
 } EngineEffects;
 
 int        engine_init(void);

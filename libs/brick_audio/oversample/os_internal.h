@@ -119,6 +119,7 @@ void       os_limiter_reset(OsLimiter *st);
 int        os_limiter_process(OsLimiter *st, float *in_out_stereo, int frames);
 int        os_limiter_flush(OsLimiter *st, float *out_stereo, int out_cap_frames);
 int        os_limiter_delay(const OsLimiter *st);
+void       os_limiter_copy(OsLimiter *dst, const OsLimiter *src);   /* same rate */
 
 #ifdef __cplusplus
 }

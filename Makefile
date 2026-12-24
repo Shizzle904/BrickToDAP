@@ -341,8 +341,9 @@ host-tests:
 		$(OUT_DIR)/tests/test_oversample 2 || exit 1; \
 		echo "[HOST_CC] tests/test_dac_engine.c -> $(OUT_DIR)/tests/test_dac_engine"; \
 		$(HOST_CC) $(HOST_CFLAGS) -DDAC_NOW_FILE='"c_now"' -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
-			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include tests/test_dac_engine.c tests/os_r8b_host_stub.c \
+			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain tests/test_dac_engine.c tests/os_r8b_host_stub.c \
 			apps/dac/src/engine.c apps/dac/src/asrc.c apps/dac/src/btsink.c apps/dac/src/btparse.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
+			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c libs/brick_audio/src/ir_pffft.c \
 			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
 			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
 		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \
@@ -351,6 +352,11 @@ host-tests:
 			-I$(HOST_DEPS)/include tests/test_adaptive.c daemons/powertuner/src/adaptive.c tests/os_r8b_host_stub.c \
 			libs/brick_audio/oversample/*.c -L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_adaptive || exit 1; \
 		$(OUT_DIR)/tests/test_adaptive || exit 1; \
+		echo "[HOST_CC] tests/test_ir.c -> $(OUT_DIR)/tests/test_ir"; \
+		$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain \
+			tests/test_ir.c libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c libs/brick_audio/src/ir_pffft.c \
+			libs/brick_audio/oversample/os_limiter.c -L$(HOST_DEPS)/lib -lsoxr -lm -lpthread -o $(OUT_DIR)/tests/test_ir || exit 1; \
+		$(OUT_DIR)/tests/test_ir $(OUT_DIR)/tests || exit 1; \
 	else \
 		echo "ERROR: Missing x86_64 libsoxr.a in $(HOST_DEPS)/lib"; exit 1; \
 	fi

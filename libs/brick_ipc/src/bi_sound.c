@@ -27,6 +27,8 @@ static const SoundKey k_keys[] = {
     { "os_dsd_mode", F(os_dsd),      0,    1,    0 },
     { "os_headroom", F(os_headroom), 0,    2,    2 },
     { "bt_gain",     F(bt_loud),     0,    3,    0 },
+    { "ir",          F(ir_on),       0,    1,    0 },
+    { "ir_mix",      F(ir_mix),      0,    100,  100 },
 };
 #define KEY_COUNT ((int)(sizeof(k_keys) / sizeof(k_keys[0])))
 
@@ -71,6 +73,13 @@ int bi_sound_load_file(const char *path, BiSoundCfg *c) {
             }
             continue;
         }
+        if (strcmp(line, "ir_file") == 0) {
+            eq[strcspn(eq, "\r\n")] = 0;
+            /* a bare file name: nothing that could leave the ir folder */
+            if (strlen(eq) < sizeof(c->ir_file) && !strchr(eq, '/') && !strchr(eq, '\\') && eq[0] != '.')
+                memcpy(c->ir_file, eq, strlen(eq) + 1);
+            continue;
+        }
         for (int i = 0; i < KEY_COUNT; i++) {
             if (strcmp(line, k_keys[i].key) != 0) continue;
             *field(c, k_keys[i].off) = clamp_i(atoi(eq), k_keys[i].lo, k_keys[i].hi);
@@ -88,16 +97,27 @@ int bi_sound_load(BiSoundCfg *c) {
 }
 
 int bi_sound_save(const BiSoundCfg *in) {
-    char path[600], buf[640];
+    char path[600], buf[960];
     BiSoundCfg c = *in, cur;
     if (cfg_path(path, sizeof(path)) != 0) return -1;
+    c.ir_file[sizeof(c.ir_file) - 1] = 0;
+    /* bytes after the name must not count as a change */
+    memset(c.ir_file + strlen(c.ir_file), 0, sizeof(c.ir_file) - strlen(c.ir_file));
     if (bi_sound_load_file(path, &cur) == 0 && memcmp(&cur, &c, sizeof(c)) == 0) return 0;
     int n = 0;
     for (int i = 0; i < KEY_COUNT; i++)
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s=%d\n", k_keys[i].key, *field(&c, k_keys[i].off));
     n += snprintf(buf + n, sizeof(buf) - (size_t)n, "tube_custom=%d,%d,%d,%d,%d\n",
                   c.tube_v[0], c.tube_v[1], c.tube_v[2], c.tube_v[3], c.tube_v[4]);
+    n += snprintf(buf + n, sizeof(buf) - (size_t)n, "ir_file=%s\n", c.ir_file);
     return bi_write_file_atomic(path, buf, (size_t)n);
+}
+
+int bi_sound_ir_path(const BiSoundCfg *c, char *out, size_t sz) {
+    char dir[512];
+    if (!c->ir_on || !c->ir_file[0] || bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir)) != 0) return -1;
+    int n = snprintf(out, sz, "%s/ir/%s", dir, c->ir_file);
+    return n > 0 && (size_t)n < sz ? 0 : -1;
 }
 
 long long bi_sound_stamp(void) {

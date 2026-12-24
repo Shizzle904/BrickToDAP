@@ -9,6 +9,8 @@
 #include "library.h"
 #include "tube_h2.h"
 #include "crossfeed.h"
+#include "ir_fx.h"
+#include "bi_sound.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,7 +84,7 @@ void engine_set_tube(int on) {
     tube_bump();
     if (on) {
         engine_rerender_current();          /* needs a fresh instance: declicked re-render */
-    } else if (!engine_get_crossfeed()) {
+    } else if (!engine_get_crossfeed() && !engine_get_ir()) {
         engine_set_ring_soft_limit(0);      /* live fade-out in the decoder; refill the ring */
     }
 }
@@ -222,9 +224,70 @@ void engine_get_crossfeed_params(int *fcut_hz, int *feed_db10) {
     if (feed_db10) *feed_db10 = __atomic_load_n(&xf_feed_req, __ATOMIC_ACQUIRE);
 }
 
+/* ---------- Convolver: last in the chain, after crossfeed ----------
+ * Its latency is hidden like Tube H2's (ir_fx.h, IrTrack), so switched off it costs nothing
+ * and switched on it shifts nothing. The mix applies live; on/off and another file replace
+ * the audio already buffered (engine_rerender_current). */
+static int ir_on_req = 0;
+static int ir_mix_req = 100;
+static char ir_file_req[112];                /* guarded by tube_mu */
+static int ir_rev = 0;
+static IrTrack s_ir;                         /* decoder thread only */
+static int     s_ir_seen = 0;
+
+void engine_set_ir(int on) {
+    on = on ? 1 : 0;
+    if (__atomic_exchange_n(&ir_on_req, on, __ATOMIC_ACQ_REL) == on) return;
+    engine_rerender_current();
+}
+int engine_get_ir(void) { return __atomic_load_n(&ir_on_req, __ATOMIC_ACQUIRE); }
+
+void engine_set_ir_file(const char *name) {
+    if (!name || strlen(name) >= sizeof(ir_file_req) || strchr(name, '/') || name[0] == '.') name = "";
+    pthread_mutex_lock(&tube_mu);
+    int changed = strcmp(name, ir_file_req) != 0;
+    if (changed) snprintf(ir_file_req, sizeof(ir_file_req), "%s", name);
+    pthread_mutex_unlock(&tube_mu);
+    if (changed && engine_get_ir()) engine_rerender_current();
+}
+
+void engine_get_ir_file(char *out, size_t n) {
+    pthread_mutex_lock(&tube_mu);
+    snprintf(out, n, "%s", ir_file_req);
+    pthread_mutex_unlock(&tube_mu);
+}
+
+void engine_set_ir_mix(int percent) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    __atomic_store_n(&ir_mix_req, percent, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ir_rev, 1, __ATOMIC_ACQ_REL);
+}
+int engine_get_ir_mix(void) { return __atomic_load_n(&ir_mix_req, __ATOMIC_ACQUIRE); }
+
+static void ir_track_begin(int gen, int rate, int want) {
+    BiSoundCfg c;
+    char path[640];
+    memset(&c, 0, sizeof(c));
+    c.ir_on = want && engine_get_ir();
+    engine_get_ir_file(c.ir_file, sizeof(c.ir_file));
+    if (bi_sound_ir_path(&c, path, sizeof(path)) != 0) path[0] = 0;
+    s_ir_seen = __atomic_load_n(&ir_rev, __ATOMIC_ACQUIRE);
+    irtrack_begin(&s_ir, path, rate, engine_get_ir_mix() / 100.f, gen);
+}
+
+static int ir_track_render(float *f, int n) {
+    int rev = __atomic_load_n(&ir_rev, __ATOMIC_ACQUIRE);
+    if (rev != s_ir_seen) {
+        s_ir_seen = rev;
+        if (s_ir.on) irfx_set_mix(s_ir.fx, engine_get_ir_mix() / 100.f);
+    }
+    return irtrack_render(&s_ir, f, n);
+}
+
 /* Keep the decoder close to playback while any live-adjustable stage is running. */
 static void lookahead_update(int tube_live, int out_rate) {
-    int live = tube_live || engine_get_crossfeed();
+    int live = tube_live || engine_get_crossfeed() || engine_get_ir();
     engine_set_ring_soft_limit(live ? (int)((int64_t)out_rate * TUBE_LOOKAHEAD_MS / 1000) : 0);
 }
 
@@ -337,6 +400,7 @@ static int emit(int gen, SwrContext *swr, AVCodecContext *cc, AVFrame *fr,
     n = seek_trim_apply(sk, f_in, n);
     n = tube_track_render(tt, f_in, n);
     xf_track_render(tt->live, tt->out_rate, f_in, n);
+    n = ir_track_render(f_in, n);
     seek_fade_apply(sk, f_in, n);
     return emit_pcm(gen, f_in, n, os, os_buf, os_cap, pre_gain);
 }
@@ -349,6 +413,14 @@ static int tube_track_flush(int gen, TubeTrack *tt, OsContext *os, float **os_bu
     int n = tube_track_render(tt, tail, TUBE_DELAY_FRAMES);
     tt->on = 0;
     xf_track_render(0, tt->out_rate, tail, n);
+    n = ir_track_render(tail, n);
+    return emit_pcm(gen, tail, n, os, os_buf, os_cap, 1.0f);
+}
+
+/* The frames the convolver still holds at the end of a track. */
+static int ir_track_flush(int gen, OsContext *os, float **os_buf, int *os_cap) {
+    float *tail = NULL;
+    int n = irtrack_tail(&s_ir, &tail);
     return emit_pcm(gen, tail, n, os, os_buf, os_cap, 1.0f);
 }
 
@@ -599,6 +671,8 @@ static int decode_track(int gen, int pos, double seek, int exact,
     if (tt.on) mk.needs_dither = 1;
     xf_track_begin(gen, swr_out_rate);
     if (engine_get_crossfeed() && !mk.is_dop && !mk.is_native_dsd) mk.needs_dither = 1;
+    ir_track_begin(gen, swr_out_rate, !mk.is_dop && !mk.is_native_dsd);
+    if (s_ir.on) mk.needs_dither = 1;
     lookahead_update(tt.live, cur_rate);
 
     int64_t br = fc->bit_rate > 0 ? fc->bit_rate : cc->bit_rate;
@@ -647,6 +721,7 @@ static int decode_track(int gen, int pos, double seek, int exact,
         }
         if (result == 1 && !emit(gen, swr, cc, NULL, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) result = 0;
         if (result == 1 && !tube_track_flush(gen, &tt, os, os_buf, os_cap)) result = 0;
+        if (result == 1 && !ir_track_flush(gen, os, os_buf, os_cap)) result = 0;
         if (result == 1 && os) {
             int max_f = os_max_output_frames(os, 256);
             if (max_f > *os_cap) {

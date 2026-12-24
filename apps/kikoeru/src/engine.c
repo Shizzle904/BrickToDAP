@@ -16,6 +16,7 @@
 #include "os_dither.h"
 #include "bi_sound.h"
 #include "crossfeed.h"
+#include "ir_fx.h"
 #include "tube_h2.h"
 
 #include <SDL.h>
@@ -1625,7 +1626,7 @@ static void log_ffmpeg_failure(int idx, double seek, int got_audio, int status) 
  *   0 = aborted due to generation change or shutdown
  *  -1 = failed before any audio was decoded
  */
-/* ---------- Effects: Tube H2, then crossfeed, at the source-family rate before oversampling ---------- */
+/* ---------- Effects: Tube H2, crossfeed, convolver, at the source-family rate before oversampling ---------- */
 
 typedef struct {
     int      tube;      /* this track has a tube instance (it may be switched off live) */
@@ -1637,6 +1638,7 @@ static TubeState s_tube, s_tube_prev;   /* decoder thread only */
 static int       s_tube_valid;
 static Crossfeed s_xf;
 static int       s_xf_gen = -1;
+static IrTrack   s_ir;                  /* decoder thread only */
 
 static unsigned fx_read(EngineEffects *out) {
     pthread_mutex_lock(&mu);
@@ -1676,6 +1678,7 @@ static void fx_track_begin(FxTrack *t, int gen, int rate) {
     } else {
         xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);   /* gapless: keep the filter memory */
     }
+    irtrack_begin(&s_ir, fx.ir_path, rate, fx.ir_mix / 100.f, gen);
     pthread_mutex_lock(&mu);
     fx_tube_live = t->tube;
     pthread_mutex_unlock(&mu);
@@ -1692,6 +1695,8 @@ static int fx_render(FxTrack *t, float *f, int n) {
             tube_set_target(&s_tube, &p, fx.tube_on, fx.tube_match);
         }
         xf_set(&s_xf, fx.xf_fcut, fx.xf_feed, fx.xf_on);
+        /* another file or on/off waits for the re-render in engine_set_effects() */
+        if (s_ir.on) irfx_set_mix(s_ir.fx, fx.ir_mix / 100.f);
     }
     if (t->tube) {
         tube_run(&s_tube, f, n);
@@ -1704,7 +1709,7 @@ static int fx_render(FxTrack *t, float *f, int n) {
         }
     }
     if (n > 0) xf_run(&s_xf, f, n);
-    return n;
+    return irtrack_render(&s_ir, f, n);
 }
 
 static int decode_track(int gen, int idx, double seek) {
@@ -2030,6 +2035,21 @@ static int decode_track(int gen, int idx, double seek) {
             src = os_out_buf;
         }
         if (tn > 0 && !ring_write(gen, (const uint8_t *)src, tn)) aborted = 1;
+    }
+    if (!aborted && got_audio) {
+        float *tail = NULL;                              /* the frames the convolver still holds */
+        int tn = irtrack_tail(&s_ir, &tail);
+        for (int at = 0; at < tn && !aborted; ) {
+            int step = tn - at < READ_FRAMES ? tn - at : READ_FRAMES;
+            const void *src = tail + 2 * at;
+            int out_n = step;
+            if (os) {
+                out_n = os_process(os, tail + 2 * at, step, os_out_buf, os_out_cap);
+                src = os_out_buf;
+            }
+            if (out_n > 0 && !ring_write(gen, (const uint8_t *)src, out_n)) aborted = 1;
+            at += step;
+        }
     }
     if (!aborted && got_audio && os) {
         int fl_n = os_flush(os, os_out_buf, os_out_cap);
@@ -2706,14 +2726,15 @@ void engine_set_effects(const EngineEffects *fx) {
     pthread_mutex_lock(&mu);
     if (memcmp(&fx_cfg, fx, sizeof(*fx)) != 0) {
         /* Values of a stage that is off before and after make no audible difference. */
-        int audible = fx->tube_on || fx_cfg.tube_on || fx->xf_on || fx_cfg.xf_on;
-        int need_tube = fx->tube_on && !fx_tube_live;
+        int audible = fx->tube_on || fx_cfg.tube_on || fx->xf_on || fx_cfg.xf_on || fx->ir_path[0] || fx_cfg.ir_path[0];
+        /* a new tube stage, or another IR, cannot be switched into audio already rendered */
+        int rebuild = (fx->tube_on && !fx_tube_live) || strcmp(fx->ir_path, fx_cfg.ir_path) != 0;
         fx_cfg = *fx;
         __atomic_add_fetch(&fx_rev, 1, __ATOMIC_ACQ_REL);
         int64_t r = out_rate > 0 ? out_rate : DEFAULT_OUT_RATE;
         if (audible && cur_valid && !ended && !audio_reopening && !req_pending && queue_tracks &&
             cur.track_idx >= 0 && cur.track_idx < queue_count &&
-            (need_tube || wr_pos - rd_pos > r * 3)) {
+            (rebuild || wr_pos - rd_pos > r * 3)) {
             double el = cur.offset + (double)(rd_pos - cur.frame) / (double)r;
             if (el < 0.0) el = 0.0;
             if (cur.dur <= 0.0 || el < cur.dur - 1.0) {

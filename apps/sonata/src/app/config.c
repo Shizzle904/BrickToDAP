@@ -108,6 +108,9 @@ static void sound_publish(void) {
     for (int i = 0; i < ENGINE_TUBE_NPARAM; i++) c.tube_v[i] = (int)lround(tv[i] * scale[i]);
     c.xf_on = engine_get_crossfeed();
     engine_get_crossfeed_params(&c.xf_fcut, &c.xf_feed);
+    c.ir_on = engine_get_ir();
+    c.ir_mix = engine_get_ir_mix();
+    engine_get_ir_file(c.ir_file, sizeof(c.ir_file));
     c.os_out = (int)g_os_out_mode;
     c.os_filter = (int)g_os_filter;
     c.os_mult = (int)g_os_mult;
@@ -150,6 +153,11 @@ void settings_save(void) {
         int fcut, feed;
         engine_get_crossfeed_params(&fcut, &feed);
         fprintf(f, "xfeed=%d\nxfeed_fcut=%d\nxfeed_feed=%d\n", engine_get_crossfeed(), fcut, feed);
+    }
+    {
+        char name[112];
+        engine_get_ir_file(name, sizeof(name));
+        fprintf(f, "ir=%d\nir_mix=%d\nir_file=%s\n", engine_get_ir(), engine_get_ir_mix(), name);
     }
     bi_file_commit(f, "settings.cfg.tmp", "settings.cfg");
     sound_publish();
@@ -277,6 +285,9 @@ void settings_load(void) {
             engine_get_crossfeed_params(&fcut, NULL);
             engine_set_crossfeed_params(fcut, atoi(line + 11));
         }
+        else if (!strncmp(line, "ir=", 3)) engine_set_ir(atoi(line + 3) != 0);
+        else if (!strncmp(line, "ir_mix=", 7)) engine_set_ir_mix(atoi(line + 7));
+        else if (!strncmp(line, "ir_file=", 8)) engine_set_ir_file(line + 8);
         else if (!strncmp(line, "eq=", 3)) {
             char *p = line + 3;
             for (int k = 0; k < 10 && *p; k++) {
