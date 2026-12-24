@@ -21,7 +21,7 @@ What BrickToDAP links, bundles in the release overlay, or ports. Project licensi
 | :--- | :--- | :--- |
 | FFmpeg 6.1.1 libraries (audio decoders only, LGPL configuration) | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`) | <https://ffmpeg.org/releases/>; build options in `build/build_deps.sh` |
 | libsoxr 0.1.3 | LGPL-2.1-or-later (`LICENSES/LGPL-2.1.txt`) | <https://github.com/chirlu/soxr> |
-| r8brain-free-src (with PFFFT double) | MIT, Copyright (c) 2013-2026 Aleksey Vaneev; PFFFT: BSD-like, see its source | <https://github.com/avaneev/r8brain-free-src> |
+| r8brain-free-src (with PFFFT double; PFFFT float for the IR convolver) | MIT, Copyright (c) 2013-2026 Aleksey Vaneev; PFFFT: BSD-like, see its source | <https://github.com/avaneev/r8brain-free-src> |
 | zlib 1.3.1 | zlib License | <https://zlib.net/> |
 | cJSON | MIT, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors | <https://github.com/DaveGamble/cJSON> |
 | stb_image | MIT or public domain, Copyright (c) 2017 Sean Barrett | <https://github.com/nothings/stb> |
