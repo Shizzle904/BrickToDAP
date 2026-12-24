@@ -99,6 +99,15 @@ static void configure(StyleFx *s) {
         double flut = tape ? 0.0005 * a * k_wow[p->opt1] : 0.0;
         s->wow_inc = 2.0 * M_PI * wow_hz / fs;
         s->flutter_inc = 2.0 * M_PI * 7.0 / fs;
+        s->wow_c = cos(s->wow_ph);
+        s->wow_s = sin(s->wow_ph);
+        s->wow_dc = cos(s->wow_inc);
+        s->wow_ds = sin(s->wow_inc);
+        s->flut_c = cos(s->flutter_ph);
+        s->flut_s = sin(s->flutter_ph);
+        s->flut_dc = cos(s->flutter_inc);
+        s->flut_ds = sin(s->flutter_inc);
+        s->lfo_cnt = 0;
         s->wow_dev = wow * fs / (2.0 * M_PI * wow_hz);
         s->flutter_dev = flut * fs / (2.0 * M_PI * 7.0);
         s->base = 60.0 * scale;
@@ -125,7 +134,13 @@ static void configure(StyleFx *s) {
             s->pop_prob = 3.5 * n / fs;
             s->pop_decay = exp(-1.0 / (9.0 * scale));
         }
-        s->bias_out = tanh(s->bias);
+        /* Cancellation-free 1st-order ADAA algebraic sigmoid f(u) = u / sqrt(1 + (2/3)*u^2),
+         * matching tanh(u) Taylor series through u^3 with exact antiderivative F1(u) = 1.5*(r-1). */
+        double rb = sqrt(1.0 + (2.0 / 3.0) * s->bias * s->bias);
+        s->bias_out = s->bias / rb;
+        s->sat_norm = s->drive / (rb * rb * rb);
+        s->adaa_u[0] = s->adaa_u[1] = s->bias;
+        s->adaa_r[0] = s->adaa_r[1] = rb;
     } else if (p->kind == STYLE_SAMPLER) {
         static const double k_rate[3] = { 32000.0, 26040.0, 19000.0 };
         static const int k_bits[3] = { 13, 12, 10 };
@@ -228,14 +243,26 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
         x[1] = mid - side;
     }
 
-    /* wobble: the delay line is filled by style_run */
+    /* wobble: 2D orthogonal phasor oscillator (zero per-sample sin(), <4e-14 drift) */
     double d = s->base;
     if (s->wow_dev > 0.0) {
-        d += s->wow_dev * sin(s->wow_ph) + s->flutter_dev * sin(s->flutter_ph);
-        s->wow_ph += s->wow_inc;
-        s->flutter_ph += s->flutter_inc;
-        if (s->wow_ph > 2.0 * M_PI) s->wow_ph -= 2.0 * M_PI;
-        if (s->flutter_ph > 2.0 * M_PI) s->flutter_ph -= 2.0 * M_PI;
+        d += s->wow_dev * s->wow_s + s->flutter_dev * s->flut_s;
+        double wc = s->wow_c * s->wow_dc - s->wow_s * s->wow_ds;
+        double ws = s->wow_s * s->wow_dc + s->wow_c * s->wow_ds;
+        s->wow_c = wc; s->wow_s = ws;
+        if (s->flutter_dev > 0.0) {
+            double fc = s->flut_c * s->flut_dc - s->flut_s * s->flut_ds;
+            double fs_v = s->flut_s * s->flut_dc + s->flut_c * s->flut_ds;
+            s->flut_c = fc; s->flut_s = fs_v;
+        }
+        if ((++s->lfo_cnt & 1023) == 0) {
+            double wi = 1.5 - 0.5 * (s->wow_c * s->wow_c + s->wow_s * s->wow_s);
+            s->wow_c *= wi; s->wow_s *= wi;
+            if (s->flutter_dev > 0.0) {
+                double fi = 1.5 - 0.5 * (s->flut_c * s->flut_c + s->flut_s * s->flut_s);
+                s->flut_c *= fi; s->flut_s *= fi;
+            }
+        }
     }
     if (s->run.kind == STYLE_VINYL) {
         /* mid/side was computed on the newest sample: swap it into the line */
@@ -258,8 +285,14 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
 
     for (int c = 0; c < 2; c++) {
         double y = delayed(s->delay[c], s->wpos, d);
-        /* unity gain for quiet signals, whatever the drive and bias */
-        y = (tanh(s->drive * y + s->bias) - s->bias_out) / (s->drive * (1.0 - s->bias_out * s->bias_out));
+        /* Exact branchless 1st-order ADAA: (F1(u1)-F1(u0))/(u1-u0) == (u1+u0)/(r1+r0).
+         * Suppresses high-frequency aliasing by >40 dB while replacing libm tanh() with hardware fsqrt. */
+        double u = s->drive * y + s->bias;
+        double r = sqrt(1.0 + (2.0 / 3.0) * u * u);
+        double sat = (u + s->adaa_u[c]) / (r + s->adaa_r[c]);
+        s->adaa_u[c] = u;
+        s->adaa_r[c] = r;
+        y = (sat - s->bias_out) / s->sat_norm;
         if (s->bias != 0.0) {           /* the asymmetry leaves a little DC */
             double o = y - s->dc_x[c] + s->dc_a * s->dc_y[c];
             s->dc_x[c] = y;

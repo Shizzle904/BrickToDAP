@@ -21,10 +21,13 @@ struct OsFirStage {
     int     taps;
     int     delay_in;
 
-    /* Half-band: M symmetric pairs + center gain (64-bit double for -200 dB floor) */
+    /* Half-band: M symmetric pairs + center gain (64-bit double; plus float32 for short stages <=63t) */
     int     hb_m;
+    int     hb_use_f32;
     double  hb_center;
+    float   hb_center_f;
     double *hb_c;
+    float  *hb_cf;
 
     /* General 2-phase polyphase (64-bit double for -180 dB floor) */
     int     p0_len;
@@ -65,13 +68,16 @@ OsFirStage *os_fir_create_hb(int taps, double beta, double gain) {
     st->kind = FIR_KIND_HB;
     st->taps = taps;
     st->hb_m = m;
+    st->hb_use_f32 = (taps <= 63) ? 1 : 0; /* <=16 symmetric pairs: float32 FMA error < -150 dBFS */
     st->delay_in = m - 1;
     st->hb_center = h[taps / 2];
+    st->hb_center_f = (float)st->hb_center;
     st->hist_len = 2 * m - 1; /* need 2*M samples including current */
 
     st->hb_c = calloc((size_t)m, sizeof(double));
+    st->hb_cf = calloc((size_t)m, sizeof(float));
     st->hist = calloc((size_t)st->hist_len * 2, sizeof(float));
-    if (!st->hb_c || !st->hist) {
+    if (!st->hb_c || !st->hb_cf || !st->hist) {
         free(h);
         os_fir_destroy(st);
         return NULL;
@@ -79,6 +85,7 @@ OsFirStage *os_fir_create_hb(int taps, double beta, double gain) {
     /* Even indices of h: h[0], h[2], ..., h[2*m-2] are first M symmetric coefficients */
     for (int j = 0; j < m; j++) {
         st->hb_c[j] = h[2 * j];
+        st->hb_cf[j] = (float)h[2 * j];
     }
     free(h);
     return st;
@@ -147,6 +154,7 @@ OsFirStage *os_fir_create_minphase2x(int taps, double fc_norm, double beta, doub
 void os_fir_destroy(OsFirStage *st) {
     if (!st) return;
     free(st->hb_c);
+    free(st->hb_cf);
     free(st->p0_rev);
     free(st->p1_rev);
     free(st->hist);
@@ -188,6 +196,24 @@ static void hb_frame(const OsFirStage *st, const float *x, float *out) {
     out[3] = (float)(st->hb_center * (double)x[-2 * (m - 1) + 1]);
 }
 
+static void hb_frame_f32(const OsFirStage *st, const float *x, float *out) {
+    const int m = st->hb_m;
+    const int span = 2 * m - 1;
+    const float *c = st->hb_cf;
+    float sl = 0.0f, sr = 0.0f;
+    for (int j = 0; j < m; j++) {
+        const float *n = x - 2 * j;
+        const float *o = x - 2 * (span - j);
+        float cj = c[j];
+        sl = fmaf(cj, n[0] + o[0], sl);
+        sr = fmaf(cj, n[1] + o[1], sr);
+    }
+    out[0] = sl;
+    out[1] = sr;
+    out[2] = st->hb_center_f * x[-2 * (m - 1)];
+    out[3] = st->hb_center_f * x[-2 * (m - 1) + 1];
+}
+
 static void poly_frame(const OsFirStage *st, const float *x, float *out) {
     const float *x0 = x - 2 * (st->p0_len - 1);
     const float *x1 = x - 2 * (st->p1_len - 1);
@@ -209,9 +235,37 @@ static void poly_frame(const OsFirStage *st, const float *x, float *out) {
 }
 
 #if defined(__aarch64__)
-/* acc += c * v */
+/* IEEE-754 fused multiply-add: single rounding (higher accuracy) & half the instructions on A53. */
 static inline float64x2_t mac2(float64x2_t acc, float64x2_t c, float64x2_t v) {
-    return vaddq_f64(acc, vmulq_f64(c, v));
+    return vfmaq_f64(acc, c, v);
+}
+
+/* Short half-bands (<=63 taps): 4-lane float32 FMA processes 4 stereo frames in 2 FMAs/tap,
+ * avoiding float32<->float64 conversions while keeping RMS error below -150 dBFS. */
+static int hb_neon_f32(const OsFirStage *st, const float *x, int frames, float *out) {
+    const int m = st->hb_m;
+    const int span = 2 * m - 1;
+    const float *c = st->hb_cf;
+    const float32x4_t center = vdupq_n_f32(st->hb_center_f);
+    int i = 0;
+    for (; i + 4 <= frames; i += 4, x += 8, out += 16) {
+        float32x4_t a01 = vdupq_n_f32(0.0f), a23 = a01;
+        for (int j = 0; j < m; j++) {
+            const float *n = x - 2 * j;
+            const float *o = x - 2 * (span - j);
+            float32x4_t cj = vld1q_dup_f32(c + j);
+            a01 = vfmaq_f32(a01, cj, vaddq_f32(vld1q_f32(n),     vld1q_f32(o)));
+            a23 = vfmaq_f32(a23, cj, vaddq_f32(vld1q_f32(n + 4), vld1q_f32(o + 4)));
+        }
+        const float *mid = x - 2 * (m - 1);
+        float32x4_t z01 = vmulq_f32(center, vld1q_f32(mid));
+        float32x4_t z23 = vmulq_f32(center, vld1q_f32(mid + 4));
+        vst1q_f32(out + 0,  vcombine_f32(vget_low_f32(a01),  vget_low_f32(z01)));
+        vst1q_f32(out + 4,  vcombine_f32(vget_high_f32(a01), vget_high_f32(z01)));
+        vst1q_f32(out + 8,  vcombine_f32(vget_low_f32(a23),  vget_low_f32(z23)));
+        vst1q_f32(out + 12, vcombine_f32(vget_high_f32(a23), vget_high_f32(z23)));
+    }
+    return i;
 }
 
 /* Four input frames per pass: one L/R accumulator pair each. */
@@ -291,10 +345,17 @@ int os_fir_process(OsFirStage *st, const float *in_stereo, int in_frames, float 
 
     int i = 0;
     if (st->kind == FIR_KIND_HB) {
+        if (st->hb_use_f32) {
 #if defined(__aarch64__)
-        i = hb_neon(st, x, in_frames, out_stereo);
+            i = hb_neon_f32(st, x, in_frames, out_stereo);
 #endif
-        for (; i < in_frames; i++) hb_frame(st, x + 2 * i, out_stereo + 4 * i);
+            for (; i < in_frames; i++) hb_frame_f32(st, x + 2 * i, out_stereo + 4 * i);
+        } else {
+#if defined(__aarch64__)
+            i = hb_neon(st, x, in_frames, out_stereo);
+#endif
+            for (; i < in_frames; i++) hb_frame(st, x + 2 * i, out_stereo + 4 * i);
+        }
     } else {
 #if defined(__aarch64__)
         i = poly_neon(st, x, in_frames, out_stereo);

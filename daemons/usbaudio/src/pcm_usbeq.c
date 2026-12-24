@@ -15,6 +15,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #define USBEQ_MAX_CH    8
 #define USBEQ_CHUNK_FRM 256
@@ -349,6 +352,22 @@ static void process_stereo_chunk_biquads(UsbEqPriv *priv, double *buf_l, double 
         const double b2 = bs->c.b2;
         const double a1 = bs->c.a1;
         const double a2 = bs->c.a2;
+#if defined(__aarch64__)
+        float64x2_t z1 = vcombine_f64(vdup_n_f64(bs->z1[0]), vdup_n_f64(bs->z1[1]));
+        float64x2_t z2 = vcombine_f64(vdup_n_f64(bs->z2[0]), vdup_n_f64(bs->z2[1]));
+        for (size_t i = 0; i < n; i++) {
+            float64x2_t x = vcombine_f64(vdup_n_f64(buf_l[i]), vdup_n_f64(buf_r[i]));
+            float64x2_t y = vfmaq_n_f64(z1, x, b0);
+            z1 = vfmsq_n_f64(vfmaq_n_f64(z2, x, b1), y, a1);
+            z2 = vfmsq_n_f64(vmulq_n_f64(x, b2), y, a2);
+            buf_l[i] = vgetq_lane_f64(y, 0);
+            buf_r[i] = vgetq_lane_f64(y, 1);
+        }
+        bs->z1[0] = flush_denormal(vgetq_lane_f64(z1, 0));
+        bs->z2[0] = flush_denormal(vgetq_lane_f64(z2, 0));
+        bs->z1[1] = flush_denormal(vgetq_lane_f64(z1, 1));
+        bs->z2[1] = flush_denormal(vgetq_lane_f64(z2, 1));
+#else
         double z1l = bs->z1[0], z2l = bs->z2[0];
         double z1r = bs->z1[1], z2r = bs->z2[1];
 
@@ -369,6 +388,7 @@ static void process_stereo_chunk_biquads(UsbEqPriv *priv, double *buf_l, double 
         bs->z2[0] = flush_denormal(z2l);
         bs->z1[1] = flush_denormal(z1r);
         bs->z2[1] = flush_denormal(z2r);
+#endif
     }
 }
 

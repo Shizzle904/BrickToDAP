@@ -10,7 +10,7 @@ COMMON_INC := -I$(ROOT_DIR)/libs/brick_audio/include \
 	-I$(MOD_DIR)/src
 
 CFLAGS := $(BASE_CFLAGS) $(COMMON_INC)
-SO_CFLAGS := $(BASE_CFLAGS) -fPIC -DPIC $(COMMON_INC)
+SO_CFLAGS := $(BASE_CFLAGS) $(AUDIO_OPT) -fPIC -DPIC $(COMMON_INC)
 
 DAEMON_SRCS := \
 	$(MOD_DIR)/src/daemon.c \

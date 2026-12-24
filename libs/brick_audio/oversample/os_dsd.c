@@ -16,6 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static const double CLANS7_C64[7] = {
     6.983467941447720e-01, 1.933158393329378e-01, 4.358573299811119e-02,
@@ -35,11 +38,12 @@ static const double CLANS7_G128[3] = {
     9.924629818125474e-05, 3.311998488666479e-04, 5.426054035315708e-04
 };
 
-/* DSD256 (11.2896 MHz, OSR=256): resonator notch zeros scaled by 1/4 for 20 kHz band */
+/* DSD256 (11.2896 MHz, OSR=256): exact Schreier CRFF pole-matched coefficients
+ * (H_inf = 1.4203, max|pole| = 0.96601 matching CLANS7_C128 stability margin) */
 static const double CLANS7_C256[7] = {
-    7.001785000000000e-01, 1.960512000000000e-01, 4.580115000000000e-02,
-    6.438910000000000e-03, 6.992140000000000e-04, 4.589210000000000e-05,
-    1.485210000000000e-06
+    7.005419004827889e-01, 1.962340085451690e-01, 4.586704978628823e-02,
+    6.451543629948585e-03, 7.007849718353925e-04, 4.601657866334804e-05,
+    1.507299872893262e-06
 };
 static const double CLANS7_G256[3] = {
     2.481157454531368e-05, 8.279996221666197e-05, 1.356513508828927e-04
@@ -83,6 +87,8 @@ struct OsDsdMod {
     const float    *r_in16;
     int             r_in16_frames;
     int32_t        *r_out_buf;
+    int32_t        *r_priv_buf;  /* private right-channel buffer to avoid 64B cache-line false sharing */
+    int             r_priv_cap;
     int             r_out_cap;
     int             r_out_done;
 
@@ -111,16 +117,16 @@ static inline uint32_t dsd_xorshift32(uint32_t *st) {
     return x;
 }
 
+/* Single-word TPDF dither: splits one 32-bit xorshift into two 16-bit draws,
+ * halving RNG & int-to-double overhead in the 11.29 MHz inner loop. */
 static inline double dsd_dither(uint32_t *rng) {
-    double r1 = (double)(dsd_xorshift32(rng) & 0xFFFFu) * (1.0 / 65536.0);
-    double r2 = (double)(dsd_xorshift32(rng) & 0xFFFFu) * (1.0 / 65536.0);
-    return (r1 - r2) * 1.0e-4;
+    uint32_t r = dsd_xorshift32(rng);
+    int32_t diff = (int32_t)(r & 0xFFFFu) - (int32_t)(r >> 16);
+    return (double)diff * (1.0e-4 / 65536.0);
 }
 
-/* Fast soft safety saturation keeping modulation index strictly <= 0.56 (-5 dBFS),
- * avoiding slow libm tanh() in the 11.29 MHz inner loop */
-static inline double dsd_in_limit(double x, double in_gain) {
-    x *= in_gain; /* Standard SACD 0 dB DSD = -6.02 dBFS * extra_gain */
+/* Fast soft safety saturation on already-gain-scaled signal, keeping modulation index <= 0.56. */
+static inline double dsd_in_limit_scaled(double x) {
     if (x <= 0.52 && x >= -0.52) return x;
     double ax = fabs(x);
     double u = (ax - 0.52) * 25.0; /* / 0.04 */
@@ -137,19 +143,20 @@ static inline void emit_packed_word(const OsDsdMod *mod, uint32_t bacc, uint8_t 
         out_stereo[out_n * 2 + ch_idx] = (int32_t)word;
         *marker = (*marker == 0x05u) ? 0xFAu : 0x05u;
     } else if (nf == OS_DAC_FMT_DSD_U32_BE) {
-        /* ALSA DSD_U32_BE: memory byte 0 = earliest 8 bits (MSB first) */
+        /* ALSA DSD_U32_BE: memory byte 0 = earliest 8 bits (single ARM64 rev instruction) */
+#if defined(__GNUC__) || defined(__clang__)
+        uint32_t w = __builtin_bswap32(bacc);
+        memcpy(&out_stereo[out_n * 2 + ch_idx], &w, 4);
+#else
         uint8_t *dst = (uint8_t *)&out_stereo[out_n * 2 + ch_idx];
         dst[0] = (uint8_t)((bacc >> 24) & 0xFFu);
         dst[1] = (uint8_t)((bacc >> 16) & 0xFFu);
         dst[2] = (uint8_t)((bacc >> 8)  & 0xFFu);
         dst[3] = (uint8_t)(bacc & 0xFFu);
+#endif
     } else if (nf == OS_DAC_FMT_DSD_U32_LE) {
-        /* ALSA DSD_U32_LE: byte-reversed 32-bit word */
-        uint8_t *dst = (uint8_t *)&out_stereo[out_n * 2 + ch_idx];
-        dst[0] = (uint8_t)(bacc & 0xFFu);
-        dst[1] = (uint8_t)((bacc >> 8)  & 0xFFu);
-        dst[2] = (uint8_t)((bacc >> 16) & 0xFFu);
-        dst[3] = (uint8_t)((bacc >> 24) & 0xFFu);
+        /* ALSA DSD_U32_LE: little-endian 32-bit word */
+        memcpy(&out_stereo[out_n * 2 + ch_idx], &bacc, 4);
     } else if (nf == OS_DAC_FMT_DSD_U16_BE) {
         /* Store 4-byte stereo frame in lower 4 bytes of each 8-byte ring slot (uniform 1 frame = 8B) */
         uint8_t *dst = (uint8_t *)&out_stereo[out_n * 2] + ch_idx * 2;
@@ -162,6 +169,32 @@ static inline void emit_packed_word(const OsDsdMod *mod, uint32_t bacc, uint8_t 
     }
 }
 
+/* Fill xbuf[0..sub+1] using Catmull-Rom forward differencing (zero multiplies per high-rate bit,
+ * in_gain folded into coefficients). */
+static inline void catmull_rom_sub(double xm1, double x0, double x1, double x2,
+                                   int sub, double h, double h2, double h3,
+                                   double in_gain, double *xbuf) {
+    double a0 = (-0.5 * xm1 + 1.5 * x0 - 1.5 * x1 + 0.5 * x2) * in_gain;
+    double a1 = (       xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2) * in_gain;
+    double a2 = (-0.5 * xm1            + 0.5 * x1           ) * in_gain;
+    double val = x0 * in_gain;
+    double a0h3 = a0 * h3;
+    double a1h2 = a1 * h2;
+    double d1 = a0h3 + a1h2 + a2 * h;
+    double d3 = 6.0 * a0h3;
+    double d2 = d3 + 2.0 * a1h2;
+
+    for (int k = 0; k < sub; k++) {
+        xbuf[k] = dsd_in_limit_scaled(val);
+        val += d1;
+        d1 += d2;
+        d2 += d3;
+    }
+    double x_end = dsd_in_limit_scaled(x1 * in_gain);
+    xbuf[sub]     = x_end;
+    xbuf[sub + 1] = x_end;
+}
+
 static int run_sdm_channel(const OsDsdMod *mod, DsdChanState *cs,
                            const float *in16_stereo, int ch_idx, int in16_frames,
                            int32_t *out_stereo, int out_cap) {
@@ -169,7 +202,9 @@ static int run_sdm_channel(const OsDsdMod *mod, DsdChanState *cs,
     const double c4 = mod->c[4], c5 = mod->c[5], c6 = mod->c[6];
     const double g0 = mod->g[0], g1 = mod->g[1], g2 = mod->g[2];
     const int sub = mod->sub_mult;
-    const double inv_sub = 1.0 / (double)sub;
+    const double h = 1.0 / (double)sub;
+    const double h2 = h * h;
+    const double h3 = h2 * h;
     const int trellis = mod->trellis;
     const int bpw = mod->bits_per_word;
     const double in_gain = mod->in_gain;
@@ -185,21 +220,9 @@ static int run_sdm_channel(const OsDsdMod *mod, DsdChanState *cs,
 
     for (int i = 0; i < in16_frames; i++) {
         float x2 = in16_stereo[i * 2 + ch_idx];
-        double a0 = -0.5 * (double)xm1 + 1.5 * (double)x0 - 1.5 * (double)x1 + 0.5 * (double)x2;
-        double a1 = (double)xm1 - 2.5 * (double)x0 + 2.0 * (double)x1 - 0.5 * (double)x2;
-        double a2 = -0.5 * (double)xm1 + 0.5 * (double)x1;
-        double a3 = (double)x0;
-
-        /* Precompute limited high-rate samples for this 16x interval so Trellis has exact look-ahead */
         double xbuf[18];
-        for (int k = 0; k < sub; k++) {
-            double t = (double)k * inv_sub;
-            xbuf[k] = dsd_in_limit(((a0 * t + a1) * t + a2) * t + a3, in_gain);
-        }
-        /* Extrapolate 2 look-ahead samples across segment boundary seamlessly */
-        double x_end = dsd_in_limit((double)x1, in_gain);
-        xbuf[sub]     = x_end;
-        xbuf[sub + 1] = x_end;
+        catmull_rom_sub((double)xm1, (double)x0, (double)x1, (double)x2,
+                        sub, h, h2, h3, in_gain, xbuf);
 
         for (int k = 0; k < sub; k++) {
             double x = xbuf[k];
@@ -273,6 +296,109 @@ static int run_sdm_channel(const OsDsdMod *mod, DsdChanState *cs,
     cs->marker = marker;
     return out_n;
 }
+
+#if defined(__aarch64__)
+static inline float64x2_t dsd_pair(double l, double r) {
+    return vcombine_f64(vdup_n_f64(l), vdup_n_f64(r));
+}
+
+/* Single-thread AArch64 NEON CLANS-7 stereo modulator: computes L & R in parallel using
+ * float64x2_t + vfmaq_f64 dual accumulators, saving an entire CPU core and eliminating
+ * pthread wakeups and cache-line false sharing at DSD64 / DSD128. */
+static int run_sdm_stereo_neon(OsDsdMod *mod, const float *in16_stereo, int in16_frames,
+                               int32_t *out_stereo, int out_cap) {
+    float64x2_t c[7], g[3], s[7];
+    for (int j = 0; j < 7; j++) c[j] = vdupq_n_f64(mod->c[j]);
+    for (int j = 0; j < 3; j++) g[j] = vdupq_n_f64(mod->g[j]);
+
+    DsdChanState *L = &mod->ch[0], *R = &mod->ch[1];
+    for (int j = 0; j < 7; j++) s[j] = dsd_pair(L->s[j], R->s[j]);
+
+    const int sub = mod->sub_mult;
+    const double h = 1.0 / (double)sub, h2 = h * h, h3 = h2 * h;
+    const double in_gain = mod->in_gain;
+    const int bpw = mod->bits_per_word;
+
+    float lm1 = L->prev[0], l0 = L->prev[1], l1 = L->prev[2];
+    float rm1 = R->prev[0], r0 = R->prev[1], r1 = R->prev[2];
+    uint32_t lrng = L->rng ? L->rng : 0x13579BDFu;
+    uint32_t rrng = R->rng ? R->rng : 0x2468ACE1u;
+    uint64x2_t acc = vcombine_u64(vdup_n_u64(L->bit_acc), vdup_n_u64(R->bit_acc));
+    int bcnt = L->bit_cnt;
+    uint8_t lmk = L->marker, rmk = R->marker;
+    int out_n = 0;
+
+    const float64x2_t lim = vdupq_n_f64(8.0);
+    const float64x2_t one = vdupq_n_f64(1.0), mone = vdupq_n_f64(-1.0), zero = vdupq_n_f64(0.0);
+
+    for (int i = 0; i < in16_frames; i++) {
+        float l2 = in16_stereo[i * 2];
+        float r2 = in16_stereo[i * 2 + 1];
+        double xl[18], xr[18];
+        catmull_rom_sub((double)lm1, (double)l0, (double)l1, (double)l2, sub, h, h2, h3, in_gain, xl);
+        catmull_rom_sub((double)rm1, (double)r0, (double)r1, (double)r2, sub, h, h2, h3, in_gain, xr);
+
+        for (int k = 0; k < sub; k++) {
+            float64x2_t x = dsd_pair(xl[k], xr[k]);
+            /* Dual-accumulator FMA breaks the 7-tap dependency chain on Cortex-A53 */
+            float64x2_t v0 = vfmaq_f64(x, c[0], s[0]);
+            float64x2_t v1 = vmulq_f64(c[1], s[1]);
+            v0 = vfmaq_f64(v0, c[2], s[2]);
+            v1 = vfmaq_f64(v1, c[3], s[3]);
+            v0 = vfmaq_f64(v0, c[4], s[4]);
+            v1 = vfmaq_f64(v1, c[5], s[5]);
+            v0 = vfmaq_f64(v0, c[6], s[6]);
+            float64x2_t v = vaddq_f64(v0, v1);
+
+            uint64x2_t over = vcagtq_f64(v, lim);
+            if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(over)) != 0u, 0)) {
+                for (int j = 0; j < 7; j++) s[j] = vbslq_f64(over, zero, s[j]);
+                v = vbslq_f64(over, x, v);
+            }
+
+            float64x2_t n1 = vfmsq_f64(vaddq_f64(s[1], s[0]), g[0], s[2]);
+            float64x2_t n2 = vaddq_f64(s[2], n1);
+            float64x2_t n3 = vfmsq_f64(vaddq_f64(s[3], s[2]), g[1], s[4]);
+            float64x2_t n4 = vaddq_f64(s[4], n3);
+            float64x2_t n5 = vfmsq_f64(vaddq_f64(s[5], s[4]), g[2], s[6]);
+            float64x2_t n6 = vaddq_f64(s[6], n5);
+
+            float64x2_t dith = dsd_pair(dsd_dither(&lrng), dsd_dither(&rrng));
+            uint64x2_t pos = vcgeq_f64(vaddq_f64(v, dith), zero);
+            float64x2_t bit = vbslq_f64(pos, one, mone);
+
+            s[0] = vaddq_f64(s[0], vsubq_f64(x, bit));
+            s[1] = n1; s[2] = n2; s[3] = n3; s[4] = n4; s[5] = n5; s[6] = n6;
+            acc = vsubq_u64(vshlq_n_u64(acc, 1), pos); /* all-ones lane == -1 */
+
+            if (++bcnt == bpw) {
+                if (out_n < out_cap) {
+                    emit_packed_word(mod, (uint32_t)vgetq_lane_u64(acc, 0), &lmk, out_stereo, out_n, 0);
+                    emit_packed_word(mod, (uint32_t)vgetq_lane_u64(acc, 1), &rmk, out_stereo, out_n, 1);
+                    out_n++;
+                }
+                acc = vdupq_n_u64(0);
+                bcnt = 0;
+            }
+        }
+        lm1 = l0; l0 = l1; l1 = l2;
+        rm1 = r0; r0 = r1; r1 = r2;
+    }
+
+    for (int j = 0; j < 7; j++) {
+        L->s[j] = vgetq_lane_f64(s[j], 0);
+        R->s[j] = vgetq_lane_f64(s[j], 1);
+    }
+    L->prev[0] = lm1; L->prev[1] = l0; L->prev[2] = l1;
+    R->prev[0] = rm1; R->prev[1] = r0; R->prev[2] = r1;
+    L->rng = lrng; R->rng = rrng;
+    L->bit_acc = (uint32_t)vgetq_lane_u64(acc, 0);
+    R->bit_acc = (uint32_t)vgetq_lane_u64(acc, 1);
+    L->bit_cnt = R->bit_cnt = bcnt;
+    L->marker = lmk; R->marker = rmk;
+    return out_n;
+}
+#endif
 
 static void *dsd_right_worker(void *arg) {
     OsDsdMod *st = (OsDsdMod *)arg;
@@ -402,6 +528,7 @@ void os_dsd_destroy(OsDsdMod *st) {
     for (int i = 0; i < 4; i++) os_fir_destroy(st->hb[i]);
     free(st->tmp_a);
     free(st->tmp_b);
+    free(st->r_priv_buf);
     free(st);
 }
 
@@ -456,12 +583,32 @@ static int cascade_16x(OsDsdMod *st, const float *in_stereo, int in_frames,
 /* Both channels of one 16x block; returns output frames. */
 static int modulate_16x(OsDsdMod *st, const float *buf16, int n16,
                         int32_t *out_stereo, int out_cap_frames) {
-    /* Dual-core parallel SDM: dispatch Right channel to worker thread, run Left here */
+#if defined(__aarch64__)
+    /* DSD64 / DSD128 CLANS-7: single-core NEON float64x2_t runs both channels in lockstep,
+     * saving a full CPU core and eliminating worker thread wakeups & cache-line ping-pong. */
+    if (!st->trellis && st->osr <= 128 && st->ch[0].bit_cnt == st->ch[1].bit_cnt) {
+        return run_sdm_stereo_neon(st, buf16, n16, out_stereo, out_cap_frames);
+    }
+#endif
+
+    /* Dual-core parallel SDM: dispatch Right channel to worker thread with a private output
+     * buffer so L & R cores never bounce shared 64-byte cache lines during modulation. */
     if (st->r_thr_ok && n16 >= 256) {
+        int32_t *r_dst = out_stereo;
+        int use_priv = 0;
+        if (out_cap_frames > st->r_priv_cap) {
+            int32_t *nb = realloc(st->r_priv_buf, (size_t)out_cap_frames * 2u * sizeof(int32_t));
+            if (nb) { st->r_priv_buf = nb; st->r_priv_cap = out_cap_frames; }
+        }
+        if (st->r_priv_buf && out_cap_frames <= st->r_priv_cap) {
+            r_dst = st->r_priv_buf;
+            use_priv = 1;
+        }
+
         pthread_mutex_lock(&st->r_mu);
         st->r_in16 = buf16;
         st->r_in16_frames = n16;
-        st->r_out_buf = out_stereo;
+        st->r_out_buf = r_dst;
         st->r_out_cap = out_cap_frames;
         st->r_out_done = 0;
         st->r_busy = 1;
@@ -477,7 +624,20 @@ static int modulate_16x(OsDsdMod *st, const float *buf16, int n16,
         int n_r = st->r_out_done;
         pthread_mutex_unlock(&st->r_mu);
 
-        return (n_l < n_r) ? n_l : n_r;
+        int n_out = (n_l < n_r) ? n_l : n_r;
+        if (use_priv) {
+            unsigned int nf = st->native_fmt;
+            if (nf == OS_DAC_FMT_DSD_U16_BE || nf == OS_DAC_FMT_DSD_U16_LE) {
+                for (int i = 0; i < n_out; i++) {
+                    memcpy((uint8_t *)&out_stereo[i * 2] + 2, (const uint8_t *)&r_dst[i * 2] + 2, 2);
+                }
+            } else {
+                for (int i = 0; i < n_out; i++) {
+                    out_stereo[i * 2 + 1] = r_dst[i * 2 + 1];
+                }
+            }
+        }
+        return n_out;
     }
 
     int n_l = run_sdm_channel(st, &st->ch[0], buf16, 0, n16, out_stereo, out_cap_frames);

@@ -12,6 +12,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static const double EQ_FREQ[EQ_BANDS] = {
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
@@ -98,6 +101,41 @@ void dsp_clear_vu(void) {
     __atomic_store(&vu_r, &z, __ATOMIC_RELAXED);
 }
 
+static int sonata_vicanek_peaking(double w0, double A, double q, Biquad *out) {
+    double G = A * A;
+    double q_den = q * A;
+    double q_val = 1.0 / (2.0 * q_den);
+    double a2 = exp(-w0 / q_den);
+    double a1 = (q_val <= 1.0)
+        ? -2.0 * exp(-w0 * q_val) * cos(w0 * sqrt(1.0 - q_val * q_val))
+        : -2.0 * exp(-w0 * q_val) * cosh(w0 * sqrt(q_val * q_val - 1.0));
+    double s = sin(0.5 * w0);
+    double phi1 = s * s, phi0 = 1.0 - phi1, phi2 = 4.0 * phi0 * phi1;
+    if (phi2 < 1e-18) return 0;
+
+    double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+    double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+    double A2 = -4.0 * a2;
+    double u = M_PI / w0;
+    double t1 = (1.0 - u * u) * (1.0 - u * u);
+    double g_nyq_sq = (t1 + (u * A / q) * (u * A / q)) / (t1 + (u / q_den) * (u / q_den));
+    double B0 = A0, B1 = A1 * g_nyq_sq;
+    double B2 = (G * G * (A0 * phi0 + A1 * phi1 + A2 * phi2) - B0 * phi0 - B1 * phi1) / phi2;
+    double sqB0 = sqrt(B0 > 0.0 ? B0 : 0.0);
+    double sqB1 = sqrt(B1 > 0.0 ? B1 : 0.0);
+    double W = 0.5 * (sqB0 + sqB1);
+    double disc = W * W + B2;
+    if (disc < 0.0) return 0;
+
+    double sdisc = sqrt(disc);
+    out->b0 = 0.5 * (W + sdisc);
+    out->b1 = 0.5 * (sqB0 - sqB1);
+    out->b2 = 0.5 * (W - sdisc);
+    out->a1 = a1;
+    out->a2 = a2;
+    return 1;
+}
+
 static void eq_rebuild_for_rate_locked(int rate) {
     if (rate < 8000) rate = DEFAULT_OUT_RATE;
     int cur = __atomic_load_n(&eq_pub_idx, __ATOMIC_RELAXED);
@@ -114,15 +152,17 @@ static void eq_rebuild_for_rate_locked(int rate) {
         if (fabs(g) < 0.05) continue;
         double A = pow(10.0, g / 40.0);
         double w0 = 2.0 * M_PI * freq / (double)rate;
-        double al = sin(w0) / (2.0 * 1.4142135623730951);
-        double c = cos(w0);
-        double a0 = 1.0 + al / A;
         e->band_idx[na] = k;
-        e->active_bq[na].b0 = (1.0 + al * A) / a0;
-        e->active_bq[na].b1 = -2.0 * c / a0;
-        e->active_bq[na].b2 = (1.0 - al * A) / a0;
-        e->active_bq[na].a1 = -2.0 * c / a0;
-        e->active_bq[na].a2 = (1.0 - al / A) / a0;
+        if (!sonata_vicanek_peaking(w0, A, 1.4142135623730951, &e->active_bq[na])) {
+            double al = sin(w0) / (2.0 * 1.4142135623730951);
+            double c = cos(w0);
+            double a0 = 1.0 + al / A;
+            e->active_bq[na].b0 = (1.0 + al * A) / a0;
+            e->active_bq[na].b1 = -2.0 * c / a0;
+            e->active_bq[na].b2 = (1.0 - al * A) / a0;
+            e->active_bq[na].a1 = -2.0 * c / a0;
+            e->active_bq[na].a2 = (1.0 - al / A) / a0;
+        }
         na++;
     }
     e->n_active = na;
@@ -265,6 +305,32 @@ static inline double dsp_eq_sample_64(const EqSet *e, int c, double x, double pr
     return x;
 }
 
+static inline void dsp_eq_stereo_64(const EqSet *e, double *dl, double *dr, double pre) {
+#if defined(__aarch64__)
+    float64x2_t x = vmulq_n_f64(vcombine_f64(vdup_n_f64(*dl), vdup_n_f64(*dr)), pre);
+    int na = e->n_active;
+    for (int k = 0; k < na; k++) {
+        const Biquad *q = &e->active_bq[k];
+        int bi = e->band_idx[k];
+        double *zl = dsp_st.eq_z[0][bi];
+        double *zr = dsp_st.eq_z[1][bi];
+        float64x2_t z1 = vcombine_f64(vdup_n_f64(zl[0]), vdup_n_f64(zr[0]));
+        float64x2_t z2 = vcombine_f64(vdup_n_f64(zl[1]), vdup_n_f64(zr[1]));
+        float64x2_t y  = vfmaq_n_f64(z1, x, q->b0);
+        z1 = vfmsq_n_f64(vfmaq_n_f64(z2, x, q->b1), y, q->a1);
+        z2 = vfmsq_n_f64(vmulq_n_f64(x, q->b2), y, q->a2);
+        zl[0] = vgetq_lane_f64(z1, 0); zr[0] = vgetq_lane_f64(z1, 1);
+        zl[1] = vgetq_lane_f64(z2, 0); zr[1] = vgetq_lane_f64(z2, 1);
+        x = y;
+    }
+    *dl = vgetq_lane_f64(x, 0);
+    *dr = vgetq_lane_f64(x, 1);
+#else
+    *dl = dsp_eq_sample_64(e, 0, *dl, pre);
+    *dr = dsp_eq_sample_64(e, 1, *dr, pre);
+#endif
+}
+
 /* fmt_kind: 0 = F32SYS, 1 = S32SYS (32-bit), 2 = S32SYS (24-bit dithered), 3 = S16SYS
  * eq_mode : 0 = off,    1 = steady,          2 = ramping
  * Constant-folded by GCC -O2 into branch-free inner loops. */
@@ -288,8 +354,7 @@ static inline void dsp_fused_loop(const float *in_f32, uint8_t *out_stream, int 
         double dr = (double)in_f32[i * 2 + 1];
 
         if (eq_mode == 1) {
-            dl = dsp_eq_sample_64(e, 0, dl, steady_pre);
-            dr = dsp_eq_sample_64(e, 1, dr, steady_pre);
+            dsp_eq_stereo_64(e, &dl, &dr, steady_pre);
         } else if (eq_mode == 2) {
             if (dsp_st.eq_mix < target_mix) {
                 dsp_st.eq_mix += mix_step;
@@ -302,8 +367,8 @@ static inline void dsp_fused_loop(const float *in_f32, uint8_t *out_stream, int 
             if (fabs(dp) <= pre_step) dsp_st.eq_pre_cur = target_pre;
             else dsp_st.eq_pre_cur += (dp > 0.0 ? pre_step : -pre_step);
 
-            double wl = dsp_eq_sample_64(e, 0, dl, dsp_st.eq_pre_cur);
-            double wr = dsp_eq_sample_64(e, 1, dr, dsp_st.eq_pre_cur);
+            double wl = dl, wr = dr;
+            dsp_eq_stereo_64(e, &wl, &wr, dsp_st.eq_pre_cur);
             dl = dl + (wl - dl) * dsp_st.eq_mix;
             dr = dr + (wr - dr) * dsp_st.eq_mix;
         }

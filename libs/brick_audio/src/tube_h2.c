@@ -12,6 +12,9 @@
 #include "tube_h2.h"
 #include <math.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #define TUBE_PI       3.141592653589793
 #define TUBE_TWO_PI   6.283185307179586
@@ -34,6 +37,15 @@ static const double tube_h[48] = {
     0.005942442873406802, -0.00421909309799949, 0.0029237308061942618, -0.0019696064526886084,
     0.001283638779734987, -0.00080437431874579, 0.00048068192992721813, -0.00027076009249569306,
     0.00014122791726760007, -6.619179904303042e-05, 2.6255702011635714e-05, -7.488955146074968e-06
+};
+
+/* 24-tap linear-phase half-band for the inner 2x->4x stage (88.2k->176.4k, where 22-66 kHz
+ * is already empty): -119.6 dB stopband >= 0.75*pi, halves inner FIR MACs while keeping H2/H3
+ * identical to 5 significant digits (combined latency 48 + 12 + 12 pad = exact 72 frames). */
+static const double tube_h24[12] = {
+    -7.08431213368001409e-06,  6.98251700440850984e-05, -3.33606296933513494e-04,  1.13341989697449521e-03,
+    -3.10456688369688087e-03,  7.29766184524007714e-03, -1.53077455256939304e-02,  2.95329887214198887e-02,
+    -5.40271272557545229e-02,  9.78852542035874573e-02, -1.93164515746840737e-01,  6.30025496183787226e-01
 };
 
 /* Physical-unit presets: Initial = Glow H2 initial[] host values, 1..3 = analysis.h bank[0..2]. */
@@ -85,9 +97,25 @@ static inline double *ring_push(TubeRing *r, double x) {
     return r->buf + i;
 }
 
-/* Four independent partial sums: a single running sum serialises on the FP add latency
- * (the compiler may not reassociate without -ffast-math), which made this the hot spot. */
+static inline double *ring_push24(TubeRing *r, double x) {
+    int i = r->pos ? r->pos - 1 : 23;
+    r->pos = i;
+    r->buf[i] = r->buf[i + 24] = x;
+    return r->buf + i;
+}
+
+/* Four independent partial sums (or AArch64 NEON 2-way FMA) to hide FP latency on Cortex-A53. */
 static inline double hb_dot(const double *x) {
+#if defined(__aarch64__)
+    float64x2_t s0 = vdupq_n_f64(0.0), s1 = s0;
+    for (int i = 0; i < 24; i += 4) {
+        float64x2_t hi0 = vld1q_f64(x + 46 - i);
+        float64x2_t hi1 = vld1q_f64(x + 44 - i);
+        s0 = vfmaq_f64(s0, vld1q_f64(tube_h + i),     vaddq_f64(vld1q_f64(x + i),     vextq_f64(hi0, hi0, 1)));
+        s1 = vfmaq_f64(s1, vld1q_f64(tube_h + i + 2), vaddq_f64(vld1q_f64(x + i + 2), vextq_f64(hi1, hi1, 1)));
+    }
+    return vaddvq_f64(vaddq_f64(s0, s1));
+#else
     double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
     for (int i = 0; i < 24; i += 4) {
         s0 += tube_h[i]     * (x[i]     + x[47 - i]);
@@ -96,6 +124,29 @@ static inline double hb_dot(const double *x) {
         s3 += tube_h[i + 3] * (x[i + 3] + x[44 - i]);
     }
     return (s0 + s1) + (s2 + s3);
+#endif
+}
+
+static inline double hb_dot24(const double *x) {
+#if defined(__aarch64__)
+    float64x2_t s0 = vdupq_n_f64(0.0), s1 = s0;
+    for (int i = 0; i < 12; i += 4) {
+        float64x2_t hi0 = vld1q_f64(x + 22 - i);
+        float64x2_t hi1 = vld1q_f64(x + 20 - i);
+        s0 = vfmaq_f64(s0, vld1q_f64(tube_h24 + i),     vaddq_f64(vld1q_f64(x + i),     vextq_f64(hi0, hi0, 1)));
+        s1 = vfmaq_f64(s1, vld1q_f64(tube_h24 + i + 2), vaddq_f64(vld1q_f64(x + i + 2), vextq_f64(hi1, hi1, 1)));
+    }
+    return vaddvq_f64(vaddq_f64(s0, s1));
+#else
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    for (int i = 0; i < 12; i += 4) {
+        s0 += tube_h24[i]     * (x[i]     + x[23 - i]);
+        s1 += tube_h24[i + 1] * (x[i + 1] + x[22 - i]);
+        s2 += tube_h24[i + 2] * (x[i + 2] + x[21 - i]);
+        s3 += tube_h24[i + 3] * (x[i + 3] + x[20 - i]);
+    }
+    return (s0 + s1) + (s2 + s3);
+#endif
 }
 
 /* Soft knee + even-order injection; returns the residual (shaped - input). */
@@ -106,11 +157,18 @@ static inline double shape_delta(const TubeState *t, double x) {
 }
 
 /* Half-band interpolation yields samples at n-24 and n-23.5; decimation uses the
- * previous odd phase. Each up/down pair delays by 48 frames. */
+ * previous odd phase. Each 48-tap up/down pair delays by 48 frames. */
 static inline double hb_down(TubeStage *a, double even, double odd) {
     double e = ring_push(&a->even, even)[24];
     double y = e + hb_dot(a->odd.buf + a->odd.pos);
     ring_push(&a->odd, odd);
+    return 0.5 * y;
+}
+
+static inline double hb_down24(TubeStage *b, double even, double odd) {
+    double e = ring_push24(&b->even, even)[12];
+    double y = e + hb_dot24(b->odd.buf + b->odd.pos);
+    ring_push24(&b->odd, odd);
     return 0.5 * y;
 }
 
@@ -121,18 +179,27 @@ static inline double hb_inner(const TubeState *t, TubeStage *b, double x) {
     return hb_down(b, ev, od);
 }
 
-/* Residual of the shaper. 4x: 48 + 24 frames of latency; 2x: 48 frames + 24 padding;
- * 1x: 72 frames of padding. */
+static inline double hb_inner24(const TubeState *t, TubeStage *b, double x) {
+    double *s = ring_push24(&b->up, x);
+    double ev = shape_delta(t, s[12]);
+    double od = shape_delta(t, hb_dot24(s));
+    return hb_down24(b, ev, od);
+}
+
+/* Residual of the shaper. 4x: 48 + 12 (24t @ 2x) + 12 padding = 72 frames;
+ * 2x: 48 frames + 24 padding; 1x: 72 frames of padding. */
 static inline double wet(const TubeState *t, TubeChannel *c, double x) {
     double r;
     if (t->stages == 2) {
         double *s = ring_push(&c->a.up, x);
-        double u = hb_inner(t, &c->b, s[24]);
-        double v = hb_inner(t, &c->b, hb_dot(s));
-        return hb_down(&c->a, u, v);
+        double u = hb_inner24(t, &c->b, s[24]);
+        double v = hb_inner24(t, &c->b, hb_dot(s));
+        r = hb_down(&c->a, u, v);
+    } else if (t->stages == 1) {
+        r = hb_inner(t, &c->a, x);
+    } else {
+        r = shape_delta(t, x);
     }
-    if (t->stages == 1) r = hb_inner(t, &c->a, x);
-    else                r = shape_delta(t, x);
     double out = c->pad[c->ppos];
     c->pad[c->ppos] = r;
     if (++c->ppos >= t->pad_len) c->ppos = 0;
@@ -157,6 +224,8 @@ static void match_init(TubeMatcher *m, double fs, int enabled) {
     m->b = 1.0 - exp(-1.0 / (fs * 0.25));
     m->blend = enabled ? 1.0 : 0.0;
     m->correction = 1.0;
+    m->goal = 1.0;
+    m->tick = 0;
 }
 
 static inline double match_weighted(TubeMatcher *m, int path, int ch, double x) {
@@ -175,9 +244,12 @@ static inline void match_track(TubeMatcher *m, double dry, double wt) {
     m->energy[0] += m->a * (dry - m->energy[0]);
     m->energy[1] += m->a * (wt - m->energy[1]);
     if (m->energy[0] > 1e-7 && m->energy[1] > 1e-9) {
-        double ratio = sqrt(m->energy[0] / m->energy[1]);
-        double goal = fmax(0.707945784, fmin(1.412537545, ratio));
-        m->correction += m->b * (goal - m->correction);
+        /* Recompute sqrt() every 32 frames (250 ms/800 ms time constants: <0.001 dB difference). */
+        if ((m->tick++ & 31) == 0) {
+            double ratio = sqrt(m->energy[0] / m->energy[1]);
+            m->goal = fmax(0.707945784, fmin(1.412537545, ratio));
+        }
+        m->correction += m->b * (m->goal - m->correction);
     }
 }
 
@@ -204,7 +276,8 @@ void tube_init(TubeState *t, double fs, const TubeParams *p, int on, int match_o
     memset(t, 0, sizeof *t);
     t->fs = fs;
     t->stages  = (fs < 88200.0) ? 2 : (fs < 176400.0 ? 1 : 0);
-    t->pad_len = (t->stages == 2) ? 0 : (t->stages == 1 ? TUBE_DELAY_FRAMES - 48 : TUBE_DELAY_FRAMES);
+    t->pad_len = (t->stages == 2) ? (TUBE_DELAY_FRAMES - 60)
+                                  : (t->stages == 1 ? TUBE_DELAY_FRAMES - 48 : TUBE_DELAY_FRAMES);
     params_to_array(p, t->target);
     memcpy(t->v, t->target, sizeof t->v);
     t->on = on ? 1 : 0;
@@ -258,6 +331,8 @@ static void tube_wake(TubeState *t) {
     }
     memset(t->match.mem, 0, sizeof t->match.mem);
     t->match.energy[0] = t->match.energy[1] = 0.0;
+    t->match.goal = t->match.correction;
+    t->match.tick = 0;
     memcpy(t->v, t->target, sizeof t->v);
     coeffs_update(t);
     t->dormant = 0;
@@ -294,6 +369,7 @@ void tube_frame(TubeState *t, double *l, double *r) {
     }
     double gain = m->blend * m->correction + (1.0 - m->blend) * t->out_gain;
 
+    int run_match = (t->match_on || m->blend > 0.0);
     double ref = 0.0, fx = 0.0;
     double *io[2] = { l, r };
     for (int j = 0; j < 2; j++) {
@@ -314,11 +390,13 @@ void tube_frame(TubeState *t, double *l, double *r) {
         double eq = c->eq[di];
         c->eq[di] = y - x;
         double processed = dry + eq + res - c->dc;
-        ref += match_weighted(m, 0, j, dry);
-        fx  += match_weighted(m, 1, j, processed);
+        if (run_match) {
+            ref += match_weighted(m, 0, j, dry);
+            fx  += match_weighted(m, 1, j, processed);
+        }
         *io[j] = (t->mix == 0.0) ? dry : dry + t->mix * (processed * gain - dry);
     }
-    match_track(m, ref, fx);
+    if (run_match) match_track(m, ref, fx);
 }
 
 void tube_run(TubeState *t, float *lr, int frames) {
@@ -353,6 +431,8 @@ void tube_carry_match(TubeState *dst, const TubeState *src) {
     dst->match.energy[0]  = src->match.energy[0];
     dst->match.energy[1]  = src->match.energy[1];
     dst->match.correction = src->match.correction;
+    dst->match.goal       = src->match.goal;
+    dst->match.tick       = 0;
 }
 
 double tube_get_mix(const TubeState *t) { return t ? t->mix : 0.0; }

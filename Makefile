@@ -20,6 +20,7 @@ LIB_DIR := $(OUT_DIR)/lib
 BIN_DIR := $(OUT_DIR)/bin
 
 EXTRA_CFLAGS ?=
+AUDIO_OPT ?= -O3 -mcpu=cortex-a53 -ffp-contract=fast
 STANDALONE_CFLAGS :=
 ifeq ($(BRICK_STANDALONE_STOCK),1)
 STANDALONE_CFLAGS := -DBRICK_STANDALONE_STOCK=1
@@ -28,7 +29,7 @@ endif
 WARN_CFLAGS := -Wall -Wextra -Wno-unused-parameter -Werror=format-security
 SEC_CFLAGS  := -D_FORTIFY_SOURCE=2 -fstack-protector-strong
 BASE_CFLAGS := -std=c99 -O2 -pthread -D_REENTRANT $(WARN_CFLAGS) $(SEC_CFLAGS) $(STANDALONE_CFLAGS) $(EXTRA_CFLAGS)
-BASE_CXXFLAGS := -O2 -DNDEBUG -DR8B_PFFFT_DOUBLE=1 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter $(STANDALONE_CFLAGS)
+BASE_CXXFLAGS := $(AUDIO_OPT) -DNDEBUG -DR8B_PFFFT_DOUBLE=1 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-unused-parameter $(STANDALONE_CFLAGS)
 HOST_CFLAGS := -std=c99 -O2 -Wall -Wextra -Wno-unused-parameter -pthread -D_REENTRANT
 
 ifneq ($(SYSROOT),)
@@ -61,8 +62,7 @@ $(addprefix lib-,$(LIB_NAMES)): lib-%:
 			o="$(OBJ_DIR)/libs/$*/$$(basename $$s .c).o"; \
 			echo "[CC] $$s -> $$o"; \
 			if [ "$*" = "brick_audio" ]; then \
-				opt="-O2"; \
-				case "$$s" in */tube_h2.c|*/os_pffft.c) opt="-O3 -mcpu=cortex-a53";; esac; \
+				opt="$(AUDIO_OPT)"; \
 				$(CC) -std=c99 $$opt -fPIC -pthread -D_REENTRANT -Wall -Wno-unused-parameter -Wno-unused-result $(SEC_CFLAGS) -Werror=format-security \
 					-Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -Ilibs/brick_ipc/include \
 					-I$(DEPS)/include -I$(DEPS)/include/r8brain -c "$$s" -o "$$o" || exit 1; \
@@ -94,7 +94,7 @@ endif
 	fi
 	@mkdir -p $(BIN_DIR) $(OBJ_DIR)/apps/$(app)
 	@if [ -f "apps/$(app)/brickos.mk" ]; then \
-		$(MAKE) -f "apps/$(app)/brickos.mk" ROOT_DIR="$$(pwd)" OUT_DIR="$$(pwd)/$(OUT_DIR)" OBJ_DIR="$$(pwd)/$(OBJ_DIR)/apps/$(app)" CC="$(CC)" CXX="$(CXX)" STRIP="$(STRIP)" DEPS="$$(pwd)/$(DEPS)" BASE_CFLAGS="$(BASE_CFLAGS) $(CROSS_INC)"; \
+		$(MAKE) -f "apps/$(app)/brickos.mk" ROOT_DIR="$$(pwd)" OUT_DIR="$$(pwd)/$(OUT_DIR)" OBJ_DIR="$$(pwd)/$(OBJ_DIR)/apps/$(app)" CC="$(CC)" CXX="$(CXX)" STRIP="$(STRIP)" DEPS="$$(pwd)/$(DEPS)" BASE_CFLAGS="$(BASE_CFLAGS) $(CROSS_INC)" AUDIO_OPT="$(AUDIO_OPT)"; \
 	else \
 		echo "[app] apps/$(app): skeleton / legacy repo (brickos.mk not wired yet)"; \
 	fi
@@ -110,7 +110,7 @@ endif
 	fi
 	@mkdir -p $(BIN_DIR) $(OBJ_DIR)/daemons/$(daemon)
 	@if [ -f "daemons/$(daemon)/brickos.mk" ]; then \
-		$(MAKE) -f "daemons/$(daemon)/brickos.mk" ROOT_DIR="$$(pwd)" OUT_DIR="$$(pwd)/$(OUT_DIR)" OBJ_DIR="$$(pwd)/$(OBJ_DIR)/daemons/$(daemon)" CC="$(CC)" CXX="$(CXX)" STRIP="$(STRIP)" DEPS="$$(pwd)/$(DEPS)" BASE_CFLAGS="$(BASE_CFLAGS) $(CROSS_INC)"; \
+		$(MAKE) -f "daemons/$(daemon)/brickos.mk" ROOT_DIR="$$(pwd)" OUT_DIR="$$(pwd)/$(OUT_DIR)" OBJ_DIR="$$(pwd)/$(OBJ_DIR)/daemons/$(daemon)" CC="$(CC)" CXX="$(CXX)" STRIP="$(STRIP)" DEPS="$$(pwd)/$(DEPS)" BASE_CFLAGS="$(BASE_CFLAGS) $(CROSS_INC)" AUDIO_OPT="$(AUDIO_OPT)"; \
 	else \
 		echo "[daemon] daemons/$(daemon): skeleton / legacy repo (brickos.mk not wired yet)"; \
 	fi

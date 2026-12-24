@@ -46,12 +46,16 @@ typedef struct {
     StyleBiquad bq[4];
     StyleState  st[2][4];
     int         nbq;
-    double      drive, bias, bias_out;
+    double      drive, bias, bias_out, sat_norm;
+    double      adaa_u[2], adaa_r[2]; /* 1st-order ADAA state for algebraic sigmoid */
     double      dc_x[2], dc_y[2], dc_a;
 
     float       delay[2][STYLE_DELAY_LEN];
     int         wpos;
     double      base, wow_dev, flutter_dev, wow_ph, flutter_ph, wow_inc, flutter_inc;
+    double      wow_c, wow_s, wow_dc, wow_ds;
+    double      flut_c, flut_s, flut_dc, flut_ds;
+    int         lfo_cnt;
 
     StyleBiquad side_hp;              /* vinyl: bass to mono */
     StyleState  side_st;
