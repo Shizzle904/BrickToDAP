@@ -47,10 +47,10 @@ static const OsOutMeta OUT_TABLE[OS_OUT_COUNT] = {
         .base_cpu_pct = 34, .min_cpu_mhz = 1200, .rec_cpu_mode = 3, .max_eco_mode = 0,
         .name_zh = "DSD64 (Trellis-4 前瞻 EC)", .name_en = "DSD64 (Trellis-4 EC)",
         .short_badge = "DSD64-EC",
-        .spec_zh = "客观：2 步 4 路径前瞻 EC · 129 dB SNR · 约 34% CPU · 抑空闲音",
-        .spec_en = "Spec: 2-step 4-path Trellis EC · 129 dB SNR · ~34% CPU · Low idle tone",
-        .desc_zh = "听感：类 HQPlayer ASDM7EC 思路压低基底互调，背景更黑、弱音微动态与顺滑度优于普通 DSD64。",
-        .desc_en = "Sound: Suppresses modulation distortion & idle tones for darker background and finer decay."
+        .spec_zh = "客观：2 步 4 路径前瞻 · 仿真底噪仅低约 1.5 dB · 约 34% CPU",
+        .spec_en = "Spec: 2-step 4-path Trellis · ~1.5 dB lower noise in sim · ~34% CPU",
+        .desc_zh = "说明：量化前多看一步的 DSD64。仿真里和普通 DSD64 差别很小，但更耗电；想省电选 CLANS-7。",
+        .desc_en = "Note: DSD64 with one bit of look-ahead. Very close to CLANS-7 in simulation and costs more power."
     },
     {
         .id = OS_OUT_DSD128_CLANS, .is_dsd = 1, .dsd_osr = 128, .is_trellis = 0, .requires_native = 0,
@@ -67,10 +67,10 @@ static const OsOutMeta OUT_TABLE[OS_OUT_COUNT] = {
         .base_cpu_pct = 58, .min_cpu_mhz = 1900, .rec_cpu_mode = 4, .max_eco_mode = 0,
         .name_zh = "DSD128 (Trellis-4 前瞻 EC)", .name_en = "DSD128 (Trellis-4 EC)",
         .short_badge = "DSD128-EC",
-        .spec_zh = "客观：5.64 MHz + 前瞻 EC · 149 dB SNR · 约 58% CPU · 旗舰纯净",
-        .spec_en = "Spec: 5.64 MHz + Trellis EC · 149 dB SNR · ~58% CPU · Flagship purity",
-        .desc_zh = "听感：便携端 DSD 纯净度甜点天花板，兼顾极高信噪比、漆黑背景与细腻柔润的微动态。",
-        .desc_en = "Sound: Flagship balance of 149 dB purity, black silence, and silky micro-dynamics."
+        .spec_zh = "客观：2 步 4 路径前瞻 · 仿真与普通 DSD128 基本相同 · 约 58% CPU",
+        .spec_en = "Spec: 2-step 4-path Trellis · same as DSD128 in sim · ~58% CPU",
+        .desc_zh = "说明：量化前多看一步的 DSD128。仿真里测不出与普通 DSD128 的差别，只是更耗电。",
+        .desc_en = "Note: DSD128 with one bit of look-ahead. No measurable difference from CLANS-7 in simulation."
     },
     {
         .id = OS_OUT_DSD256_CLANS, .is_dsd = 1, .dsd_osr = 256, .is_trellis = 0, .requires_native = 1,
