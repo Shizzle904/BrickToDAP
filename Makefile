@@ -36,7 +36,7 @@ CROSS_INC := -I$(SYSROOT)/usr/include/SDL2
 endif
 
 LIB_NAMES := brick_platform brick_ui brick_audio brick_ipc
-APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac
+APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad
 DAEMON_NAMES := usbaudio btaudio powertuner tailscale
 
 .PHONY: all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
@@ -145,6 +145,25 @@ host-tests:
 	@echo "[HOST_CC] tests/test_dac_remote.c -> $(OUT_DIR)/tests/test_dac_remote"
 	@$(HOST_CC) $(HOST_CFLAGS) -Iapps/dac/src -Ilibs/brick_platform/include '-DREMOTE_DEV="/tmp/test_dac_remote.fifo"' tests/test_dac_remote.c apps/dac/src/remote.c -o $(OUT_DIR)/tests/test_dac_remote
 	@$(OUT_DIR)/tests/test_dac_remote
+	@echo "[HOST_CC] tests/test_gamepad.c -> $(OUT_DIR)/tests/test_gamepad"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-DBRICK_GAMEPAD_NO_HW_INPUT -DBRICK_GAMEPAD_MOCK_BT \
+		-Iapps/gamepad/src -Ilibs/brick_platform/include \
+		tests/test_gamepad.c apps/gamepad/src/hid_desc.c apps/gamepad/src/pad_mapper.c \
+		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/cfg.c \
+		-o $(OUT_DIR)/tests/test_gamepad
+	@$(OUT_DIR)/tests/test_gamepad
+	@echo "[HOST_CC] tests/test_gamepad_app.c -> $(OUT_DIR)/tests/test_gamepad_app"
+	@$(HOST_CC) -std=c99 -O1 -pthread -D_GNU_SOURCE -w -ffunction-sections -fdata-sections \
+		-DBRICK_GAMEPAD_NO_HW_INPUT -DBRICK_GAMEPAD_MOCK_BT \
+		-Itests -Itests/stubs/sdl -Iapps/gamepad/src \
+		-Ilibs/brick_platform/include -Ilibs/brick_ui/include -Ilibs/brick_ipc/include \
+		tests/test_gamepad_app.c apps/gamepad/src/hid_desc.c apps/gamepad/src/pad_mapper.c \
+		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/cfg.c \
+		apps/gamepad/src/ui_view.c libs/brick_ipc/src/*.c \
+		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread \
+		-o $(OUT_DIR)/tests/test_gamepad_app
+	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_gamepad_app
 	@echo "[HOST_CC] tests/test_eq_override.c -> $(OUT_DIR)/tests/test_eq_override"
 	@$(HOST_CC) $(HOST_CFLAGS) -Idaemons/usbaudio/src -Ilibs/brick_audio/include -Ilibs/brick_ipc/include \
 		tests/test_eq_override.c libs/brick_ipc/src/*.c \
@@ -426,7 +445,7 @@ verify-glibc:
 	if [ "$$found" -eq 0 ]; then \
 		echo "[verify-glibc] No target ELF binaries in $(OUT_DIR)/{bin,lib,dist} yet (skeleton OK)"; \
 	fi; \
-	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui; do \
+	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui $(OUT_DIR)/bin/brick_gamepad; do \
 		if [ -f "$$no_alsa" ]; then \
 			echo "[verify-deps] Checking $$no_alsa (ZERO libasound)..."; \
 			$(READELF) -d "$$no_alsa" | grep NEEDED || true; \

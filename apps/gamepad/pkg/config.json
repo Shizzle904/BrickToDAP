@@ -1,0 +1,9 @@
+{
+    "label": "蓝牙手柄",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "无线蓝牙手柄、媒体遥控与键盘 / Bluetooth Gamepad & Remote",
+    "brick_category": "tools",
+    "brick_splash": true,
+    "brick_order": 6
+}
