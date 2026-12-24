@@ -16,11 +16,6 @@
   <a href="#简体中文"><strong>简体中文</strong></a> · <a href="#english"><strong>English</strong></a>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/desktop-turntable.jpg" width="49%" alt="BrickToDAP desktop - Turntable" />
-  <img src="docs/screenshots/sonata-turntable.jpg" width="49%" alt="Sonata now playing - Turntable" />
-</p>
-
 ---
 
 <a id="简体中文"></a>
@@ -40,37 +35,51 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 ### 📸 界面预览
 
-**桌面：5 套布局 × 8 套配色，可自由组合**
-
-| 唱机 · 黑胶（默认） | CD 盒 · 曜石 | 磁带机 · 黑胶 |
+| 桌面 | Sonata · 本地音乐 | Kikoeru · 局域网音声 |
 | :---: | :---: | :---: |
-| ![唱机](docs/screenshots/desktop-turntable.jpg) | ![CD 盒](docs/screenshots/desktop-jewel-cd.jpg) | ![磁带机](docs/screenshots/desktop-cassette.jpg) |
-| **杂志 · 纸本** | **花信 · 樱夜** | **桌面卡片编辑** |
-| ![杂志](docs/screenshots/desktop-magazine.jpg) | ![花信](docs/screenshots/desktop-petal.jpg) | ![卡片编辑](docs/screenshots/home-card-editor.jpg) |
+| ![桌面](docs/screenshots/desktop-turntable.jpg) | ![Sonata 播放页](docs/screenshots/sonata-turntable.jpg) | ![Kikoeru 播放页](docs/screenshots/kikoeru-player.jpg) |
 
-**Sonata：每套布局都有自己的播放页和曲库页，也可以单独覆盖桌面主题**
+> 截图里的专辑、作品、封面、人名和歌词均为程序生成的演示内容。
 
-| 唱机 · 播放页 | CD 盒 · 播放页（透视翻盖） | 磁带机 · 播放页（透明水晶壳） |
+<details>
+<summary>🎨 <strong>桌面：其他布局与配色（5 套布局 × 8 套配色，可自由组合）</strong></summary>
+
+| CD 盒 · 曜石 | 磁带机 · 黑胶 | 杂志 · 纸本 |
 | :---: | :---: | :---: |
-| ![Sonata 唱机](docs/screenshots/sonata-turntable.jpg) | ![Sonata CD 播放页](docs/screenshots/sonata-jewel-cd.jpg) | ![Sonata 磁带机](docs/screenshots/sonata-cassette.jpg) |
-| **CD 盒 · 唱片架** | **杂志 · 播放页** | **花信 · 播放页** |
-| ![Sonata CD 唱片架](docs/screenshots/sonata-cd-rack.jpg) | ![Sonata 杂志](docs/screenshots/sonata-magazine.jpg) | ![Sonata 花信](docs/screenshots/sonata-petal.jpg) |
-| **应用内主题覆盖** | | |
-| ![主题覆盖](docs/screenshots/sonata-theme-override.jpg) | | |
+| ![CD 盒](docs/screenshots/desktop-jewel-cd.jpg) | ![磁带机](docs/screenshots/desktop-cassette.jpg) | ![杂志](docs/screenshots/desktop-magazine.jpg) |
+| **花信 · 樱夜** | **桌面卡片编辑** | |
+| ![花信](docs/screenshots/desktop-petal.jpg) | ![卡片编辑](docs/screenshots/home-card-editor.jpg) | |
 
-**Kikoeru：离线曲库、音轨目录与带字幕的播放页**
+</details>
 
-| 本地曲库 | 目录与音轨 | 播放页 |
+<details>
+<summary>🎵 <strong>Sonata：其他布局（每套都有播放页和曲库页，也可单独覆盖桌面主题）</strong></summary>
+
+| CD 盒 · 播放页（透视翻盖） | 磁带机 · 播放页（透明水晶壳） | CD 盒 · 唱片架 |
 | :---: | :---: | :---: |
-| ![Kikoeru 本地曲库](docs/screenshots/kikoeru-library.jpg) | ![Kikoeru 音轨目录](docs/screenshots/kikoeru-tracks.jpg) | ![Kikoeru 播放页](docs/screenshots/kikoeru-player.jpg) |
+| ![Sonata CD 播放页](docs/screenshots/sonata-jewel-cd.jpg) | ![Sonata 磁带机](docs/screenshots/sonata-cassette.jpg) | ![Sonata CD 唱片架](docs/screenshots/sonata-cd-rack.jpg) |
+| **杂志 · 播放页** | **花信 · 播放页** | **应用内主题覆盖** |
+| ![Sonata 杂志](docs/screenshots/sonata-magazine.jpg) | ![Sonata 花信](docs/screenshots/sonata-petal.jpg) | ![主题覆盖](docs/screenshots/sonata-theme-override.jpg) |
 
-> Sonata 与 Kikoeru 截图里的专辑、作品、封面、人名和歌词均为程序生成的演示内容。
+</details>
 
-**`MENU + SELECT` 悬浮控制中心：跟随当前桌面主题与配色**
+<details>
+<summary>🎧 <strong>Kikoeru：本地曲库与音轨目录</strong></summary>
+
+| 本地曲库 | 目录与音轨 |
+| :---: | :---: |
+| ![Kikoeru 本地曲库](docs/screenshots/kikoeru-library.jpg) | ![Kikoeru 音轨目录](docs/screenshots/kikoeru-tracks.jpg) |
+
+</details>
+
+<details>
+<summary>🎛️ <strong><code>MENU + SELECT</code> 悬浮控制中心（跟随桌面主题与配色）</strong></summary>
 
 | 唱机：底部抽屉 | 磁带机：顶部下拉 |
 | :---: | :---: |
 | ![PowerTuner 唱机](docs/screenshots/powertuner-turntable.jpg) | ![PowerTuner 磁带机](docs/screenshots/powertuner-cassette.jpg) |
+
+</details>
 
 ### ✨ 核心特性
 
@@ -89,10 +98,16 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 - **Kikoeru**（局域网音声，对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 个页签浏览、离线下载与断点续播、双语字幕、睡眠定时、暗夜床头模式。
 - **Jellyfin**：Quick Connect 或账号登录、服务端转码串流（含字幕烧录）、离线缓存、RetroArch GLSL 画面滤镜。
 - **DAC 模式**（开发中，尚未完成真机验收）：用底部 USB-C 接口连接电脑，掌机就是一块 USB 声卡（44.1–384 kHz，16 / 24 / 32 位）；声音经过均衡器、电子管、Crossfeed 和超采样后，从扬声器、耳机或顶部接口的 USB DAC 播放。使用期间底部接口的 adb 与 USB 传歌不可用，退出后恢复。开启长滤波器超采样会带来约 0.4–0.8 秒延迟，看视频时请关闭。另有「DAC + 控制」和「仅控制」模式：掌机按键当作电脑的媒体键或键盘，电脑无需装驱动。采样率和位深可以固定，也可以设为「自动」，由电脑选择。输入或顶部接口的 USB DAC 高于 192 kHz 时，电平表换成提醒文字，画面静止，以免干扰声音。
+- **蓝牙接收**：手机经蓝牙把声音送到掌机，经音效处理后播放，按键可控制播放和切歌；退出后恢复为连接耳机。支持 SBC / AAC / aptX / aptX HD。部分播放器（如 YouTube Music）取不到曲目信息。
+- **蓝牙手柄**：掌机当作电脑等设备的无线手柄、键盘或媒体遥控，免驱动。目前只在 Windows 上实测过；标准手柄布局还没有适配，部分网页或游戏里的摇杆轴显示会不一样。
 - **系统设置**：Wi-Fi（软键盘配网）、蓝牙、系统级 10 段 EQ、Tailscale、电源与 `FN` / `F1` / `F2` 键位。
 
 #### 3. 音频、电源与稳定性
 
+- **音效面板（`MENU + START`）**：Sonata 与 Kikoeru 共用同一套布局，Kikoeru 可以单独覆盖某一项。
+  - 风格：胆味、磁带、黑胶、12 位采样机，一次开一种，强度可调。
+  - 10 段 EQ、耳机 Crossfeed、超采样。
+  - IR 卷积：用于耳机校正或空间声。把 WAV（16 / 24 / 32 位整数或 32 位浮点，最长约 1.5 秒）放进 `System/bricktodap/ir/`，在面板里选择。DSD 直通和高于 192 kHz 的声音不处理。
 - **音频路由自动仲裁**：USB DAC > 蓝牙 > 机身扬声器，可在悬浮控制中心手动覆盖；USB DAC 音量同步、线控按键、拔出自动暂停。
 - **蓝牙 HD**：bluealsa，支持 LDAC / aptX HD / AAC / SBC-XQ，AVRCP 音量接管，耳机断开自动暂停。
 - **闲置休眠**：默认 5 分钟无操作暗屏，再过 10 分钟深度休眠；时长可改（含永不），也可关掉接管、交还原厂。播放和传输中不会休眠。
@@ -244,7 +259,8 @@ docker run --rm -v "$PWD:/work" \
 | 目录 | 内容 |
 | :--- | :--- |
 | `libs/` | 静态库：`brick_platform`（输入 / 电源 / 显示）、`brick_ui`（主题 / 绘制 / 双语）、`brick_audio`（EQ / 超采样 / DSD）、`brick_ipc`（`/tmp` 状态与控制文件） |
-| `apps/` | `bricktodap` 桌面、`settings_ui` 系统设置、`sonata`、`kikoeru`、`jellyfin`、`dac` |
+| `apps/` | `bricktodap` 桌面、`settings_ui` 系统设置、`sonata`、`kikoeru`、`jellyfin`、`dac`（含蓝牙接收）、`gamepad` |
+| `kernel/` | DAC 模式用的 USB 声卡与按键内核模块 |
 | `daemons/` | `usbaudio`、`btaudio`、`powertuner`、`tailscale` |
 | `shared/` | 字体、根证书、主题、启动与安装脚本、覆盖包里的安装器（`overlay/`） |
 | `build/` | 依赖编译、Docker 交叉编译与覆盖包打包脚本 |
@@ -262,6 +278,11 @@ docker run --rm -v "$PWD:/work" \
 
 ### 📝 版本记录
 
+- **未发布**（源码已更新，还没有对应的安装包）：
+  - 新增：音效面板的风格页（磁带、黑胶、12 位采样机）、IR 卷积、耳机 Crossfeed；蓝牙接收与蓝牙手柄；DAC 模式的采样率和位深可由电脑选择；应用打开和退出的过渡动画；充电上限（默认关）；自适应降频（默认关）；无封面专辑自动生成封面。
+  - 修复：内置声卡播放 44.1 kHz 系列时快约 8%；Jellyfin 换不同尺寸的视频后闪退；DAC 模式开始播放时丢掉开头；SoXR 滤波输出 DSD 时可能丢数据；过长的歌词改为换行。
+  - 提速：长滤波、FIR 超采样与 DSD256 的计算。
+  - 还没有充分实测：DSD256 熄屏和长时间播放；新版 DAC 模式里的 IR 卷积；Kikoeru 里的新风格和 IR 卷积。
 - **v0.1.4**（2026-12-21）：Sonata 与桌面端磁带主题重构为透明水晶壳（修复毛玻璃裁切错位与底槽磁带条遮挡、双带盘随进度移带与缠绕环纹、完整磁头机械组压合/退回与磁带微垂动画），切歌触发 `REW` / `FF` 钢琴键按下回弹动画；CD 盒主题新增透视翻折内页盖；唱机与 CD 盒桌面焦点高亮框与图标着色同步插值（`140ms out_cubic`）；修复 `BuMenu` 子菜单首帧透明与偏移、`F1`/`F2` 全局快捷分发、杂志子菜单遮罩与 Jellyfin 电源菜单预设读取。
 - **v0.1.3**（2026-12-20）：断电或 SD 卡写满时不再丢曲库、设置和歌单，标签编辑中断后能找回原文件；覆盖升级保留主题与 Sonata 配置；修复 Tailscale 开机自启无法关闭、均衡器状态偶发读错；覆盖包附带许可证文本。
 - **v0.1.2**（2026-12-20）：闲置自动暗屏与深度休眠由本项目接管，时长可设；系统弹窗改为跟随主题；实体 `F1` / `F2` 现在有反应了；Sonata 新增胆味模拟（电子管 H2），CD 盒频谱分左右声道。
@@ -276,7 +297,7 @@ docker run --rm -v "$PWD:/work" \
 
 - Sonata 派生自 Ponjen 的 [Vibe](https://github.com/Ponjen/Vibe-A-Vibecoded-Music-Player-for-the-TrimUI-Brick)。
 - 胆味模拟移植自一位朋友编写的 Glow H2 1.3（GPL-3.0）。
-- [FFmpeg](https://ffmpeg.org/)、[libsoxr](https://sourceforge.net/projects/soxr/)、[r8brain-free-src](https://github.com/avaneev/r8brain-free-src)、[bluez-alsa](https://github.com/arkq/bluez-alsa)、[Tailscale](https://tailscale.com/)、[cJSON](https://github.com/DaveGamble/cJSON)、[SDL2](https://www.libsdl.org/)、[stb_image](https://github.com/nothings/stb)、[libretro/glsl-shaders](https://github.com/libretro/glsl-shaders)、[kikoeru-express](https://github.com/Number178/kikoeru-express)、[LoveRetro/tg5040-toolchain](https://github.com/LoveRetro/tg5040-toolchain)、[hugorosario/BrickTools](https://github.com/hugorosario/BrickTools)。
+- [FFmpeg](https://ffmpeg.org/)、[libsoxr](https://sourceforge.net/projects/soxr/)、[r8brain-free-src](https://github.com/avaneev/r8brain-free-src)、[PFFFT](https://bitbucket.org/jpommier/pffft)、[libbs2b](https://bs2b.sourceforge.net/)、[bluez-alsa](https://github.com/arkq/bluez-alsa)、[Tailscale](https://tailscale.com/)、[cJSON](https://github.com/DaveGamble/cJSON)、[SDL2](https://www.libsdl.org/)、[stb_image](https://github.com/nothings/stb)、[libretro/glsl-shaders](https://github.com/libretro/glsl-shaders)、[kikoeru-express](https://github.com/Number178/kikoeru-express)、[LoveRetro/tg5040-toolchain](https://github.com/LoveRetro/tg5040-toolchain)、[hugorosario/BrickTools](https://github.com/hugorosario/BrickTools)。
 
 ---
 
@@ -291,7 +312,7 @@ BrickToDAP installs as a **stock OS overlay**: no flashing and no repartitioning
 - **Unified Settings**: system, Tailscale, equalizer, Bluetooth and power in one app.
 - **Four resident services**: USB audio (`usbaudio`), Bluetooth audio (`btaudio`), power tuning and overlay control center (`powertuner`), and Tailscale (optional).
 
-This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBrick, UsbAudioBrick, BtAudioBrick, PowerTunerBrick and TailscaleBrick projects. Screenshots are in the tables above; the albums, works, covers, names and lyrics shown in them are generated demo content.
+This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBrick, UsbAudioBrick, BtAudioBrick, PowerTunerBrick and TailscaleBrick projects. Screenshots are in the Chinese section above (themes and layouts are collapsed there); the albums, works, covers, names and lyrics shown in them are generated demo content.
 
 **Standalone app packaging is unverified.** Only the integrated overlay is released. `build/build_standalone.sh` has not been tested and the background services' standalone launch scripts have been removed, so building or installing a single app or service on its own is not supported. The old standalone repositories are no longer updated; their past releases stay frozen.
 
@@ -302,6 +323,9 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 - **Kikoeru** (for [kikoeru-express](https://github.com/Number178/kikoeru-express)): browsing, offline downloads with resume, bilingual subtitles, sleep timer, night mode.
 - **Jellyfin**: Quick Connect or password login, server-side transcoded streaming with burned-in subtitles, offline cache, RetroArch GLSL filters.
 - **DAC mode** (in development, not yet accepted on hardware): connect a computer to the bottom USB-C port and the handheld becomes a USB sound card (44.1-384 kHz, 16 / 24 / 32-bit), played through EQ, tube, crossfeed and oversampling to the speaker, headphones or a USB DAC on the top port. adb and USB music transfer are unavailable meanwhile. Long oversampling filters add 0.4-0.8 s of delay; turn them off for video. Two more modes, "DAC + control" and "Control only", turn the buttons into media keys or a keyboard for the computer; no driver needed. The sample rate and bit depth can be fixed, or set to "Auto" to let the computer pick. Above 192 kHz, at the input or at a USB DAC, a note replaces the meters and the picture stands still, so that drawing cannot disturb the sound.
+- **Bluetooth receiver**: a phone plays through the handheld and its sound effects; the buttons control playback. SBC / AAC / aptX / aptX HD. Some players, such as YouTube Music, give no track information.
+- **Bluetooth gamepad**: the handheld as a wireless gamepad, keyboard or media remote, no driver needed. Tested on Windows only; it does not present itself as a standard-layout controller yet, so some pages and games show the axes differently.
+- **Sound panel (`MENU + START`)** in Sonata and Kikoeru: one colouring style at a time (tube, tape, vinyl, 12-bit sampler), EQ, headphone crossfeed, oversampling, and an impulse-response convolver. Put WAV files (16 / 24 / 32-bit integer or 32-bit float, up to about 1.5 s) in `System/bricktodap/ir/`. DSD passthrough and streams above 192 kHz are left alone.
 - **Audio**: automatic routing (USB DAC > Bluetooth > speaker), Bluetooth LDAC / aptX HD / AAC / SBC-XQ, AVRCP volume, auto-pause on disconnect.
 - **Power and safety**: idle dimming and deep sleep with adjustable times, themed system pop-ups, safe screen-off with the power key, automatic fallback to the stock UI.
 
@@ -362,6 +386,11 @@ The first build downloads and compiles zlib, the FFmpeg decoder libraries, libso
 
 ### 📝 Changelog
 
+- **Unreleased** (source only, no package yet):
+  - Added: style page (tape, vinyl, 12-bit sampler), IR convolver and headphone crossfeed; Bluetooth receiver and Bluetooth gamepad; DAC mode can let the computer pick the format; app launch and exit transitions; charge limit (off by default); adaptive clocking (off by default); generated covers for albums without one.
+  - Fixed: the built-in sound card ran about 8% fast at 44.1 kHz family rates; Jellyfin crashed after switching between video sizes; DAC mode lost the start of playback; SoXR filters could lose data with DSD output; long lyrics now wrap.
+  - Faster: long filters, FIR oversampling and DSD256.
+  - Not fully tested on hardware yet: DSD256 with the screen off or for long sessions; the IR convolver in the new DAC mode; the new styles and the convolver in Kikoeru.
 - **v0.1.4** (2026-12-21): redesigned the Cassette theme in Sonata and the desktop shell with a transparent crystal shell (fixed frosted-strip crop and hidden tape path, concentric progress-driven reels, full animated head mechanism with tape sag on pause) plus tactile `REW`/`FF` piano-key press rebound on track change; added a perspective-flipped booklet lid to the Jewel CD theme on both Sonata and desktop; synced Turntable and Jewel CD desktop focus ring and icon tinting (`140ms out_cubic`); fixed `BuMenu` submenu first-frame flicker, global `F1`/`F2` quick-key dispatch, Magazine submenu scrim, and Jellyfin power-menu preset readout.
 - **v0.1.3** (2026-12-20): power loss or a full SD card no longer loses the library, settings or playlists, and an interrupted tag edit can be recovered; overlay upgrades keep the theme and Sonata settings; fixed Tailscale autostart that could not be turned off and an occasional wrong equalizer state; the overlay now ships license texts.
 - **v0.1.2** (2026-12-20): idle dimming and deep sleep, themed system pop-ups, working `F1` / `F2`, the tube (H2) stage and a stereo CD-case spectrum.

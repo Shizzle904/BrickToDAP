@@ -8,6 +8,7 @@ This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 ### Added
 - 打开、退出和进出系统设置时有过渡画面（由 `brick_osd` 绘制）。退到后台后立即交还屏幕，不再等 `launch.sh` 每秒一次的检查；等待期间也不再每秒启动新进程。
 - **音效面板（MENU+START）**：胆味、串扰馈送、超采样、均衡器、输出五页，布局与 Sonata 相同。默认跟随全局音效；在这里改过的单项只对 Kikoeru 生效并高亮，可逐项或一次全部还原为全局。crossfeed 首次启动时在本应用内固定为关闭（音声多为双耳录音）。
+- **风格页与 IR 卷积**：与 Sonata 相同的磁带、黑胶、12 位采样机和 IR 卷积，可单独覆盖全局。尚未在掌机上实测。
 - 新接入 Glow H2 胆味、crossfeed、蓝牙响度补偿和仅本应用生效的 EQ。独立 EQ 需要同时更新 usbaudio 组件的 `libasound_module_pcm_usbeq.so`，旧插件下面板会提示。
 
 ### Changed
@@ -15,6 +16,7 @@ This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 - 旧版 `kikoeru.cfg` 里改过的超采样选项会转成独立配置保留下来。
 
 ### Fixed
+- 内置声卡播放 44.1 kHz 系列时快约 8%，改为重采样到 48 kHz 系列。
 - 暗屏自动切 EQ 的“深夜护耳 / 温和防刺”两档引用了不存在的预设，实际没有生效。
 ## Monorepo v0.1.3 (2026-12-20)
 
