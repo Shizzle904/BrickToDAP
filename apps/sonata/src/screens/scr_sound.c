@@ -10,6 +10,7 @@
 #include "os_panels.h"
 #include "brick_ipc.h"
 #include "bu_chain.h"
+#include "bi_sound.h"
 #include "crossfeed.h"
 #include "ir_fx.h"
 #include "style_fx.h"
@@ -331,7 +332,8 @@ static const char *ir_status(void) {
             double sec;
             int ch;
             irfx_info(fx, &sec, &ch);
-            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("%.2f 秒 · %d 声道", "%.2f s · %d ch"), sec, ch);
+            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("%.2f 秒 · %s", "%.2f s · %s"), sec,
+                     ch == 1 ? TR("单声道", "mono") : ch == 2 ? TR("立体声", "stereo") : TR("四声道", "4 ch"));
             irfx_close(fx);
         } else {
             snprintf(s_ir_stat, sizeof(s_ir_stat), TR("无法使用: %s", "Cannot use: %s"), err);
