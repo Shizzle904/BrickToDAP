@@ -7,6 +7,9 @@
 #include "os_internal.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 typedef enum {
     FIR_KIND_HB = 0,
@@ -29,13 +32,11 @@ struct OsFirStage {
     double *p0_rev;
     double *p1_rev;
 
-    /* Per-channel sliding input history (length = hist_len) */
+    /* Sliding input history, interleaved L/R (hist_len frames) */
     int     hist_len;
-    float  *hist_l;
-    float  *hist_r;
-    float  *work_l;
-    float  *work_r;
-    int     work_cap;
+    float  *hist;
+    float  *work;
+    int     work_cap;   /* frames */
 };
 
 static int ensure_work(OsFirStage *st, int in_frames) {
@@ -43,12 +44,9 @@ static int ensure_work(OsFirStage *st, int in_frames) {
     if (need <= st->work_cap) return 1;
     int ncap = st->work_cap ? st->work_cap : 1024;
     while (ncap < need) ncap *= 2;
-    float *wl = realloc(st->work_l, (size_t)ncap * sizeof(float));
-    if (!wl) return 0;
-    st->work_l = wl;
-    float *wr = realloc(st->work_r, (size_t)ncap * sizeof(float));
-    if (!wr) return 0;
-    st->work_r = wr;
+    float *w = realloc(st->work, (size_t)ncap * 2 * sizeof(float));
+    if (!w) return 0;
+    st->work = w;
     st->work_cap = ncap;
     return 1;
 }
@@ -72,9 +70,8 @@ OsFirStage *os_fir_create_hb(int taps, double beta, double gain) {
     st->hist_len = 2 * m - 1; /* need 2*M samples including current */
 
     st->hb_c = calloc((size_t)m, sizeof(double));
-    st->hist_l = calloc((size_t)st->hist_len, sizeof(float));
-    st->hist_r = calloc((size_t)st->hist_len, sizeof(float));
-    if (!st->hb_c || !st->hist_l || !st->hist_r) {
+    st->hist = calloc((size_t)st->hist_len * 2, sizeof(float));
+    if (!st->hb_c || !st->hist) {
         free(h);
         os_fir_destroy(st);
         return NULL;
@@ -103,9 +100,8 @@ static OsFirStage *create_poly2_from_kernel(const double *h, int taps, int delay
 
     st->p0_rev = calloc((size_t)p0_len, sizeof(double));
     st->p1_rev = calloc((size_t)p1_len, sizeof(double));
-    st->hist_l = calloc((size_t)st->hist_len, sizeof(float));
-    st->hist_r = calloc((size_t)st->hist_len, sizeof(float));
-    if (!st->p0_rev || !st->p1_rev || !st->hist_l || !st->hist_r) {
+    st->hist = calloc((size_t)st->hist_len * 2, sizeof(float));
+    if (!st->p0_rev || !st->p1_rev || !st->hist) {
         os_fir_destroy(st);
         return NULL;
     }
@@ -153,89 +149,159 @@ void os_fir_destroy(OsFirStage *st) {
     free(st->hb_c);
     free(st->p0_rev);
     free(st->p1_rev);
-    free(st->hist_l);
-    free(st->hist_r);
-    free(st->work_l);
-    free(st->work_r);
+    free(st->hist);
+    free(st->work);
     free(st);
 }
 
 void os_fir_reset(OsFirStage *st) {
     if (!st) return;
-    if (st->hist_l) memset(st->hist_l, 0, (size_t)st->hist_len * sizeof(float));
-    if (st->hist_r) memset(st->hist_r, 0, (size_t)st->hist_len * sizeof(float));
+    if (st->hist) memset(st->hist, 0, (size_t)st->hist_len * 2 * sizeof(float));
 }
 
 int os_fir_delay_in(const OsFirStage *st) {
     return st ? st->delay_in : 0;
 }
 
+/*
+ * The kernels below read interleaved L/R frames. x points at the newest frame
+ * of the output being computed. Every output sample accumulates its taps in the
+ * same order with separate multiply and add, so the NEON paths are bit-identical
+ * to the scalar ones; they only compute several independent outputs side by side
+ * (the A53 is otherwise held back by floating-point add latency).
+ */
+static void hb_frame(const OsFirStage *st, const float *x, float *out) {
+    const int m = st->hb_m;
+    const int span = 2 * m - 1;
+    const double *c = st->hb_c;
+    double sl = 0.0, sr = 0.0;
+    for (int j = 0; j < m; j++) {
+        const float *n = x - 2 * j;
+        const float *o = x - 2 * (span - j);
+        double cj = c[j];
+        sl += cj * ((double)n[0] + (double)o[0]);
+        sr += cj * ((double)n[1] + (double)o[1]);
+    }
+    out[0] = (float)sl;
+    out[1] = (float)sr;
+    out[2] = (float)(st->hb_center * (double)x[-2 * (m - 1)]);
+    out[3] = (float)(st->hb_center * (double)x[-2 * (m - 1) + 1]);
+}
+
+static void poly_frame(const OsFirStage *st, const float *x, float *out) {
+    const float *x0 = x - 2 * (st->p0_len - 1);
+    const float *x1 = x - 2 * (st->p1_len - 1);
+    double y0l = 0.0, y0r = 0.0, y1l = 0.0, y1r = 0.0;
+    for (int k = 0; k < st->p0_len; k++) {
+        double ck = st->p0_rev[k];
+        y0l += ck * (double)x0[2 * k];
+        y0r += ck * (double)x0[2 * k + 1];
+    }
+    for (int k = 0; k < st->p1_len; k++) {
+        double ck = st->p1_rev[k];
+        y1l += ck * (double)x1[2 * k];
+        y1r += ck * (double)x1[2 * k + 1];
+    }
+    out[0] = (float)y0l;
+    out[1] = (float)y0r;
+    out[2] = (float)y1l;
+    out[3] = (float)y1r;
+}
+
+#if defined(__aarch64__)
+/* acc += c * v */
+static inline float64x2_t mac2(float64x2_t acc, float64x2_t c, float64x2_t v) {
+    return vaddq_f64(acc, vmulq_f64(c, v));
+}
+
+/* Four input frames per pass: one L/R accumulator pair each. */
+static int hb_neon(const OsFirStage *st, const float *x, int frames, float *out) {
+    const int m = st->hb_m;
+    const int span = 2 * m - 1;
+    const double *c = st->hb_c;
+    const float64x2_t center = vdupq_n_f64(st->hb_center);
+    int i = 0;
+    for (; i + 4 <= frames; i += 4, x += 8, out += 16) {
+        float64x2_t a0 = vdupq_n_f64(0.0), a1 = a0, a2 = a0, a3 = a0;
+        for (int j = 0; j < m; j++) {
+            const float *n = x - 2 * j;
+            const float *o = x - 2 * (span - j);
+            float32x4_t n01 = vld1q_f32(n), n23 = vld1q_f32(n + 4);
+            float32x4_t o01 = vld1q_f32(o), o23 = vld1q_f32(o + 4);
+            float64x2_t cj = vld1q_dup_f64(c + j);
+            a0 = mac2(a0, cj, vaddq_f64(vcvt_f64_f32(vget_low_f32(n01)), vcvt_f64_f32(vget_low_f32(o01))));
+            a1 = mac2(a1, cj, vaddq_f64(vcvt_high_f64_f32(n01), vcvt_high_f64_f32(o01)));
+            a2 = mac2(a2, cj, vaddq_f64(vcvt_f64_f32(vget_low_f32(n23)), vcvt_f64_f32(vget_low_f32(o23))));
+            a3 = mac2(a3, cj, vaddq_f64(vcvt_high_f64_f32(n23), vcvt_high_f64_f32(o23)));
+        }
+        const float *mid = x - 2 * (m - 1);
+        float32x4_t z01 = vld1q_f32(mid), z23 = vld1q_f32(mid + 4);
+        float64x2_t z0 = vmulq_f64(center, vcvt_f64_f32(vget_low_f32(z01)));
+        float64x2_t z1 = vmulq_f64(center, vcvt_high_f64_f32(z01));
+        float64x2_t z2 = vmulq_f64(center, vcvt_f64_f32(vget_low_f32(z23)));
+        float64x2_t z3 = vmulq_f64(center, vcvt_high_f64_f32(z23));
+        vst1q_f32(out + 0,  vcvt_high_f32_f64(vcvt_f32_f64(a0), z0));
+        vst1q_f32(out + 4,  vcvt_high_f32_f64(vcvt_f32_f64(a1), z1));
+        vst1q_f32(out + 8,  vcvt_high_f32_f64(vcvt_f32_f64(a2), z2));
+        vst1q_f32(out + 12, vcvt_high_f32_f64(vcvt_f32_f64(a3), z3));
+    }
+    return i;
+}
+
+/* Two input frames per pass, both phases together. p1_len <= p0_len. */
+static int poly_neon(const OsFirStage *st, const float *x, int frames, float *out) {
+    const int n0 = st->p0_len, n1 = st->p1_len;
+    const double *p0 = st->p0_rev, *p1 = st->p1_rev;
+    int i = 0;
+    for (; i + 2 <= frames; i += 2, x += 4, out += 8) {
+        const float *x0 = x - 2 * (n0 - 1);
+        const float *x1 = x - 2 * (n1 - 1);
+        float64x2_t a0 = vdupq_n_f64(0.0), b0 = a0, a1 = a0, b1 = a0;
+        int k = 0;
+        for (; k < n1; k++) {
+            float32x4_t u = vld1q_f32(x0 + 2 * k), v = vld1q_f32(x1 + 2 * k);
+            float64x2_t c0 = vld1q_dup_f64(p0 + k), c1 = vld1q_dup_f64(p1 + k);
+            a0 = mac2(a0, c0, vcvt_f64_f32(vget_low_f32(u)));
+            b0 = mac2(b0, c0, vcvt_high_f64_f32(u));
+            a1 = mac2(a1, c1, vcvt_f64_f32(vget_low_f32(v)));
+            b1 = mac2(b1, c1, vcvt_high_f64_f32(v));
+        }
+        for (; k < n0; k++) {
+            float32x4_t u = vld1q_f32(x0 + 2 * k);
+            float64x2_t c0 = vld1q_dup_f64(p0 + k);
+            a0 = mac2(a0, c0, vcvt_f64_f32(vget_low_f32(u)));
+            b0 = mac2(b0, c0, vcvt_high_f64_f32(u));
+        }
+        vst1q_f32(out + 0, vcvt_high_f32_f64(vcvt_f32_f64(a0), a1));
+        vst1q_f32(out + 4, vcvt_high_f32_f64(vcvt_f32_f64(b0), b1));
+    }
+    return i;
+}
+#endif
+
 int os_fir_process(OsFirStage *st, const float *in_stereo, int in_frames, float *out_stereo) {
     if (!st || in_frames <= 0 || !in_stereo || !out_stereo) return 0;
     if (!ensure_work(st, in_frames)) return 0;
 
     const int hlen = st->hist_len;
-    float *wl = st->work_l;
-    float *wr = st->work_r;
-    memcpy(wl, st->hist_l, (size_t)hlen * sizeof(float));
-    memcpy(wr, st->hist_r, (size_t)hlen * sizeof(float));
-    for (int i = 0; i < in_frames; i++) {
-        wl[hlen + i] = in_stereo[i * 2];
-        wr[hlen + i] = in_stereo[i * 2 + 1];
-    }
+    float *w = st->work;
+    memcpy(w, st->hist, (size_t)hlen * 2 * sizeof(float));
+    memcpy(w + 2 * hlen, in_stereo, (size_t)in_frames * 2 * sizeof(float));
+    const float *x = w + 2 * hlen;
 
+    int i = 0;
     if (st->kind == FIR_KIND_HB) {
-        const int m = st->hb_m;
-        const int span = 2 * m - 1;
-        const double center = st->hb_center;
-        const double *c = st->hb_c;
-        for (int i = 0; i < in_frames; i++) {
-            /* Current sample x[n] is at index (hlen + i); x[n-k] is at (hlen + i - k) */
-            const float *pl = wl + hlen + i;
-            const float *pr = wr + hlen + i;
-            double sl = 0.0, sr = 0.0;
-            for (int j = 0; j < m; j++) {
-                double cj = c[j];
-                sl += cj * ((double)pl[-j] + (double)pl[-(span - j)]);
-                sr += cj * ((double)pr[-j] + (double)pr[-(span - j)]);
-            }
-            int oi = i * 4;
-            out_stereo[oi + 0] = (float)sl;
-            out_stereo[oi + 1] = (float)sr;
-            out_stereo[oi + 2] = (float)(center * (double)pl[-(m - 1)]);
-            out_stereo[oi + 3] = (float)(center * (double)pr[-(m - 1)]);
-        }
+#if defined(__aarch64__)
+        i = hb_neon(st, x, in_frames, out_stereo);
+#endif
+        for (; i < in_frames; i++) hb_frame(st, x + 2 * i, out_stereo + 4 * i);
     } else {
-        const int p0_len = st->p0_len;
-        const int p1_len = st->p1_len;
-        const double *p0 = st->p0_rev;
-        const double *p1 = st->p1_rev;
-        for (int i = 0; i < in_frames; i++) {
-            const float *xl0 = wl + hlen + i - (p0_len - 1);
-            const float *xr0 = wr + hlen + i - (p0_len - 1);
-            double y0l = 0.0, y0r = 0.0;
-            for (int k = 0; k < p0_len; k++) {
-                double ck = p0[k];
-                y0l += ck * (double)xl0[k];
-                y0r += ck * (double)xr0[k];
-            }
-            const float *xl1 = wl + hlen + i - (p1_len - 1);
-            const float *xr1 = wr + hlen + i - (p1_len - 1);
-            double y1l = 0.0, y1r = 0.0;
-            for (int k = 0; k < p1_len; k++) {
-                double ck = p1[k];
-                y1l += ck * (double)xl1[k];
-                y1r += ck * (double)xr1[k];
-            }
-            int oi = i * 4;
-            out_stereo[oi + 0] = (float)y0l;
-            out_stereo[oi + 1] = (float)y0r;
-            out_stereo[oi + 2] = (float)y1l;
-            out_stereo[oi + 3] = (float)y1r;
-        }
+#if defined(__aarch64__)
+        i = poly_neon(st, x, in_frames, out_stereo);
+#endif
+        for (; i < in_frames; i++) poly_frame(st, x + 2 * i, out_stereo + 4 * i);
     }
 
-    memcpy(st->hist_l, wl + in_frames, (size_t)hlen * sizeof(float));
-    memcpy(st->hist_r, wr + in_frames, (size_t)hlen * sizeof(float));
+    memcpy(st->hist, w + 2 * in_frames, (size_t)hlen * 2 * sizeof(float));
     return in_frames * 2;
 }
