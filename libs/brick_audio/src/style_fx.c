@@ -11,6 +11,9 @@
 #endif
 
 #define FADE_SEC 0.020
+#define GUARD_CEIL 0.98
+#define GUARD_RELEASE_SEC 0.200
+#define SH_HEADROOM 0.8   /* room for the input filter's overshoot before quantising */
 
 static const double k_amount[STYLE_LEVELS] = { 0.6, 1.0, 1.5 };
 
@@ -75,7 +78,11 @@ static void configure(StyleFx *s) {
     memset(s->noise_lp, 0, sizeof s->noise_lp);
     memset(s->dc_x, 0, sizeof s->dc_x);
     memset(s->dc_y, 0, sizeof s->dc_y);
-    s->nbq = 0;
+    memset(s->sh_in, 0, sizeof s->sh_in);
+    s->sh_hold[0] = s->sh_hold[1] = 0.0;
+    s->nbq = s->nout = 0;
+    s->guard = 1.0;
+    s->guard_rel = exp(-1.0 / (GUARD_RELEASE_SEC * fs));
     s->drive = 0.0;
     s->wow_dev = s->flutter_dev = 0.0;
     s->hiss_amp = s->rumble_amp = s->pop_prob = s->pop_env = 0.0;
@@ -98,8 +105,9 @@ static void configure(StyleFx *s) {
         if (s->wow_dev > s->base - 2.0 * scale - 2.0) s->base = s->wow_dev + 2.0 * scale + 2.0;
         double n = a * k_noise[p->opt2];
         if (tape) {
-            s->drive = 1.0 + 1.6 * a;
-            s->bias = 0.12 * a;
+            /* about 1 / 3.5 / 8 % distortion on a full-scale tone */
+            s->drive = 0.65 * a;
+            s->bias = 0.06 * a;
             biquad(&s->bq[0], 2, fs, 80.0, 0.9, 2.5 * a);
             biquad(&s->bq[1], 0, fs, 20000.0 - 5000.0 * (a < 1.6 ? a : 1.6), 0.55, 0.0);
             s->nbq = 2;
@@ -130,6 +138,10 @@ static void configure(StyleFx *s) {
             biquad(&s->bq[0], 0, fs, fc, 0.541, 0.0);
             biquad(&s->bq[1], 0, fs, fc, 1.307, 0.0);
             s->nbq = 2;
+            /* and the filter after the converter, which tames the images */
+            biquad(&s->bq[2], 0, fs, rate * 0.5, 0.541, 0.0);
+            biquad(&s->bq[3], 0, fs, rate * 0.5, 1.307, 0.0);
+            s->nout = 2;
         }
     }
 }
@@ -159,12 +171,45 @@ static inline double delayed(const float *buf, int newest, double d) {
     return ((c3 * t + c2) * t + c1) * t + y1;
 }
 
-/* keep the added colour below full scale without touching normal levels */
-static inline double soft_ceiling(double y) {
-    double a = fabs(y);
-    if (a <= 0.9) return y;
-    a = 0.9 + 0.1 * tanh((a - 0.9) / 0.1);
-    return y < 0.0 ? -a : a;
+/* Keep the added colour below full scale by turning both channels down for a
+ * moment. Reshaping the peaks instead is audible as break-up on loud masters. */
+static inline void guard(StyleFx *s, double y[2]) {
+    double pk = fabs(y[0]) > fabs(y[1]) ? fabs(y[0]) : fabs(y[1]);
+    s->guard = 1.0 - (1.0 - s->guard) * s->guard_rel;
+    if (pk * s->guard > GUARD_CEIL) s->guard = GUARD_CEIL / pk;
+    y[0] *= s->guard;
+    y[1] *= s->guard;
+}
+
+/* Sample-and-hold at its own rate. The sampling instants fall between input
+ * samples: read the input there (4-point Hermite, one sample late) and spread
+ * each step over the sample it lands in. Snapping to the input grid instead
+ * is timing jitter, heard as heavy distortion. */
+static void sampler_frame(StyleFx *s, double x[2], double out[2]) {
+    s->sh_phase += s->sh_inc;
+    int take = s->sh_phase >= 1.0;
+    double late = 0.0;                     /* input samples since the instant */
+    if (take) {
+        s->sh_phase -= 1.0;
+        late = clamp_d(s->sh_phase / s->sh_inc, 0.0, 1.0);
+    }
+    for (int c = 0; c < 2; c++) {
+        float *h = s->sh_in[c];
+        h[0] = h[1]; h[1] = h[2]; h[2] = h[3];
+        h[3] = (float)x[c];
+        out[c] = s->sh_hold[c];
+        if (take) {
+            double t = 1.0 - late;
+            double c1 = 0.5 * (h[2] - h[0]);
+            double c2 = h[0] - 2.5 * h[1] + 2.0 * h[2] - 0.5 * h[3];
+            double c3 = 0.5 * (h[3] - h[0]) + 1.5 * (h[1] - h[2]);
+            double v = ((c3 * t + c2) * t + c1) * t + h[1];
+            v = floor(clamp_d(v * SH_HEADROOM, -1.0, 1.0) * s->quant + 0.5) / (s->quant * SH_HEADROOM);
+            out[c] += late * (v - s->sh_hold[c]);
+            s->sh_hold[c] = v;
+        }
+        for (int k = 0; k < s->nout; k++) out[c] = run_bq(&s->bq[2 + k], &s->st[c][2 + k], out[c]);
+    }
 }
 
 static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
@@ -172,14 +217,7 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
     if (s->run.kind == STYLE_SAMPLER) {
         for (int c = 0; c < 2; c++)
             for (int k = 0; k < s->nbq; k++) x[c] = run_bq(&s->bq[k], &s->st[c][k], x[c]);
-        s->sh_phase += s->sh_inc;
-        if (s->sh_phase >= 1.0) {
-            s->sh_phase -= 1.0;
-            for (int c = 0; c < 2; c++)
-                s->sh_hold[c] = floor(clamp_d(x[c], -1.0, 1.0) * s->quant + 0.5) / s->quant;
-        }
-        out[0] = s->sh_hold[0];
-        out[1] = s->sh_hold[1];
+        sampler_frame(s, x, out);
         return;
     }
 
@@ -220,7 +258,8 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
 
     for (int c = 0; c < 2; c++) {
         double y = delayed(s->delay[c], s->wpos, d);
-        y = (tanh(s->drive * y + s->bias) - s->bias_out) / s->drive;
+        /* unity gain for quiet signals, whatever the drive and bias */
+        y = (tanh(s->drive * y + s->bias) - s->bias_out) / (s->drive * (1.0 - s->bias_out * s->bias_out));
         if (s->bias != 0.0) {           /* the asymmetry leaves a little DC */
             double o = y - s->dc_x[c] + s->dc_a * s->dc_y[c];
             s->dc_x[c] = y;
@@ -268,8 +307,9 @@ void style_run(StyleFx *s, float *lr, int frames) {
 
         double y[2];
         styled_frame(s, l, r, y);
-        lr[2 * i] = (float)(l + s->mix * (soft_ceiling(y[0]) - l));
-        lr[2 * i + 1] = (float)(r + s->mix * (soft_ceiling(y[1]) - r));
+        guard(s, y);
+        lr[2 * i] = (float)(l + s->mix * (y[0] - l));
+        lr[2 * i + 1] = (float)(r + s->mix * (y[1] - r));
     }
 }
 

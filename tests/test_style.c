@@ -111,23 +111,49 @@ int main(void) {
         CHECK(!memcmp(in + 2 * tail, out + 2 * tail, sizeof(float) * 2 * 8000), "bit exact again after switching off");
     }
 
-    /* sampler really quantises: 12 bit, input filter off */
+    /* the sampler holds its samples: at 26 kHz into 44.1 kHz the four input samples
+     * in ten with no new value in them sit on a quantiser step (1 / (2048 * 0.8)) */
     {
         StyleParams p = { STYLE_SAMPLER, 1, 2, 0 };
         fill(44100, 0.3);
         memcpy(out, in, sizeof in);
         style_init(&s, 44100, &p);
         run_blocks(0, N);
-        int off_grid = 0, held = 0;
+        int on_grid = 0;
         for (int i = 0; i < N; i++) {
-            double q = out[2 * i] * 2048.0;
-            if (fabs(q - floor(q + 0.5)) > 1e-3) off_grid++;
-            if (i && out[2 * i] == out[2 * i - 2]) held++;
+            double q = out[2 * i] * 2048.0 * 0.8;
+            on_grid += fabs(q - floor(q + 0.5)) < 1e-3;
         }
-        CHECK(off_grid == 0, "%d samples off the 12 bit grid", off_grid);
-        CHECK(held > N / 3, "sample and hold at 26 kHz: only %d repeats", held);
+        CHECK(on_grid > 2 * N / 5 && on_grid < N / 2, "%d of %d samples on the 12 bit grid", on_grid, N);
     }
-
+    /* loud masters must not break up: distortion of a full-scale tone */
+    {
+        static const struct { int kind, level, opt1; double hz, limit; } T[] = {
+            { STYLE_TAPE, 0, 2, 1000, 0.025 }, { STYLE_TAPE, 1, 2, 1000, 0.05 }, { STYLE_TAPE, 2, 2, 1000, 0.09 },
+            { STYLE_SAMPLER, 1, 0, 1000, 0.03 }, { STYLE_SAMPLER, 2, 0, 1000, 0.03 },
+        };
+        for (int t = 0; t < (int)(sizeof T / sizeof T[0]); t++) {
+            StyleParams p = { T[t].kind, T[t].level, T[t].opt1, 2 };
+            for (int i = 0; i < N; i++) out[2 * i] = out[2 * i + 1] = (float)sin(TWO_PI * T[t].hz * i / 44100.0);
+            style_init(&s, 44100, &p);
+            run_blocks(0, N);
+            double a = 0, b = 0, res = 0;
+            int from = N / 2, m = N - from;
+            for (int i = from; i < N; i++) {
+                double w = TWO_PI * T[t].hz * i / 44100.0;
+                a += out[2 * i] * sin(w);
+                b += out[2 * i] * cos(w);
+            }
+            a *= 2.0 / m;
+            b *= 2.0 / m;
+            for (int i = from; i < N; i++) {
+                double w = TWO_PI * T[t].hz * i / 44100.0, e = out[2 * i] - a * sin(w) - b * cos(w);
+                res += e * e;
+            }
+            double thd = sqrt(res / m) / sqrt((a * a + b * b) / 2.0);
+            CHECK(thd < T[t].limit, "full-scale distortion %.1f%% kind %d level %d", 100 * thd, T[t].kind, T[t].level);
+        }
+    }
     if (g_fail) { printf("%d failure(s)\n", g_fail); return 1; }
     printf("style_fx: all tests passed\n");
     return 0;

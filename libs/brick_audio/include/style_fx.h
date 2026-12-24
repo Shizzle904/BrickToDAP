@@ -62,6 +62,10 @@ typedef struct {
     uint32_t    rng;
 
     double      sh_phase, sh_inc, sh_hold[2], quant;
+    float       sh_in[2][4];          /* recent input, to read between samples */
+    int         nout;                 /* reconstruction filters, after nbq */
+
+    double      guard, guard_rel;     /* gain that keeps the colour below full scale */
 } StyleFx;
 
 /* Start in the requested state without any ramp. */
