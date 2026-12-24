@@ -8,10 +8,14 @@
  *   - Supports BOTH DoP v1.1 (S32_LE @ 176.4k/352.8k) AND Native DSD
  *     (DSD_U32_BE / DSD_U32_LE @ 88.2k/176.4k/352.8k, or DSD_U16_BE/LE)
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "os_internal.h"
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static const double CLANS7_C64[7] = {
     6.983467941447720e-01, 1.933158393329378e-01, 4.358573299811119e-02,
@@ -81,6 +85,21 @@ struct OsDsdMod {
     int32_t        *r_out_buf;
     int             r_out_cap;
     int             r_out_done;
+
+    /* Filter thread (DSD256 only, created on first use): pre-filter and half-bands
+     * of piece k+1 run while piece k is being modulated. Two slots ping-pong. */
+    pthread_t       f_thr;
+    pthread_mutex_t f_mu;
+    pthread_cond_t  f_cv;
+    int             f_thr_ok;
+    int             f_quit;
+    int             f_pieces;          /* pieces in the current call, 0 = idle */
+    int             f_head, f_tail;    /* pieces filtered / modulated */
+    OsDsdPull       f_pull;
+    void           *f_user;
+    float          *f_buf[2];
+    int             f_cap;             /* 16x frames per slot */
+    int             f_n16[2];
 };
 
 static inline uint32_t dsd_xorshift32(uint32_t *st) {
@@ -342,6 +361,8 @@ OsDsdMod *os_dsd_create_v2(int osr, int trellis, unsigned int native_fmt,
     pthread_mutex_init(&st->r_mu, NULL);
     pthread_cond_init(&st->r_cv_go, NULL);
     pthread_cond_init(&st->r_cv_done, NULL);
+    pthread_mutex_init(&st->f_mu, NULL);
+    pthread_cond_init(&st->f_cv, NULL);
     os_dsd_reset(st);
 
     if (pthread_create(&st->r_thr, NULL, dsd_right_worker, st) == 0) {
@@ -364,6 +385,17 @@ void os_dsd_destroy(OsDsdMod *st) {
         pthread_join(st->r_thr, NULL);
         st->r_thr_ok = 0;
     }
+    if (st->f_thr_ok) {
+        pthread_mutex_lock(&st->f_mu);
+        st->f_quit = 1;
+        pthread_cond_broadcast(&st->f_cv);
+        pthread_mutex_unlock(&st->f_mu);
+        pthread_join(st->f_thr, NULL);
+    }
+    pthread_mutex_destroy(&st->f_mu);
+    pthread_cond_destroy(&st->f_cv);
+    free(st->f_buf[0]);
+    free(st->f_buf[1]);
     pthread_mutex_destroy(&st->r_mu);
     pthread_cond_destroy(&st->r_cv_go);
     pthread_cond_destroy(&st->r_cv_done);
@@ -390,15 +422,12 @@ int os_dsd_max_out(const OsDsdMod *st, int in_frames) {
     return in_frames * words_per_in + 64;
 }
 
-int os_dsd_process(OsDsdMod *st, const float *in_stereo, int in_frames,
-                   int32_t *out_stereo, int out_cap_frames) {
-    if (!st || !in_stereo || in_frames <= 0 || !out_stereo || out_cap_frames <= 0) return 0;
+/* Cascaded half-bands from in_mult (1/2/4x) to 16x. The last stage writes dst16,
+ * or the free scratch buffer when dst16 is NULL; *out says which. */
+static int cascade_16x(OsDsdMod *st, const float *in_stereo, int in_frames,
+                       float *dst16, float **out) {
+    if (!ensure_tmp(st, in_frames * (16 / st->in_mult))) return 0;
 
-    int mult_rem = 16 / st->in_mult;
-    int n16_max = in_frames * mult_rem;
-    if (!ensure_tmp(st, n16_max)) return 0;
-
-    /* Dynamic cascaded half-band PCM upsample from in_mult (1/2/4x) -> 16x */
     const float *cur = in_stereo;
     int n = in_frames;
     int use_a = 1;
@@ -419,9 +448,14 @@ int os_dsd_process(OsDsdMod *st, const float *in_stereo, int in_frames,
         cur = dst;
         use_a = !use_a;
     }
-    float *buf16 = use_a ? st->tmp_a : st->tmp_b;
-    int n16 = os_fir_process(st->hb[3], cur, n, buf16);
+    float *buf16 = dst16 ? dst16 : (use_a ? st->tmp_a : st->tmp_b);
+    if (out) *out = buf16;
+    return os_fir_process(st->hb[3], cur, n, buf16);
+}
 
+/* Both channels of one 16x block; returns output frames. */
+static int modulate_16x(OsDsdMod *st, const float *buf16, int n16,
+                        int32_t *out_stereo, int out_cap_frames) {
     /* Dual-core parallel SDM: dispatch Right channel to worker thread, run Left here */
     if (st->r_thr_ok && n16 >= 256) {
         pthread_mutex_lock(&st->r_mu);
@@ -449,6 +483,99 @@ int os_dsd_process(OsDsdMod *st, const float *in_stereo, int in_frames,
     int n_l = run_sdm_channel(st, &st->ch[0], buf16, 0, n16, out_stereo, out_cap_frames);
     int n_r = run_sdm_channel(st, &st->ch[1], buf16, 1, n16, out_stereo, out_cap_frames);
     return (n_l < n_r) ? n_l : n_r;
+}
+
+int os_dsd_process(OsDsdMod *st, const float *in_stereo, int in_frames,
+                   int32_t *out_stereo, int out_cap_frames) {
+    if (!st || !in_stereo || in_frames <= 0 || !out_stereo || out_cap_frames <= 0) return 0;
+    float *buf16 = NULL;
+    int n16 = cascade_16x(st, in_stereo, in_frames, NULL, &buf16);
+    return n16 > 0 ? modulate_16x(st, buf16, n16, out_stereo, out_cap_frames) : 0;
+}
+
+static void *dsd_filter_worker(void *arg) {
+    OsDsdMod *st = arg;
+    pthread_mutex_lock(&st->f_mu);
+    for (;;) {
+        while (!st->f_quit && (st->f_head >= st->f_pieces || st->f_head - st->f_tail >= 2))
+            pthread_cond_wait(&st->f_cv, &st->f_mu);
+        if (st->f_quit) break;
+        int k = st->f_head;
+        pthread_mutex_unlock(&st->f_mu);
+
+        int n = 0;
+        const float *src = st->f_pull(st->f_user, k, &n);
+        st->f_n16[k & 1] = (src && n > 0) ? cascade_16x(st, src, n, st->f_buf[k & 1], NULL) : 0;
+
+        pthread_mutex_lock(&st->f_mu);
+        st->f_head = k + 1;
+        pthread_cond_broadcast(&st->f_cv);
+    }
+    pthread_mutex_unlock(&st->f_mu);
+    return NULL;
+}
+
+/* Worth it only at DSD256 with a core to spare for the third thread.
+ * BRICK_DSD_PIPE=0 turns it off for comparisons. */
+int os_dsd_pipe_wanted(const OsDsdMod *st) {
+    if (!st || st->osr != 256 || !st->r_thr_ok) return 0;
+    const char *e = getenv("BRICK_DSD_PIPE");
+    if (e && e[0] == '0') return 0;
+    return sysconf(_SC_NPROCESSORS_ONLN) >= 3;
+}
+
+static int pipe_prepare(OsDsdMod *st, int n16_max) {
+    if (n16_max > st->f_cap) {
+        for (int i = 0; i < 2; i++) {
+            float *nb = realloc(st->f_buf[i], (size_t)n16_max * 2u * sizeof(float));
+            if (!nb) return 0;
+            st->f_buf[i] = nb;
+        }
+        st->f_cap = n16_max;
+    }
+    if (!st->f_thr_ok) {
+        st->f_thr_ok = pthread_create(&st->f_thr, NULL, dsd_filter_worker, st) == 0;
+    }
+    return st->f_thr_ok;
+}
+
+/* Modulate `pieces` consecutive blocks supplied by pull(), each at most max_in
+ * frames. Same output as calling os_dsd_process on them one after another, which
+ * is also what happens if the filter thread cannot be set up. */
+int os_dsd_process_pipe(OsDsdMod *st, OsDsdPull pull, void *user, int pieces, int max_in,
+                        int32_t *out_stereo, int out_cap_frames) {
+    if (!st || !pull || pieces <= 0 || max_in <= 0 || !out_stereo || out_cap_frames <= 0) return 0;
+    int total = 0;
+    if (!pipe_prepare(st, max_in * (16 / st->in_mult))) {
+        for (int k = 0; k < pieces && total < out_cap_frames; k++) {
+            int n = 0;
+            const float *src = pull(user, k, &n);
+            if (src && n > 0)
+                total += os_dsd_process(st, src, n, out_stereo + (size_t)total * 2u, out_cap_frames - total);
+        }
+        return total;
+    }
+
+    pthread_mutex_lock(&st->f_mu);
+    st->f_pull = pull;
+    st->f_user = user;
+    st->f_head = st->f_tail = 0;
+    st->f_pieces = pieces;
+    pthread_cond_broadcast(&st->f_cv);
+    for (int k = 0; k < pieces; k++) {
+        while (st->f_head <= k) pthread_cond_wait(&st->f_cv, &st->f_mu);
+        pthread_mutex_unlock(&st->f_mu);
+        int n16 = st->f_n16[k & 1];
+        if (n16 > 0 && total < out_cap_frames)
+            total += modulate_16x(st, st->f_buf[k & 1], n16, out_stereo + (size_t)total * 2u,
+                                  out_cap_frames - total);
+        pthread_mutex_lock(&st->f_mu);
+        st->f_tail = k + 1;
+        pthread_cond_broadcast(&st->f_cv);
+    }
+    st->f_pieces = 0;
+    pthread_mutex_unlock(&st->f_mu);
+    return total;
 }
 
 int os_dsd_flush(OsDsdMod *st, int32_t *out_stereo, int out_cap_frames) {

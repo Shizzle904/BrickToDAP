@@ -379,6 +379,11 @@ host-tests:
 			-I$(HOST_DEPS)/include tests/test_adaptive.c daemons/powertuner/src/adaptive.c tests/os_r8b_host_stub.c \
 			libs/brick_audio/oversample/*.c -L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_adaptive || exit 1; \
 		$(OUT_DIR)/tests/test_adaptive || exit 1; \
+		echo "[HOST_CC] tests/test_dsd_pipe.c -> $(OUT_DIR)/tests/test_dsd_pipe"; \
+		$(HOST_CC) $(HOST_CFLAGS) -DBRICK_HOST_NO_CXX=1 -Wno-unused-result -Ilibs/brick_audio/oversample -I$(HOST_DEPS)/include \
+			tests/test_dsd_pipe.c tests/os_r8b_host_stub.c libs/brick_audio/oversample/*.c \
+			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dsd_pipe || exit 1; \
+		$(OUT_DIR)/tests/test_dsd_pipe || exit 1; \
 		echo "[HOST_CC] tests/test_ir.c -> $(OUT_DIR)/tests/test_ir"; \
 		$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain \
 			tests/test_ir.c libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c \

@@ -108,6 +108,11 @@ void      os_dsd_reset(OsDsdMod *st);
 int       os_dsd_process(OsDsdMod *st, const float *in_stereo, int in_frames,
                          int32_t *out_stereo, int out_cap_frames);
 int       os_dsd_flush(OsDsdMod *st, int32_t *out_stereo, int out_cap_frames);
+/* Piece `index` of the modulator's input; runs on the filter thread. */
+typedef const float *(*OsDsdPull)(void *user, int index, int *frames);
+int       os_dsd_pipe_wanted(const OsDsdMod *st);
+int       os_dsd_process_pipe(OsDsdMod *st, OsDsdPull pull, void *user, int pieces, int max_in,
+                              int32_t *out_stereo, int out_cap_frames);
 int       os_dsd_max_out(const OsDsdMod *st, int in_frames_1x);
 
 /* ---- os_limiter.c (Dynamic Look-Ahead True-Peak ISP Limiter, Direction D #3) ---- */

@@ -782,11 +782,42 @@ static int run_pcm_post_stages(OsContext *ctx, const float *s1_out, int n_s1,
     return os_fir_process(ctx->stage3, ctx->tmp2, n4, out_buf);
 }
 
+/* Input frames per piece when the filters run on their own thread. */
+#define DSD_PIECE 512
+
+typedef struct {
+    OsContext   *ctx;
+    const float *in;
+    int          frames, cap;
+} DsdPieces;
+
+static const float *dsd_piece(void *user, int index, int *frames) {
+    DsdPieces *p = user;
+    int at = index * DSD_PIECE;
+    int n = p->frames - at < DSD_PIECE ? p->frames - at : DSD_PIECE;
+    const float *src = p->in + (size_t)at * 2u;
+    if (p->ctx->stage1_mult <= 1) {
+        *frames = n;
+        return src;
+    }
+    *frames = run_stage1_process(p->ctx, src, n, p->ctx->tmp1, p->cap);
+    return p->ctx->tmp1;
+}
+
 int os_process(OsContext *ctx, const float *in_stereo, int in_frames,
                float *out_buf, int out_cap_frames) {
     if (!ctx || !in_stereo || in_frames <= 0 || !out_buf || out_cap_frames <= 0) return 0;
 
     if (ctx->dsd) {
+        if (in_frames >= 2 * DSD_PIECE && os_dsd_pipe_wanted(ctx->dsd)) {
+            DsdPieces p = { ctx, in_stereo, in_frames, DSD_PIECE };
+            if (ctx->stage1_mult > 1) {
+                p.cap = 2 * stage1_max_out(ctx, DSD_PIECE);
+                if (!ensure_tmp1(ctx, p.cap)) return 0;
+            }
+            return os_dsd_process_pipe(ctx->dsd, dsd_piece, &p, (in_frames + DSD_PIECE - 1) / DSD_PIECE,
+                                       p.cap, (int32_t *)out_buf, out_cap_frames);
+        }
         if (ctx->stage1_mult <= 1) {
             return os_dsd_process(ctx->dsd, in_stereo, in_frames, (int32_t *)out_buf, out_cap_frames);
         }
