@@ -20,7 +20,7 @@ LIB_DIR := $(OUT_DIR)/lib
 BIN_DIR := $(OUT_DIR)/bin
 
 EXTRA_CFLAGS ?=
-AUDIO_OPT ?= -O3 -mcpu=cortex-a53 -ffp-contract=fast
+AUDIO_OPT ?= -O3 -mcpu=cortex-a53
 STANDALONE_CFLAGS :=
 ifeq ($(BRICK_STANDALONE_STOCK),1)
 STANDALONE_CFLAGS := -DBRICK_STANDALONE_STOCK=1

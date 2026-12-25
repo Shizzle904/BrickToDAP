@@ -81,7 +81,7 @@ if [ ! -f "$PREFIX/lib/libsoxr.a" ] || [ ! -f "$HOST_PREFIX/lib/libsoxr.a" ]; th
     (cd soxr-build-arm && cmake ../soxr-0.1.3 \
        -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
        -DCMAKE_C_COMPILER="$CC" -DCMAKE_AR="$AR" -DCMAKE_RANLIB="$RANLIB" \
-       -DCMAKE_C_FLAGS="-O3 -mcpu=cortex-a53 -ffp-contract=fast -fPIC" -DCMAKE_INSTALL_PREFIX="$PREFIX" $SOXR_OPTS \
+       -DCMAKE_C_FLAGS="-O3 -mcpu=cortex-a53 -fPIC" -DCMAKE_INSTALL_PREFIX="$PREFIX" $SOXR_OPTS \
      && make -j"$(nproc)" && make install)
   fi
   if [ ! -f "$HOST_PREFIX/lib/libsoxr.a" ] && command -v gcc >/dev/null 2>&1; then
@@ -106,7 +106,7 @@ if [ ! -f "$PREFIX/lib/libr8brain.a" ] || [ ! -f "$HOST_PREFIX/lib/libr8brain.a"
   cp -a r8brain-free-src/*.h r8brain-free-src/*.inc r8brain-free-src/fft "$PREFIX/include/r8brain/"
   cp -a r8brain-free-src/*.h r8brain-free-src/*.inc r8brain-free-src/fft "$HOST_PREFIX/include/r8brain/"
   if [ ! -f "$PREFIX/lib/libr8brain.a" ]; then
-    "$CC" -O3 -mcpu=cortex-a53 -ffp-contract=fast -DNDEBUG -fPIC -Ir8brain-free-src/fft \
+    "$CC" -O3 -mcpu=cortex-a53 -DNDEBUG -fPIC -Ir8brain-free-src/fft \
       -c r8brain-free-src/fft/pffft_double.c -o r8brain-free-src/pffft_double_arm.o
     "$AR" rcs "$PREFIX/lib/libr8brain.a" r8brain-free-src/pffft_double_arm.o
     "$RANLIB" "$PREFIX/lib/libr8brain.a"
