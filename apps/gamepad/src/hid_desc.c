@@ -48,6 +48,8 @@ static const uint8_t k_hid_desc[] = {
     0x75, 0x04,             /*   Report Size (4) */
     0x95, 0x01,             /*   Report Count (1) */
     0x81, 0x42,             /*   Input (Data, Var, Abs, Null) */
+    0x35, 0x00,             /*   Physical Minimum (0) -- reset global physical extents */
+    0x45, 0x00,             /*   Physical Maximum (0) */
     0x65, 0x00,             /*   Unit (None) */
     0x75, 0x04,             /*   Report Size (4) */
     0x95, 0x01,             /*   Report Count (1) */

@@ -66,12 +66,16 @@ def verify_hid_descriptor() -> bytes:
     desc = extract_c_byte_array(os.path.join(GP_DIR, "src", "hid_desc.c"), "k_hid_desc")
     assert 60 < len(desc) < 256, f"Unexpected HID descriptor size: {len(desc)}"
 
-    # Full USB HID 1.11 short-item parser verifying bit sizes & collection balance
+    # Full USB HID 1.11 short-item parser verifying bit sizes, global item hygiene & collection balance
     i = 0
     depth = 0
     report_size = 0
     report_count = 0
     report_id = 0
+    phys_min = 0
+    phys_max = 0
+    unit = 0
+    local_usages = []
     report_bits = {}  # report_id -> total input bits
 
     while i < len(desc):
@@ -84,15 +88,25 @@ def verify_hid_descriptor() -> bytes:
         assert i + 1 + size <= len(desc), f"Truncated HID item at offset {i}"
         data = desc[i + 1 : i + 1 + size]
         val = int.from_bytes(data, "little", signed=False) if size else 0
+        sval = int.from_bytes(data, "little", signed=True) if size else 0
         i += 1 + size
 
         if itype == 1:  # Global
-            if tag == 7:
+            if tag == 3:
+                phys_min = sval
+            elif tag == 4:
+                phys_max = val if phys_min >= 0 else sval
+            elif tag == 6:
+                unit = val
+            elif tag == 7:
                 report_size = val
             elif tag == 9:
                 report_count = val
             elif tag == 8:
                 report_id = val
+        elif itype == 2:  # Local
+            if tag == 0:
+                local_usages.append(val)
         elif itype == 0:  # Main
             if tag == 10:  # Collection
                 depth += 1
@@ -102,6 +116,17 @@ def verify_hid_descriptor() -> bytes:
             elif tag == 8:  # Input
                 assert report_id in (1, 2, 3), f"Unexpected report ID {report_id}"
                 report_bits[report_id] = report_bits.get(report_id, 0) + report_size * report_count
+                is_hat = (report_id == 1 and local_usages == [0x39])
+                if is_hat:
+                    assert (phys_min, phys_max, unit) == (0, 315, 0x14), (
+                        f"Hat Switch physical/unit mismatch: {(phys_min, phys_max, hex(unit))}"
+                    )
+                else:
+                    assert (phys_min, phys_max, unit) == (0, 0, 0), (
+                        f"HID global state leaked into RID={report_id} usages={local_usages}: "
+                        f"phys=({phys_min},{phys_max}) unit={hex(unit)}"
+                    )
+            local_usages = []
 
     assert depth == 0, f"Unclosed HID collection (depth={depth})"
     expected_payload_bytes = {1: 9, 2: 8, 3: 2}
@@ -110,7 +135,7 @@ def verify_hid_descriptor() -> bytes:
         assert bits % 8 == 0, f"Report {rid} is not byte-aligned ({bits} bits)"
         assert bits // 8 == exp_bytes, f"Report {rid} payload mismatch: got {bits // 8}B, expected {exp_bytes}B"
 
-    print(f"[PASS] HID 1.11 descriptor verified ({len(desc)}B, Reports 1=10B / 2=9B / 3=3B incl. ID)")
+    print(f"[PASS] HID 1.11 descriptor verified ({len(desc)}B, Reports 1=10B / 2=9B / 3=3B incl. ID, zero global item leak)")
     return desc
 
 
