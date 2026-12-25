@@ -38,6 +38,7 @@ def main():
     ap.add_argument("command", choices=("plan", "snapshot", "install", "run", "shot", "restore", "rollback"))
     ap.add_argument("what", nargs="?")
     ap.add_argument("--stage")
+    ap.add_argument("--force", action="store_true", help="install even while something is playing")
     ap.add_argument("--minutes", type=int, default=10)
     a = ap.parse_args()
     if a.command != "snapshot" and not a.what:
@@ -57,6 +58,12 @@ def main():
         if not plan:
             print("already up to date")
             return 0
+        if not a.force:
+            try:
+                core.refuse_while_playing(dev)
+            except core.DevError as e:
+                print(e)
+                return 1
         print("rollback with:", "rollback", core.install(dev, plan))
         print("running programs keep the old code until restarted")
     elif a.command == "restore":

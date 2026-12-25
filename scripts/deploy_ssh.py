@@ -114,7 +114,12 @@ def upload_path(client: paramiko.SSHClient, local_src: str, remote_dst: str) -> 
             upload_file_atomic(client, lpath, rpath)
 
 
+NOTICE = ("deploy_ssh.py neither backs up nor verifies what it uploads. Prefer:\n"
+          "  python tools/devtest/devtest.py install <stage>   (verified backup, sha256, rollback)")
+
+
 def main() -> None:
+    print(NOTICE, file=sys.stderr)
     parser = argparse.ArgumentParser(description="BrickToDAP atomic Dropbear SSH deployer")
     parser.add_argument("--src", required=True, help="Local file or directory to push")
     parser.add_argument("--dst", required=True, help="Remote destination path on device")

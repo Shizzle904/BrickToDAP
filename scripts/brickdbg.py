@@ -13,8 +13,12 @@ Usage:  python brickdbg.py <command> [args]      (python brickdbg.py -h for full
   cpu  <sec> <proc> [proc ...]  CPU% of one core + voluntary wakeups/s per process
   ps   [pattern]                processes with nice/state/RSS (busybox friendly)
   info                          uptime, battery, governor/freq, temps, mem, disk, audio
+  state                         who is playing, apps, volumes, battery, keep-awake
+  script <file.sh> [args] [-d]  run a local shell file (no quoting trouble); -d = keep running
+  collect [dir]                 pull logs and states into local/test-records
   log  <file> [-n N] [-f]       tail a remote file (-f follows until Ctrl+C)
   shell                         interactive shell (raw PTY)
+  banner on|off|status|push|render  "test running" cover on the handheld (banner -h)
 
 Connection: BRICK_HOST, BRICK_USER (root), BRICK_PASS.
 BRICK_HOST may instead live in %USERPROFILE%\\.brickdbg_host (one line: the device address).
@@ -25,6 +29,7 @@ Runtime helpers are written to /tmp/.brickdbg_* on the device (never to the SD c
 Requires: pip install paramiko pillow
 """
 import argparse
+import datetime
 import hashlib
 import os
 import posixpath
@@ -36,6 +41,12 @@ try:
     import paramiko
 except ImportError:
     sys.exit("missing dependency: pip install paramiko")
+
+try:  # state / script / collect and the check before keys live next to this file
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import brickkit
+except ImportError:
+    brickkit = None
 
 def _host() -> str:
     host = os.environ.get("BRICK_HOST", "").strip()
@@ -143,6 +154,155 @@ echo "== audio (open PCM)"
 for f in /proc/asound/card*/pcm*/sub*/status; do s=$(head -1 $f); [ "$s" != "closed" ] && echo "$f: $(cat $f | tr '\n' ' ')"; done
 echo "== wifi"; ip -4 addr show wlan0 2>/dev/null | grep inet
 """
+
+
+# ---------------------------------------------------------------- "test running" cover
+# The device program is scripts/testbanner/testbanner.c (`make testbanner`). The picture is
+# drawn here, so the handheld needs no font or layout code.
+BANNER_DIR = "/tmp/testbanner"
+BANNER_LANG_CONF = "/mnt/SDCARD/System/bricktodap/lang.conf"
+BANNER_FONTS = {
+    True: (r"C:\Windows\Fonts\msyhbd.ttc", "/System/Library/Fonts/PingFang.ttc",
+           "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+    False: (r"C:\Windows\Fonts\msyh.ttc", "/System/Library/Fonts/PingFang.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+}
+BANNER_TEXT = {
+    "zh": ("正在自动测试", "请勿按键、关机或重启", "请勿拔掉充电线和小尾巴", "预计结束（{zone}）· 约 {n} 分钟后",
+           "要提前停止：同时按住 SELECT + START 两秒", "停止后会自动还原，画面消失即可正常使用",
+           "这项测试需要模拟按键，实体按键没有锁住", "请不要触碰掌机", "{m}月{d}日 {t}"),
+    "en": ("TEST IN PROGRESS", "Do not press keys, power off or restart",
+           "Leave the charger and DAC plugged in", "Expected to finish ({zone}), in about {n} min",
+           "To stop early: hold SELECT + START for 2 s", "Settings are restored; use it once this screen is gone",
+           "This test simulates keys, so yours are not locked", "Please do not touch the handheld", "{d} {month} {t}"),
+}
+
+
+def banner_binary():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.environ.get("BRICK_TESTBANNER", ""), os.path.join(here, "testbanner.aarch64"),
+                 os.path.join(here, "..", "out", "bin", "testbanner")):
+        if path and os.path.isfile(path):
+            return path
+    sys.exit("testbanner binary not found: run `make testbanner`, or set BRICK_TESTBANNER")
+
+
+def banner_end(minutes, lang):
+    """(end time, zone text). The zone is this PC's unless BRICK_TZ or ~/.brickdbg_tz says otherwise:
+    one line "Chinese name|English name|IANA zone", the zone optional."""
+    conf = os.environ.get("BRICK_TZ", "").strip()
+    f = os.path.join(os.path.expanduser("~"), ".brickdbg_tz")
+    if not conf and os.path.isfile(f):
+        with open(f, encoding="utf-8-sig") as fh:
+            conf = fh.read().strip()
+    zh, en, iana = (conf.split("|") + ["", "", ""])[:3]
+    end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
+    zone = None
+    if iana:
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(iana)
+        except Exception:  # Windows has no zone database without the tzdata package
+            print(f"time zone {iana} not available, using this PC's time", file=sys.stderr)
+            zh = en = ""
+    end = end.astimezone(zone)  # per instant, so daylight saving is right
+    hours = end.utcoffset().total_seconds() / 3600
+    offset = f"UTC{hours:+g}"
+    name = f"{zh}时间 " if lang == "zh" and zh else f"{en} time, " if lang == "en" and en else ""
+    return end, name + offset
+
+
+def banner_render(minutes, lang, grab=True, title=None):
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        sys.exit("missing dependency: pip install pillow")
+    w = BANNER_TEXT[lang]
+    end, zone = banner_end(minutes, lang)
+    image = Image.new("RGBA", (FB_W, FB_H), (24, 18, 8, 255))
+    draw = ImageDraw.Draw(image)
+
+    def line(y, text, size, color, bold=False):
+        path = next((p for p in BANNER_FONTS[bold] if os.path.isfile(p)), None)
+        if not path:
+            sys.exit("no font with Chinese glyphs found for the banner")
+        font = ImageFont.truetype(path, size)
+        while draw.textlength(text, font=font) > FB_W - 90 and size > 16:
+            size -= 2
+            font = ImageFont.truetype(path, size)
+        draw.text((FB_W // 2, y), text, font=font, fill=color, anchor="mm")
+
+    amber, white, grey = (240, 176, 56, 255), (240, 236, 228, 255), (170, 160, 145, 255)
+    draw.rectangle((12, 12, FB_W - 13, FB_H - 13), outline=amber, width=8)
+    line(130, title or w[0], 84, amber, True)
+    line(262, w[1], 56, white, True)
+    line(340, w[2], 40, white)
+    line(454, w[3].format(zone=zone, n=f"{minutes:g}"), 32, grey)
+    month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[end.month - 1]
+    line(530, w[8].format(m=end.month, d=end.day, month=month, t=f"{end:%H:%M}"), 80, white, True)
+    line(648, w[4] if grab else w[6], 36, amber, True)
+    line(702, w[5] if grab else w[7], 28, grey)
+    return image
+
+
+def banner_push(c, a):
+    """Program and picture onto the handheld, in the language its own interface uses."""
+    lang = a.lang
+    if lang == "auto":
+        _, out, _ = sh(c, f"head -c 2 {BANNER_LANG_CONF} 2>/dev/null")
+        lang = "en" if out.strip().lower() == b"en" else "zh"  # same rule as the product (bu_lang_reload)
+    with open(banner_binary(), "rb") as f:
+        program = f.read()
+    picture = banner_render(a.minutes, lang, not a.no_grab, a.title).tobytes("raw", "BGRA")
+    for name, data in (("testbanner", program), ("banner.bgra", picture)):
+        rc, out, err = sh(c, f"mkdir -p {BANNER_DIR} && cat > {BANNER_DIR}/{name}.new && "
+                             f"mv -f {BANNER_DIR}/{name}.new {BANNER_DIR}/{name} && sha256sum {BANNER_DIR}/{name}",
+                          timeout=120, stdin=data)
+        if rc or out.decode().split()[:1] != [hashlib.sha256(data).hexdigest()]:
+            sys.exit(f"upload of {name} failed: {err.decode(errors='replace')}")
+    sh(c, f"chmod 755 {BANNER_DIR}/testbanner")
+    return lang
+
+
+# parent.pid is the `sleep` that `banner on` started; the name check guards against a reused pid
+BANNER_OFF = (f"for p in $(pidof testbanner); do kill $p 2>/dev/null; done; "
+              f"p=$(cat {BANNER_DIR}/parent.pid 2>/dev/null); "
+              f"[ -n \"$p\" ] && [ \"$(cat /proc/$p/comm 2>/dev/null)\" = sleep ] && kill $p; "
+              f"sleep 1; [ -x {BANNER_DIR}/testbanner ] && {BANNER_DIR}/testbanner clear; rm -f {BANNER_DIR}/parent.pid")
+
+
+def cmd_banner(a):
+    if a.action == "render":
+        if not a.out:
+            sys.exit("banner render needs an output PNG")
+        banner_render(a.minutes, "zh" if a.lang == "auto" else a.lang, not a.no_grab, a.title).save(a.out)
+        return 0
+    c = connect()
+    if a.action == "status":
+        rc, out, _ = sh(c, f"pidof testbanner >/dev/null && echo shown || echo off; "
+                           f"[ -f {BANNER_DIR}/stop ] && echo stop-requested; true")
+        sys.stdout.write(out.decode())
+    elif a.action == "off":
+        rc, _, _ = sh(c, BANNER_OFF)
+        print("banner off")
+    else:
+        sh(c, BANNER_OFF)
+        lang = banner_push(c, a)
+        rc = 0
+        if a.action == "on":
+            seconds = int(a.minutes * 60) + 300  # leaves by itself if nobody calls `banner off`
+            grab = " --no-grab" if a.no_grab else ""
+            start = (f"cd {BANNER_DIR} || exit 1; rm -f stop; sleep {seconds} </dev/null >/dev/null 2>&1 & "
+                     f"P=$!; echo $P > parent.pid; (trap \"\" HUP; exec ./testbanner run "
+                     f"--image banner.bgra --parent $P --max {seconds} --stop {BANNER_DIR}/stop{grab} "
+                     f"</dev/null >log 2>&1) >/dev/null 2>&1 & sleep 1; pidof testbanner >/dev/null")
+            rc, _, _ = sh(c, start)
+            if rc:
+                _, out, _ = sh(c, f"cat {BANNER_DIR}/log 2>/dev/null")
+                sys.exit(f"banner did not start: {out.decode(errors='replace')}")
+        print(f"banner {a.action}: {lang}, {a.minutes:g} min")
+    c.close()
+    return rc
 
 
 # ---------------------------------------------------------------- connection
@@ -260,6 +420,10 @@ def cmd_shot(a):
 
 def cmd_key(a):
     c = connect()
+    if brickkit and not a.force:
+        problem = brickkit.key_problem(brickkit.read_state(sys.modules[__name__], c), a.keys, a.expect)
+        if problem:
+            sys.exit(f"没有按键：{problem}（确认无误可加 --force）")
     p = ensure_helper(c, "inj", INJ_SH)
     env = f"HOLD={a.hold} GAP={a.gap} "
     rc, out, err = sh(c, env + "sh " + p + " " + " ".join(shlex.quote(k.lower()) for k in a.keys), timeout=600)
@@ -366,13 +530,26 @@ def main():
     p = s.add_parser("key"); p.add_argument("keys", nargs="+")
     p.add_argument("--hold", default="0.12"); p.add_argument("--gap", default="0.35")
     p.add_argument("--shot", metavar="PNG", help="take a screenshot after the keys"); p.set_defaults(fn=cmd_key)
+    p.add_argument("--expect", metavar="APP", help="only press when this app is in front")
+    p.add_argument("--force", action="store_true", help="press even if the screen or desktop state says no")
     p = s.add_parser("cpu"); p.add_argument("sec", type=int); p.add_argument("procs", nargs="+")
     p.set_defaults(fn=cmd_cpu)
     p = s.add_parser("ps"); p.add_argument("pattern", nargs="?"); p.set_defaults(fn=cmd_ps)
     p = s.add_parser("info"); p.set_defaults(fn=cmd_info)
+    if brickkit:
+        brickkit.register(s, sys.modules[__name__])
     p = s.add_parser("log"); p.add_argument("file"); p.add_argument("-n", type=int, default=50)
     p.add_argument("-f", "--follow", action="store_true"); p.set_defaults(fn=cmd_log)
     p = s.add_parser("shell"); p.set_defaults(fn=cmd_shell)
+    p = s.add_parser("banner", description="\"Test running\" cover. on/off from the PC; push + "
+                     "/tmp/testbanner/testbanner run ... for scripts on the handheld; render = local preview.")
+    p.add_argument("action", choices=("on", "off", "status", "push", "render"))
+    p.add_argument("out", nargs="?", help="render: PNG to write")
+    p.add_argument("--minutes", type=float, default=30, help="shown as the expected end time")
+    p.add_argument("--lang", choices=("auto", "zh", "en"), default="auto", help="auto = the handheld's setting")
+    p.add_argument("--title")
+    p.add_argument("--no-grab", action="store_true", help="for tests that inject keys")
+    p.set_defaults(fn=cmd_banner)
 
     a = ap.parse_args()
     try:
