@@ -160,11 +160,12 @@ watch() {
     : > "$R/tmp/stay_awake.d/$$"
     : > "$STAY"
     if [ "$2" = 1 ]; then
+        # --hold: on SELECT + START the cover keeps the keys until the desktop has been resumed
         grab=
         [ "$3" = 1 ] || grab=--no-grab
         if [ -x "$BANNER/testbanner" ] && [ -f "$BANNER/banner.bgra" ]; then
             "$BANNER/testbanner" run --image "$BANNER/banner.bgra" --parent $$ --max $(($1 * 60 + 60)) \
-                --stop "$S/stop" $grab &
+                --stop "$S/stop" --hold 60 $grab &
             echo $! > "$S/cover.pid"
             sleep 1
         fi
