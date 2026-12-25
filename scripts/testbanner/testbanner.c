@@ -49,7 +49,7 @@
 #define LCD_SET_BL 0x102UL
 #define LCD_GET_BL 0x103UL
 #define PEEK_BL 46
-#define DARK_BL 10 /* at or below this nobody can read the cover (off, or the 2 of dim mode) */
+#define DARK_BL 2 /* off, or dim mode. Low user levels are real brightness: step 3/14 is raw 4 */
 #define PEEK_MS 10000
 #define STOP_HOLD_MS 2000
 
