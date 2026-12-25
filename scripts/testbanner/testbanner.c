@@ -8,9 +8,10 @@
  * run    shows FILE (1024x768 BGRA) on its own display layer, above the desktop and the
  *        players, even while they are paused. It draws once and then only sleeps.
  *        - Every key device is grabbed, so nothing queues up in a paused program.
- *          Holding SELECT + START for 2 s creates the stop file, takes the cover away and
- *          releases the keys. --hold keeps it up to that long instead, for a test that
- *          paused programs and must resume them before keys reach them again.
+ *          Holding SELECT + START for 2 s creates the stop file and takes the cover off the
+ *          screen at once; the keys are released when they are all up. --hold keeps them
+ *          up to that long instead, for a test that paused programs and must resume them
+ *          before keys reach them again.
  *          A key pressed while the panel is dark or nearly dark lights it for 10 s, then
  *          puts it back, whatever else changed the brightness meanwhile.
  *        - While it runs the handheld does not go to sleep.
@@ -227,6 +228,12 @@ int main(int argc, char **argv) {
             chord_since = 0;
             fprintf(stderr, "testbanner: stop asked for\n");
             user_stop = 1;
+            /* Gone as soon as the two seconds are up, while the keys are still down */
+            layer(disp, 0, 0);
+            int bl = backlight(disp, LCD_GET_BL, 0);
+            if (bl >= 0 && bl <= DARK_BL) backlight(disp, LCD_SET_BL, PEEK_BL);
+            unlink(PEEK_FLAG);
+            peek_until = 0;
             if (hold_s <= 0) break;
             leave_at = now + (long long)hold_s * 1000; /* the test restores and exits before this */
         }
@@ -249,7 +256,7 @@ int main(int argc, char **argv) {
                 if (down < 0) down = 0;
                 if (ev.code == BTN_SELECT) select_down = ev.value;
                 if (ev.code == BTN_START) start_down = ev.value;
-                if (!ev.value) continue;
+                if (!ev.value || user_stop) continue;
                 int bl = backlight(disp, LCD_GET_BL, 0);
                 if (!peek_until) {
                     if (bl < 0 || bl > DARK_BL) continue;
@@ -265,8 +272,10 @@ int main(int argc, char **argv) {
         else if (!chord_since && !leave_at) chord_since = now_ms();
     }
 
-    /* Let go of the keys only once they are up, or a program would see half a press */
-    for (int tries = 0; down > 0 && tries < 30; tries++) {
+    layer(disp, 0, 0);
+    /* Let go of the keys only once they are up, or a program would see half a press.
+     * Timed, not counted: a held key may keep sending repeat events. */
+    for (long long give_up = now_ms() + 10000; down > 0 && now_ms() < give_up;) {
         if (poll(fds, (nfds_t)ndev, 100) <= 0) continue;
         for (int i = 0; i < ndev; i++) {
             struct input_event ev;
@@ -276,15 +285,8 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < ndev; i++)
         if (fds[i].fd >= 0) close(fds[i].fd);
-    /* Stopped by hand: never leave the owner in front of a black panel */
-    if (user_stop) {
-        int bl = backlight(disp, LCD_GET_BL, 0);
-        if (bl >= 0 && bl <= DARK_BL) backlight(disp, LCD_SET_BL, PEEK_BL);
-    } else if (peek_until) {
-        backlight(disp, LCD_SET_BL, peek_from);
-    }
+    if (peek_until) backlight(disp, LCD_SET_BL, peek_from);
     unlink(PEEK_FLAG);
-    layer(disp, 0, 0);
     unlink(marker);
     if (!had_stay) unlink(STAY_FILE); /* a player still running holds its own marker and touches it again */
     return 0;
