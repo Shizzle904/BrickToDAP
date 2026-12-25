@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.4-ff8a65" />
+  <img alt="version" src="https://img.shields.io/badge/version-v0.1.5-ff8a65" />
   <img alt="platform" src="https://img.shields.io/badge/TrimUI%20Brick-Stock%20OS%201.1.0%20%7C%201.1.1-37474f" />
   <img alt="abi" src="https://img.shields.io/badge/aarch64-GLIBC%20%E2%89%A4%202.27-546e7a" />
   <img alt="lang" src="https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-78909c" />
@@ -119,7 +119,7 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 适用：TrimUI Brick 原厂系统。固件 `1.1.0` 已完整验证安装与恢复；固件 `1.1.1` 已确认能识别覆盖包、原厂「应用」里出现安装入口。
 
-1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.4_StockOverlay.zip`，可用同名 `.sha256` 校验。
+1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.5_StockOverlay.zip`，可用同名 `.sha256` 校验。
 2. **解压到 TF 卡根目录**：得到 `System/`、`Apps/` 和 `README_BrickToDAP.txt`，与卡上已有文件夹合并。
 3. **运行安装器**：插卡开机，在原厂界面「应用」中运行 **「安装 BrickToDAP」**。
    - 指示灯琥珀色 = 正在安装；绿色 = 成功，约 2 秒后自动重启进入 BrickToDAP；
@@ -215,7 +215,7 @@ reboot
 <details>
 <summary><strong>卡上其他内容正常，只是没有「安装 BrickToDAP」</strong></summary>
 
-检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.4_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
+检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.5_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
 
 </details>
 
@@ -268,21 +268,25 @@ docker run --rm -v "$PWD:/work" \
 | `tests/` | 宿主机 C99 单元测试 |
 | `LICENSES/` | 许可证全文 |
 
-### ⚠️ 已知问题（v0.1.4）
+### ⚠️ 已知问题（v0.1.5）
 
 - 安装器没有屏幕进度，只用指示灯和 `install.log` 反馈。
 - 覆盖包本身不带 SSH：固件 1.1.1 原厂自带，固件 1.1.0 需另装 BrickTools。
 - 残留旧 GPT 表头的 SD 卡不会被原厂系统挂载，见「排错」。
 - Jellyfin 只跟随全局配色，还没有像 Sonata、Kikoeru 那样的布局主题。
 - Sonata 以 ≥352.8 kHz 的 24/32-bit PCM 输出到 USB DAC 时（如 44.1/48 kHz 源做 ×8 超采样），播放页动画渲染期间可能出现轻微断流或咔哒声。息屏或停在曲库页时不出现。建议改用 DSD 输出，或选 ×4 及以下倍率（≤192 kHz）。详见 [`apps/sonata/CHANGELOG.md`](apps/sonata/CHANGELOG.md)。
+- DSD256 搭配 SoXR 滤波曾持续断音。修复后亮屏短测没有断音，但熄屏、长时间播放和其他 USB DAC 还没有测完；遇到断音请换其他滤波。
+- 蓝牙音量记忆只用一副耳机（WF-1000XM4）测过。没测到：在耳机上调音量、第二副耳机、与 USB DAC 切换、重启后自动重连、软件音量模式。
+- 没有充分实测：DAC 模式里的 IR 卷积、Kikoeru 里的新风格和 IR 卷积、自适应降频的长时间播放、充电时的长时间深度休眠。
 
 ### 📝 版本记录
 
-- **未发布**（源码已更新，还没有对应的安装包）：
-  - 新增：音效面板的风格页（磁带、黑胶、12 位采样机）、IR 卷积、耳机 Crossfeed；蓝牙接收与蓝牙手柄；DAC 模式的采样率和位深可由电脑选择；应用打开和退出的过渡动画；充电上限（默认关）；自适应降频（默认关）；无封面专辑自动生成封面。
-  - 修复：内置声卡播放 44.1 kHz 系列时快约 8%；Jellyfin 换不同尺寸的视频后闪退；DAC 模式开始播放时丢掉开头；SoXR 滤波输出 DSD 时可能丢数据；过长的歌词改为换行。
-  - 提速：长滤波、FIR 超采样与 DSD256 的计算。
-  - 还没有充分实测：DSD256 熄屏和长时间播放；新版 DAC 模式里的 IR 卷积；Kikoeru 里的新风格和 IR 卷积。
+- **v0.1.5**（2026-12-25）：
+  - 新增：音效面板的风格页（磁带、黑胶、12 位采样机）、IR 卷积、耳机 Crossfeed；DAC 模式、蓝牙接收与蓝牙手柄三个应用；应用打开和退出的过渡动画；充电上限（默认关）；自适应降频（默认关）；曲库排序；无封面专辑自动生成封面；按耳机记忆蓝牙音量。
+  - 变更：`MENU + START` 改为打开音效面板，悬浮控制中心改用 `MENU + SELECT`；息屏省电默认改为均衡档。
+  - 修复：内置声卡播放 44.1 kHz 系列时快约 8%；蓝牙耳机按音量键后突然变大声；切换均衡器预设后仍显示上一个名字；Jellyfin 换不同尺寸的视频后闪退；SoXR 滤波输出 DSD 时可能丢数据；过长的歌词改为换行。深度休眠时只允许电源键唤醒，以减少充电时意外亮屏（长时间效果还没有测）。
+  - 提速：长滤波、FIR 超采样、DSD64 / 128 / 256 与 DAC 模式的计算。
+  - DSD 输出时，音效面板会标明不生效的项目。
 - **v0.1.4**（2026-12-21）：Sonata 与桌面端磁带主题重构为透明水晶壳（修复毛玻璃裁切错位与底槽磁带条遮挡、双带盘随进度移带与缠绕环纹、完整磁头机械组压合/退回与磁带微垂动画），切歌触发 `REW` / `FF` 钢琴键按下回弹动画；CD 盒主题新增透视翻折内页盖；唱机与 CD 盒桌面焦点高亮框与图标着色同步插值（`140ms out_cubic`）；修复 `BuMenu` 子菜单首帧透明与偏移、`F1`/`F2` 全局快捷分发、杂志子菜单遮罩与 Jellyfin 电源菜单预设读取。
 - **v0.1.3**（2026-12-20）：断电或 SD 卡写满时不再丢曲库、设置和歌单，标签编辑中断后能找回原文件；覆盖升级保留主题与 Sonata 配置；修复 Tailscale 开机自启无法关闭、均衡器状态偶发读错；覆盖包附带许可证文本。
 - **v0.1.2**（2026-12-20）：闲置自动暗屏与深度休眠由本项目接管，时长可设；系统弹窗改为跟随主题；实体 `F1` / `F2` 现在有反应了；Sonata 新增胆味模拟（电子管 H2），CD 盒频谱分左右声道。
@@ -333,7 +337,7 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 
 Target: TrimUI Brick stock firmware. Install and restore are fully verified on `1.1.0`; on `1.1.1` the overlay is recognized and the installer entry appears in Apps.
 
-1. **Download** `BrickToDAP_v0.1.4_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
+1. **Download** `BrickToDAP_v0.1.5_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
 2. **Extract to the SD card root**. You get `System/`, `Apps/` and `README_BrickToDAP.txt`; merge them with existing folders.
 3. **Run the installer**: boot the stock UI and run **"Install BrickToDAP"** from Apps.
    - Amber LED = installing; green = done, the device reboots into BrickToDAP after about 2 s.
@@ -377,20 +381,24 @@ docker run --rm -v "$PWD:/work" \
 
 The first build downloads and compiles zlib, the FFmpeg decoder libraries, libsoxr and r8brain into `build/deps/`. Two sets of large binaries are not tracked and are only warned about if missing: a static arm64 `ffmpeg` at `build/assets/kikoeru/ffmpeg` (or `KIKOERU_FFMPEG`), and the official static arm64 `tailscale` / `tailscaled` in `daemons/tailscale/pkg/bin/`.
 
-### ⚠️ Known issues (v0.1.4)
+### ⚠️ Known issues (v0.1.5)
 
 - The installer has no on-screen progress; it reports through the LED and `install.log` only.
 - SD cards with a stale GPT header are not mounted by the stock OS.
 - Jellyfin follows the global palette only; it has no layout themes yet.
 - When Sonata sends 24/32-bit PCM at 352.8 kHz or above to a USB DAC, you may hear small dropouts while the Now Playing page is animating. Use DSD output, or ×4 or lower.
+- DSD256 with a SoXR filter used to drop out constantly. After a fix, a short screen-on test had no dropouts, but screen-off playback, long sessions and other USB DACs are not fully tested. If you hear dropouts, pick another filter.
+- Bluetooth volume memory was tested with one headphone (WF-1000XM4) only. Not tested: changing the volume on the headphone, a second headphone, switching to and from a USB DAC, reconnecting after a reboot, software volume mode.
+- Not fully tested on hardware: the IR convolver in DAC mode; the new styles and the convolver in Kikoeru; long sessions with adaptive clocking; long deep sleep while charging.
 
 ### 📝 Changelog
 
-- **Unreleased** (source only, no package yet):
-  - Added: style page (tape, vinyl, 12-bit sampler), IR convolver and headphone crossfeed; Bluetooth receiver and Bluetooth gamepad; DAC mode can let the computer pick the format; app launch and exit transitions; charge limit (off by default); adaptive clocking (off by default); generated covers for albums without one.
-  - Fixed: the built-in sound card ran about 8% fast at 44.1 kHz family rates; Jellyfin crashed after switching between video sizes; DAC mode lost the start of playback; SoXR filters could lose data with DSD output; long lyrics now wrap.
-  - Faster: long filters, FIR oversampling and DSD256.
-  - Not fully tested on hardware yet: DSD256 with the screen off or for long sessions; the IR convolver in the new DAC mode; the new styles and the convolver in Kikoeru.
+- **v0.1.5** (2026-12-25):
+  - Added: style page (tape, vinyl, 12-bit sampler), IR convolver and headphone crossfeed; three new apps: DAC mode, Bluetooth receiver and Bluetooth gamepad; app launch and exit transitions; charge limit (off by default); adaptive clocking (off by default); library sorting; generated covers for albums without one; Bluetooth volume remembered per headphone.
+  - Changed: `MENU + START` now opens the sound panel and the control center moved to `MENU + SELECT`; the screen-off power saving default is now Balanced.
+  - Fixed: the built-in sound card ran about 8% fast at 44.1 kHz family rates; Bluetooth headphones could jump to a loud volume after a volume key press; the equalizer row kept showing the previous preset name; Jellyfin crashed after switching between video sizes; SoXR filters could lose data with DSD output; long lyrics now wrap. Only the power key may end deep sleep, to reduce unwanted wake-ups while charging (long-term effect not tested yet).
+  - Faster: long filters, FIR oversampling, DSD64 / 128 / 256 and DAC mode.
+  - With DSD output, the sound panel marks the items that have no effect.
 - **v0.1.4** (2026-12-21): redesigned the Cassette theme in Sonata and the desktop shell with a transparent crystal shell (fixed frosted-strip crop and hidden tape path, concentric progress-driven reels, full animated head mechanism with tape sag on pause) plus tactile `REW`/`FF` piano-key press rebound on track change; added a perspective-flipped booklet lid to the Jewel CD theme on both Sonata and desktop; synced Turntable and Jewel CD desktop focus ring and icon tinting (`140ms out_cubic`); fixed `BuMenu` submenu first-frame flicker, global `F1`/`F2` quick-key dispatch, Magazine submenu scrim, and Jellyfin power-menu preset readout.
 - **v0.1.3** (2026-12-20): power loss or a full SD card no longer loses the library, settings or playlists, and an interrupted tag edit can be recovered; overlay upgrades keep the theme and Sonata settings; fixed Tailscale autostart that could not be turned off and an occasional wrong equalizer state; the overlay now ships license texts.
 - **v0.1.2** (2026-12-20): idle dimming and deep sleep, themed system pop-ups, working `F1` / `F2`, the tube (H2) stage and a stereo CD-case spectrum.

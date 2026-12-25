@@ -2,7 +2,7 @@
 
 All notable changes to `JellyfinBrick` are documented in this file.
 
-## 未发布
+## Monorepo v0.1.5 (2026-12-25)
 
 ### Added
 - 打开、退出和进出系统设置时有过渡画面（由 `brick_osd` 绘制）。
