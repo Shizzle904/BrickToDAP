@@ -1567,26 +1567,18 @@ int bi_common_eq_set_preset(BiEqTarget tgt, const char *preset_id) {
     memcpy(shm.bands, found->bands, sizeof(shm.bands));
     int shm_rc = bi_eq_shm_write(shm_path, &shm, (tgt == BI_EQ_TGT_USB) ? 1 : 0);
 
-    int sent_to_daemon = 0;
-    if (usbaudio_daemon_alive_rt()) {
-        char cmd[96];
-        snprintf(cmd, sizeof(cmd), "eq_preset %s %s", eq_target_token(tgt), found->id);
-        if (bi_usbaudio_send_cmd(cmd) == 0) {
-            sent_to_daemon = 1;
-        }
-    }
-
-    if (!sent_to_daemon) {
-        char dir[BI_MAX_PATH], spath[BI_MAX_PATH + 32];
-        resolve_daemon_dir("usbaudio", "UsbAudio", dir, sizeof(dir));
-        snprintf(spath, sizeof(spath), "%s/settings.json", dir);
-        struct stat st;
-        int existed = (stat(spath, &st) == 0);
-        cJSON *root = read_json_file_alloc(spath);
-        if (!root && existed) return -1;
-        if (!root) root = create_default_settings_json();
-        if (!root) return -1;
-
+    /* settings.json is where the panels read the preset's name from, so it is written here and now.
+     * The daemon only re-reads it: leaving the write to the daemon showed the previous name while the
+     * new preset was already playing, and the next left/right stepped from that stale one. */
+    char dir[BI_MAX_PATH], spath[BI_MAX_PATH + 32];
+    resolve_daemon_dir("usbaudio", "UsbAudio", dir, sizeof(dir));
+    snprintf(spath, sizeof(spath), "%s/settings.json", dir);
+    struct stat st;
+    int existed = (stat(spath, &st) == 0);
+    int wrc = -1;
+    cJSON *root = read_json_file_alloc(spath);
+    if (!root && !existed) root = create_default_settings_json();
+    if (root) { /* NULL with a file present: unreadable just now, do not overwrite it */
         cJSON *prof = get_or_create_target_profile(root, tgt);
         set_json_bool(prof, "eq_enabled", 1);
         set_json_str(prof, "active_preset_id", found->id);
@@ -1594,12 +1586,17 @@ int bi_common_eq_set_preset(BiEqTarget tgt, const char *preset_id) {
         set_json_bool(prof, "auto_preamp", found->auto_preamp);
         set_json_num(prof, "preamp_db", (double)found->preamp_db);
         set_json_item(prof, "bands", bands_array_from_struct(found->bands));
-
-        int wrc = write_json_file_atomic(spath, root);
+        wrc = write_json_file_atomic(spath, root);
         cJSON_Delete(root);
-        if (wrc != 0) return -1;
     }
 
+    if (usbaudio_daemon_alive_rt()) {
+        char cmd[96];
+        if (wrc == 0) snprintf(cmd, sizeof(cmd), "reload");
+        else snprintf(cmd, sizeof(cmd), "eq_preset %s %s", eq_target_token(tgt), found->id);
+        if (bi_usbaudio_send_cmd(cmd) == 0 && wrc != 0) wrc = 0; /* the daemon will write it */
+    }
+    if (wrc != 0) return -1;
     return shm_rc;
 }
 

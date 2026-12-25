@@ -346,12 +346,16 @@ static void test_common_eq_bt_route_and_settings_ui(const char *rt) {
 
     assert(bi_common_eq_set_enabled(BI_EQ_TGT_BT, 1) == 0);
     assert(bi_common_eq_set_preset(BI_EQ_TGT_BT, "vocal") == 0);
+    /* The daemon has not run yet: the panel must already name what is playing */
+    assert(bi_common_eq_get_summary(BI_EQ_TGT_BT, &en, pid, sizeof(pid), pnm, sizeof(pnm), 0) == 0);
+    assert(strcmp(pid, "vocal") == 0 && strcmp(pnm, "Vocal / ASMR") == 0);
     char fifo_buf[256];
     ssize_t fnr = read(rfd, fifo_buf, sizeof(fifo_buf) - 1);
     assert(fnr > 0);
     fifo_buf[fnr] = '\0';
     assert(strstr(fifo_buf, "eq_set bt 1") != NULL);
-    assert(strstr(fifo_buf, "eq_preset bt vocal") != NULL);
+    assert(strstr(fifo_buf, "reload") != NULL);
+    assert(strstr(fifo_buf, "eq_preset") == NULL);   /* it would replay an older choice over a newer one */
     close(rfd);
     unlink(cmd_fifo);
 
