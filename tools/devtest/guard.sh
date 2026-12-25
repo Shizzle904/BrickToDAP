@@ -155,7 +155,10 @@ restore() {
 watch() {
     deadline=$(($(date +%s) + $1 * 60))
     echo $$ > "$S/watch.pid"
-    trap 'restore; exit 0' EXIT INT TERM
+    trap 'restore; exit 0' EXIT
+    # A signal is usually the system going down: the card may be about to be unmounted, so write
+    # nothing to it. The pointer on the card stays, and `exit` restores from it afterwards.
+    trap 'trap - EXIT; exit 0' INT TERM
     mkdir -p "$R/tmp/stay_awake.d"
     : > "$R/tmp/stay_awake.d/$$"
     : > "$STAY"

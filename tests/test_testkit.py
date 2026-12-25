@@ -163,6 +163,20 @@ class Guard(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.read(self.fake + "/vol_TEC"), "58,58")
 
+    def test_shutdown_signal_leaves_the_card_alone(self):
+        self.enter()
+        watchdog = self.read(self.root + "/tmp/brickkit/session/watch.pid")
+        bak = self.session_dir()
+        time.sleep(2)
+        before = sorted(os.listdir(bak))
+        subprocess.run([SH, "-c", f"kill -TERM {watchdog}"], env=self.env)
+        time.sleep(3)
+        self.assertEqual(sorted(os.listdir(bak)), before)
+        self.assertTrue(os.path.exists(self.root + "/mnt/SDCARD/System/bricktodap_bak/kit-active"))
+        rc, out = self.guard("exit")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.read(self.fake + "/vol_TEC"), "58,58")
+
     def test_player_pauses_the_desktop_and_exit_resumes_it(self):
         self.enter()
         rc, out = self.guard("player-start", 6, 11)
