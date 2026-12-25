@@ -159,11 +159,11 @@ BANNER_FONTS = {
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
 }
 BANNER_TEXT = {
-    "zh": ("正在自动测试", "请勿按键、关机或重启", "请勿拔掉充电线和小尾巴", "预计结束（当地时间）",
+    "zh": ("正在自动测试", "请勿按键、关机或重启", "请勿拔掉充电线和小尾巴", "预计结束（{zone}）· 约 {n} 分钟后",
            "要提前停止：同时按住 SELECT + START 两秒", "停止后会自动还原，画面消失即可正常使用",
            "这项测试需要模拟按键，实体按键没有锁住", "请不要触碰掌机", "{m}月{d}日 {t}"),
     "en": ("TEST IN PROGRESS", "Do not press keys, power off or restart",
-           "Leave the charger and DAC plugged in", "Expected to finish (local time)",
+           "Leave the charger and DAC plugged in", "Expected to finish ({zone}), in about {n} min",
            "To stop early: hold SELECT + START for 2 s", "Settings are restored; use it once this screen is gone",
            "This test simulates keys, so yours are not locked", "Please do not touch the handheld", "{d} {month} {t}"),
 }
@@ -178,13 +178,38 @@ def banner_binary():
     sys.exit("testbanner binary not found: run `make testbanner`, or set BRICK_TESTBANNER")
 
 
+def banner_end(minutes, lang):
+    """(end time, zone text). The zone is this PC's unless BRICK_TZ or ~/.brickdbg_tz says otherwise:
+    one line "Chinese name|English name|IANA zone", the zone optional."""
+    conf = os.environ.get("BRICK_TZ", "").strip()
+    f = os.path.join(os.path.expanduser("~"), ".brickdbg_tz")
+    if not conf and os.path.isfile(f):
+        with open(f, encoding="utf-8-sig") as fh:
+            conf = fh.read().strip()
+    zh, en, iana = (conf.split("|") + ["", "", ""])[:3]
+    end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
+    zone = None
+    if iana:
+        try:
+            from zoneinfo import ZoneInfo
+            zone = ZoneInfo(iana)
+        except Exception:  # Windows has no zone database without the tzdata package
+            print(f"time zone {iana} not available, using this PC's time", file=sys.stderr)
+            zh = en = ""
+    end = end.astimezone(zone)  # per instant, so daylight saving is right
+    hours = end.utcoffset().total_seconds() / 3600
+    offset = f"UTC{hours:+g}"
+    name = f"{zh}时间 " if lang == "zh" and zh else f"{en} time, " if lang == "en" and en else ""
+    return end, name + offset
+
+
 def banner_render(minutes, lang, grab=True, title=None):
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
         sys.exit("missing dependency: pip install pillow")
     w = BANNER_TEXT[lang]
-    end = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
+    end, zone = banner_end(minutes, lang)
     image = Image.new("RGBA", (FB_W, FB_H), (24, 18, 8, 255))
     draw = ImageDraw.Draw(image)
 
@@ -203,7 +228,7 @@ def banner_render(minutes, lang, grab=True, title=None):
     line(130, title or w[0], 84, amber, True)
     line(262, w[1], 56, white, True)
     line(340, w[2], 40, white)
-    line(454, w[3], 32, grey)
+    line(454, w[3].format(zone=zone, n=f"{minutes:g}"), 32, grey)
     month = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")[end.month - 1]
     line(530, w[8].format(m=end.month, d=end.day, month=month, t=f"{end:%H:%M}"), 80, white, True)
     line(648, w[4] if grab else w[6], 36, amber, True)
