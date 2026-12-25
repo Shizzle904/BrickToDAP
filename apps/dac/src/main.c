@@ -27,7 +27,7 @@ static const int k_rates[] = { 0, 44100, 48000, 88200, 96000, 176400, 192000, 35
 static const int k_bits[] = { 0, 16, 24, 32 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-static DacCfg    s_cfg = { DAC_MODE_SOUND, 96000, 24, REMOTE_MEDIA };
+static DacCfg    s_cfg = { DAC_MODE_SOUND, 0, 0, REMOTE_MEDIA };   /* 0 = the computer picks */
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 static BtSinkInfo s_bt;
