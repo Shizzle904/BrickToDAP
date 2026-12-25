@@ -368,7 +368,7 @@ host-tests:
 		fi; \
 		$(OUT_DIR)/tests/test_oversample 2 || exit 1; \
 		echo "[HOST_CC] tests/test_dac_engine.c -> $(OUT_DIR)/tests/test_dac_engine"; \
-		$(HOST_CC) $(HOST_CFLAGS) -DDAC_NOW_FILE='"c_now"' -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
+		$(HOST_CC) $(HOST_CFLAGS) -DDAC_NOW_FILE='"c_now"' -DDAC_LINK_FILE='"link"' -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
 			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain tests/test_dac_engine.c tests/os_r8b_host_stub.c \
 			apps/dac/src/engine.c apps/dac/src/asrc.c apps/dac/src/btsink.c apps/dac/src/btparse.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
 			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c \

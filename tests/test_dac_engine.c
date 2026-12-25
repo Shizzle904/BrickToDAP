@@ -140,14 +140,23 @@ static void pc_format(int rate, int bytes) {
     pthread_mutex_unlock(&mu);
 }
 
-/* Plugs in a USB DAC: the engine learns about it from the system's state files. */
-static void usb_dac(void) {
-    static const char *const f[2][2] = {
-        { "usbaudio_state.json", "{\"connected\":true,\"card_index\":2,\"card_name\":\"Test DAC\"}" }, { "audio_route", "usb" },
+/* The cable, as the kernel reports it. */
+static void pc_link(const char *state) {
+    FILE *f = fopen("link", "w");
+    assert(f && fputs(state, f) >= 0 && fclose(f) == 0);
+}
+
+/* Plugs in a USB DAC, or pulls it out: the engine learns about it from the system's state files. */
+static void usb_dac_set(int in) {
+    const char *const f[2][2] = {
+        { "usbaudio_state.json", in ? "{\"connected\":true,\"card_index\":2,\"card_name\":\"Test DAC\"}" : "{\"connected\":false}" },
+        { "audio_route", in ? "usb" : "builtin" },
     };
     static char dir[] = "/tmp/dac_test_XXXXXX";
+    static int made;
     char p[64];
-    assert(mkdtemp(dir));
+    if (!made) assert(mkdtemp(dir));
+    made = 1;
     for (int i = 0; i < 2; i++) {
         snprintf(p, sizeof(p), "%s/%s", dir, f[i][0]);
         FILE *o = fopen(p, "w");
@@ -155,6 +164,7 @@ static void usb_dac(void) {
     }
     bi_set_runtime_dir(dir);
 }
+static void usb_dac(void) { usb_dac_set(1); }
 
 static DacStatus st;
 static void run(double s) { usleep((unsigned)(s * 1e6)); engine_status(&st); }
@@ -302,6 +312,29 @@ int main(int argc, char **argv) {
     pc_format(44100, 2);
     run(0.6);
     assert(st.usb == DAC_USB_READY && st.in_rate == 96000 && st.in_bits == 24);
+
+    pc_link("CONFIGURED\n");                    /* the cable */
+    run(0.7);
+    assert(st.connected && st.dac_present && st.route == BI_ROUTE_USB);
+    pc_link("DISCONNECTED\n");                  /* a reset of the port while the computer sets it up */
+    run(0.3);
+    pc_link("CONFIGURED\n");
+    for (int i = 0; i < 20; i++) { run(0.05); assert(st.connected); }
+    pc_link("DISCONNECTED\n");                  /* pulled out */
+    run(1.3);
+    assert(!st.connected && st.usb == DAC_USB_READY);
+    pc_link("CONFIGURED\n");
+    run(0.7);
+    assert(st.connected);
+    engine_set_format(DAC_MODE_SOUND, 48000, 24);   /* set up anew: not connected until the computer is back */
+    pc_link("DISCONNECTED\n");
+    int seen = 0;
+    for (int i = 0; i < 30; i++) { run(0.02); seen |= st.usb == DAC_USB_READY && st.connected; }
+    assert(!seen && st.usb == DAC_USB_READY);
+    usb_dac_set(0);                             /* the USB DAC goes too */
+    run(0.7);
+    assert(!st.dac_present && st.route == BI_ROUTE_BUILTIN);
+    puts("  cable and USB DAC pulled out: OK");
 
     engine_stop();
     assert(out_opens == out_closes);

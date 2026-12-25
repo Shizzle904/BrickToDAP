@@ -31,6 +31,7 @@ static DacCfg    s_cfg = { DAC_MODE_SOUND, 0, 0, REMOTE_MEDIA };   /* 0 = the co
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 static BtSinkInfo s_bt;
+static int       s_lost;                 /* a computer was connected and went away */
 static int       s_bt_app;               /* started as the Bluetooth receiver app */
 
 static int bt_mode(void) { return s_cfg.mode == DAC_MODE_BT; }
@@ -303,7 +304,8 @@ static void draw_waiting_bt(void) {
 }
 
 static void draw_waiting(void) {
-    BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
+    int failed = s_st.usb == DAC_USB_FAILED, lost = s_lost && s_st.usb == DAC_USB_READY;
+    BuColor warn = bu_theme_color(BU_COL_WARN), accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
     BuColor key = bu_theme_color(BU_COL_PROG_TRACK);
     /* the handheld, with the cable at its bottom port */
     bu_fill_round_rect(98, 130, 260, 350, 24, bu_theme_color(BU_COL_CARD));
@@ -317,17 +319,22 @@ static void draw_waiting(void) {
     bu_fill_circle(262, 380, 13, key);
     bu_fill_circle(290, 410, 13, key);
     bu_fill_round_rect(206, 470, 44, 12, 6, accent);
-    line(228, 498, 228, 522, 3, accent);
-    line(218, 510, 229, 498, 3, accent);
-    line(238, 510, 227, 498, 3, accent);
-    bu_fill_round_rect(208, 530, 40, 34, 6, accent);
-    bu_fill_rect(224, 564, 8, 66, accent);
+    if (lost) {
+        line(217, 497, 239, 519, 4, warn);
+        line(239, 497, 217, 519, 4, warn);
+    } else {
+        line(228, 498, 228, 522, 3, accent);
+        line(218, 510, 229, 498, 3, accent);
+        line(238, 510, 227, 498, 3, accent);
+    }
+    bu_fill_round_rect(208, 534, 40, 34, 6, lost ? warn : accent);
+    bu_fill_rect(224, 568, 8, 66, lost ? warn : accent);
 
-    int failed = s_st.usb == DAC_USB_FAILED;
     bu_draw_text(BU_FONT_XL, failed ? bu_tr("DAC 模式没有启动", "DAC mode did not start")
                              : s_st.usb == DAC_USB_STARTING ? bu_tr("正在准备 USB…", "Preparing USB...")
+                             : lost ? bu_tr("电脑已断开", "Computer disconnected")
                                                             : bu_tr("等待电脑连接", "Waiting for a computer"),
-                 484, 190, 512, BU_ALIGN_LEFT, text);
+                 484, 190, 512, BU_ALIGN_LEFT, lost ? warn : text);
     if (failed) {
         char b[200];
         if (s_st.usb_error == 2) snprintf(b, sizeof(b), "%s", bu_tr("「USB 传歌」正在使用底部接口。请先在桌面关闭它，再按 A 重试。",
@@ -347,8 +354,13 @@ static void draw_waiting(void) {
         { bu_tr("按键直接控制电脑", "Buttons control the computer"), bu_tr("播放、切歌、音量或方向键", "Playback, tracks, volume or arrows") },
         { NULL, NULL },
     };
+    const char *const lost_step[3][2] = {
+        { bu_tr("检查底部接口的线", "Check the cable at the bottom port"), bu_tr("两端都要插紧", "Both ends must be firmly in") },
+        { bu_tr("确认电脑开着", "Check that the computer is on"), bu_tr("电脑关机后也会断开", "Shutting it down disconnects too") },
+        { bu_tr("连上后会自动恢复", "It resumes by itself"), bu_tr("不用重新打开 DAC 模式", "No need to reopen DAC mode") },
+    };
     for (int i = 0; i < 3; i++) {
-        const char *const *st = s_cfg.mode == DAC_MODE_KEYS ? key_step[i] : step[i];
+        const char *const *st = lost ? lost_step[i] : s_cfg.mode == DAC_MODE_KEYS ? key_step[i] : step[i];
         if (!st[0]) break;
         int y = 290 + i * 92;
         char n[2] = { (char)('1' + i), 0 };
@@ -432,6 +444,20 @@ static int menu_input(const BpInputEvent *ev) {
         }
     }
     return 0;
+}
+
+/* What was unplugged since the last look. A restart of the port or of the engine is not an unplugging. */
+static void notice_unplugged(const DacStatus *was, const DacStatus *st) {
+    if (st->usb != DAC_USB_READY || was->usb != DAC_USB_READY || st->connected) s_lost = 0;
+    else if (was->connected && !bt_mode()) {
+        s_lost = 1;
+        /* the page says it; an open menu would hide the page */
+        if (s_menu.open || panel_is_open()) bu_toast_show(bu_tr("电脑已断开", "Computer disconnected"), BU_TOAST_WARN, 4000);
+    }
+    if (st->usb == DAC_USB_READY && was->usb == DAC_USB_READY && was->dac_present && !st->dac_present &&
+        was->route == BI_ROUTE_USB && s_cfg.mode != DAC_MODE_KEYS)
+        bu_toast_show(st->headphones ? bu_tr("小尾巴已拔出，改从耳机输出", "USB DAC unplugged; now playing on headphones")
+                                     : bu_tr("小尾巴已拔出，改从扬声器输出", "USB DAC unplugged; now playing on the speaker"), BU_TOAST_WARN, 4000);
 }
 
 /* ---------------- main ---------------- */
@@ -534,6 +560,7 @@ int main(int argc, char **argv) {
         if (memcmp(&cmp, &s_st, sizeof(st)) != 0) dirty = 1;
         if (st.dropouts != s_st.dropouts) fprintf(stderr, "dropout %u (queued %.1f ms, %.0f ppm)\n", st.dropouts, st.queued_ms, st.ppm);
         if (st.overruns != s_st.overruns) fprintf(stderr, "input overrun %u (queued %.1f ms, %.0f ppm)\n", st.overruns, st.queued_ms, st.ppm);
+        notice_unplugged(&s_st, &st);
         s_st = st;
         BtSinkInfo bt;
         btsink_info(&bt);

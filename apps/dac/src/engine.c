@@ -45,6 +45,9 @@ static struct {
 /* Everything below is used by the audio thread only. */
 static snd_pcm_t *s_cap, *s_out;
 static int        s_mode, s_in_rate, s_in_bits;
+#ifndef DAC_LINK_FILE            /* DISCONNECTED, CONNECTED or CONFIGURED */
+#define DAC_LINK_FILE "/sys/class/android_usb/android0/state"
+#endif
 static int        s_auto;                   /* the computer picks the rate, the depth or both */
 static BiAudioRoute s_route;
 static int        s_card;
@@ -84,22 +87,16 @@ static int gadget(const char *args) {
     return WIFEXITED(rc) ? WEXITSTATUS(rc) : 99;
 }
 
+/* Not /sys/class/udc/.../state: this controller's driver never takes that back from "configured".
+ * A computer that sleeps but still powers the port stays CONFIGURED here. */
 static int host_connected(void) {
-    static char path[128];
-    if (!path[0]) {
-        FILE *p = popen("ls -d /sys/class/udc/*/state 2>/dev/null", "r");
-        if (p) {
-            if (fgets(path, sizeof(path), p)) path[strcspn(path, "\n")] = 0;
-            pclose(p);
-        }
-    }
     char s[32] = "";
-    FILE *f = path[0] ? fopen(path, "r") : NULL;
+    FILE *f = fopen(DAC_LINK_FILE, "r");
     if (f) {
         if (!fgets(s, sizeof(s), f)) s[0] = 0;
         fclose(f);
     }
-    return strncmp(s, "configured", 10) == 0;
+    return strncmp(s, "CONFIGURED", 10) == 0;
 }
 
 /* ---------------- ALSA ---------------- */
@@ -462,6 +459,7 @@ static int route_poll(void) {
     pthread_mutex_lock(&g.mu);
     g.st.route = route;
     g.st.headphones = u.hp_plugged;
+    g.st.dac_present = have && u.connected;
     snprintf(g.st.out_name, sizeof(g.st.out_name), "%.60s", route == BI_ROUTE_USB ? u.card_name : "");
     pthread_mutex_unlock(&g.mu);
     return moved;
@@ -498,7 +496,7 @@ static void *audio_thread(void *arg) {
     (void)arg;
     static uint8_t raw[MAX_BLOCK * 8];
     static float f[MAX_BLOCK * 2];
-    int fmt_rev = -1, snd_rev = -1, receiving = 0;
+    int fmt_rev = -1, snd_rev = -1, receiving = 0, linked = 0, gone = 0;
     long long last_data = 0, next_poll = 0, next_open = 0;
     struct sched_param sp = { .sched_priority = 12 };
     s_route = BI_ROUTE_BUILTIN;
@@ -554,6 +552,11 @@ static void *audio_thread(void *arg) {
                 }
                 if (rc) s_auto = 0;
             }
+            linked = gone = 0;          /* the port was just set up anew: nobody has connected yet */
+            next_poll = 0;
+            pthread_mutex_lock(&g.mu);
+            g.st.connected = 0;
+            pthread_mutex_unlock(&g.mu);
             usb_state(rc ? DAC_USB_FAILED : DAC_USB_READY, rc);
             pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
             sound_apply(1);
@@ -589,7 +592,11 @@ static void *audio_thread(void *arg) {
                 }
             } else {
                 con = host_connected();
+                /* A computer resets the port now and then while setting it up: gone means gone for two polls. */
+                gone = con ? 0 : gone + 1;
+                if (!con && gone < 2) con = linked;
             }
+            linked = con;
             pthread_mutex_lock(&g.mu);
             g.st.connected = con;
             pthread_mutex_unlock(&g.mu);
