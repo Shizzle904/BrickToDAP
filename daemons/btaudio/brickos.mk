@@ -10,11 +10,13 @@ CFLAGS := $(BASE_CFLAGS) \
 
 SRCS := \
 	$(MOD_DIR)/src/daemon.c \
-	$(MOD_DIR)/src/bt_common.c
+	$(MOD_DIR)/src/bt_common.c \
+	$(MOD_DIR)/src/bt_vol.c
 
 OBJS := \
 	$(OBJ_DIR)/daemon.o \
-	$(OBJ_DIR)/bt_common.o
+	$(OBJ_DIR)/bt_common.o \
+	$(OBJ_DIR)/bt_vol.o
 
 .PHONY: all package clean
 

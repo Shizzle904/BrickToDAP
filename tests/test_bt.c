@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "bt_common.h"
+#include "bt_vol.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -223,7 +224,91 @@ static void test_mac_and_dbus_helpers(void) {
     printf("[pass] test_mac_and_dbus_helpers\n");
 }
 
+#define MAC_A "AA:BB:CC:DD:EE:01"
+#define MAC_B "AA:BB:CC:DD:EE:02"
+
+/* Connect, hold the remembered level against the headset, then let its buttons through. */
+static void test_volume_connect_and_buttons(void) {
+    BtVolSync s;
+    int lv = -1;
+    bt_vol_init(&s);
+
+    assert(bt_vol_enter(&s, MAC_A, 15, 1000) == BT_VOL_DEFAULT);
+    assert(s.store.on_bt == 1 && s.store.other_level == 15);
+    assert(bt_vol_system(&s, BT_VOL_DEFAULT) == 1);
+    bt_vol_wrote(&s, bt_vol_avrcp_map[BT_VOL_DEFAULT], 1000);
+    assert(bt_vol_enter(&s, MAC_A, 5, 1100) == -1);
+    assert(bt_vol_system(&s, 5) == 0);
+
+    /* Late headset report while still protected: our level goes back out. */
+    assert(bt_vol_report(&s, 110, 2000, &lv) == BT_VOL_NONE);      /* echo window */
+    assert(bt_vol_report(&s, 110, 3000, &lv) == BT_VOL_REASSERT);
+    assert(bt_vol_report(&s, 64, 3000, &lv) == BT_VOL_REASSERT);
+
+    /* One key press moves exactly one step from the level on screen. */
+    assert(bt_vol_system(&s, 6) == 1);
+    bt_vol_wrote(&s, bt_vol_avrcp_map[6], 3000);
+    assert(bt_vol_level_of(&s.store, MAC_A) == 6);
+
+    /* After the protection: headset buttons are followed, quantization noise is not. */
+    assert(bt_vol_report(&s, 40, 20000, &lv) == BT_VOL_NONE);
+    assert(bt_vol_report(&s, 56, 20000, &lv) == BT_VOL_ADOPT && lv == 8);
+    assert(bt_vol_system(&s, 8) == 0);                             /* not written back */
+    assert(bt_vol_report(&s, 0, 20200, &lv) == BT_VOL_ADOPT && lv == 0);
+    assert(bt_vol_report(&s, 57, 20400, &lv) == BT_VOL_REASSERT);  /* leap upwards: refused */
+    assert(bt_vol_level_of(&s.store, MAC_A) == 0);
+
+    /* A new transport protects the level again. */
+    bt_vol_rearm(&s, 30000);
+    assert(bt_vol_system(&s, 0) == 1);
+    printf("[pass] test_volume_connect_and_buttons\n");
+}
+
+/* Each output keeps its own level; a short drop restores nothing. */
+static void test_volume_memory_and_outputs(void) {
+    const char *path = "/tmp/test_btaudio_volumes.json";
+    BtVolSync s, t;
+    unlink(path);
+    bt_vol_init(&s);
+
+    bt_vol_enter(&s, MAC_A, 15, 1000);
+    assert(bt_vol_system(&s, 9) == 1);
+    assert(bt_vol_leave(&s, 0, 2000) == -1);
+    assert(bt_vol_enter(&s, MAC_A, 9, 2500) == -1);                /* came straight back */
+    assert(bt_vol_enter(&s, MAC_B, 9, 3000) == BT_VOL_DEFAULT);    /* second headset */
+    assert(s.store.other_level == 15);
+    assert(bt_vol_leave(&s, 0, 4000) == -1);
+    assert(bt_vol_leave(&s, 0, 4000 + BT_VOL_LEAVE_MS) == 15);
+    assert(bt_vol_leave(&s, 0, 9000) == -1);
+    assert(bt_vol_enter(&s, MAC_A, 12, 10000) == 9);
+    assert(bt_vol_leave(&s, 1, 10100) == 12);                      /* USB DAC took over */
+    bt_vol_enter(&s, MAC_A, 3, 10200);                             /* headset 9, speaker 3 */
+    assert(bt_vol_leave(&s, 0, 10300) == 3);                       /* quieter: at once */
+
+    /* Restart while the shared volume holds a headset level: still restore the right one. */
+    bt_vol_enter(&s, MAC_B, 11, 11000);
+    assert(bt_vol_save(path, &s.store) == 0);
+    bt_vol_init(&t);
+    assert(bt_vol_load(path, &t.store) == 0);
+    assert(t.store.on_bt == 1 && t.store.other_level == 11 && t.store.count == 2);
+    assert(bt_vol_enter(&t, MAC_A, 5, 100) == 9);
+    assert(t.store.other_level == 11);
+
+    for (int i = 0; i < BT_VOL_DEVS + 4; i++) {
+        char mac[18];
+        snprintf(mac, sizeof(mac), "11:22:33:44:55:%02X", i);
+        bt_vol_enter(&t, mac, 5, 200);
+    }
+    assert(t.store.count == BT_VOL_DEVS);
+    assert(bt_vol_level_of(&t.store, MAC_A) == -1);
+    for (int v = 0; v <= 20; v++) assert(bt_vol_nearest_level(bt_vol_avrcp_map[v]) == v);
+    unlink(path);
+    printf("[pass] test_volume_memory_and_outputs\n");
+}
+
 int main(void) {
+    test_volume_connect_and_buttons();
+    test_volume_memory_and_outputs();
     test_settings_defaults_and_roundtrip();
     test_write_args_env_and_rates();
     test_snapshot_roundtrip();

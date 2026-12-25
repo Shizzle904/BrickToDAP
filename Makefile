@@ -207,6 +207,7 @@ host-tests:
 		-Idaemons/btaudio/src -Ilibs/brick_ipc/include \
 		tests/test_bt.c \
 		daemons/btaudio/src/bt_common.c \
+		daemons/btaudio/src/bt_vol.c \
 		libs/brick_ipc/src/cJSON.c \
 		-o $(OUT_DIR)/tests/test_bt -lm -lpthread
 	@$(OUT_DIR)/tests/test_bt
