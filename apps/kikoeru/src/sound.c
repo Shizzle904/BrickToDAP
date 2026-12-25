@@ -104,6 +104,7 @@ void sound_eq_recheck(void) {
 }
 
 int sound_eq_supported(void) { return g_eq_ok; }
+int sound_eq_dsd(void) { return g_eq_dsd; }
 
 void sound_eq_context(int dsd_output, const char *night_preset) {
     g_eq_dsd = dsd_output;

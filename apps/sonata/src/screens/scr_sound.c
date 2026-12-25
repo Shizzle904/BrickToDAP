@@ -232,6 +232,22 @@ static int dsd_output(void) {
     return ai.os_is_dop || ai.os_is_native_dsd;
 }
 
+/* The USB EQ sits in ALSA, behind a DSD stream. Before the first track the mode alone decides: it
+ * has already switched that EQ off (apply_usb_audio_route). */
+static int eq_dsd_locked(BiEqTarget tgt) {
+    if (tgt != BI_EQ_TGT_USB) return 0;
+    EngineAudioInfo ai;
+    memset(&ai, 0, sizeof(ai));
+    engine_get_audio_info(&ai);
+    if (ai.os_is_dop || ai.os_is_native_dsd) return 1;
+    if (ai.playing_valid) return 0;
+    UsbLinkState ust;
+    usbaudio_link_get_state(&ust);
+    return os_out_meta(g_os_out_mode)->is_dsd && ust.connected && !ust.sw_vol_fallback;
+}
+
+#define DSD_OFF TR("DSD 下不生效", "Off in DSD")
+
 /* ---- impulse responses: <config dir>/ir/ (ir_fx.h) ---- */
 #define IR_LIST_MAX OPT_POPUP_MAX
 static char s_ir_list[IR_LIST_MAX][IRFX_NAME_MAX];
@@ -336,8 +352,10 @@ static void build_style(BuChainView *v, int row) {
     engine_get_ir_file(ir_name, sizeof(ir_name));
     engine_get_style(&kind, &val[0], &val[1], &val[2]);
 
+    int eq_lock = eq_dsd_locked(tgt);
     BuChainRow *r = add_row(v, R_FLAVOR, TR("味道", "Flavour"));
-    SET(r, "%s", flavor_name(f));
+    if (dsd && f != FL_NONE) SET(r, "%s · %s", flavor_name(f), DSD_OFF);
+    else                     SET(r, "%s", flavor_name(f));
     r->dim = dsd;
     if (f == FL_TUBE) {
         build_tube_rows(v, dsd);
@@ -350,11 +368,12 @@ static void build_style(BuChainView *v, int row) {
     }
 
     r = add_row(v, R_EQ_HEAD, TR("均衡器", "Equalizer"));
-    head_value(r, R_EQ_HEAD, eq_on ? eq_name : TR("直通", "Bypass"));
+    head_value(r, R_EQ_HEAD, eq_lock ? DSD_OFF : eq_on ? eq_name : TR("直通", "Bypass"));
+    r->dim = eq_lock;
     if (s_open == R_EQ_HEAD) {
         r = add_detail(v, R_EQ_PRESET, TR("预设", "Preset"));
         SET(r, "%s", eq_name);
-        r->dim = !eq_on;
+        r->dim = !eq_on || eq_lock;
         r = add_detail(v, R_EQ_TARGET, TR("作用对象", "Target"));
         if (s_eq_target == 0) SET(r, TR("自动 (%s)", "Auto (%s)"), eq_target_name(tgt));
         else SET(r, "%s", eq_target_name(tgt));
@@ -365,7 +384,7 @@ static void build_style(BuChainView *v, int row) {
     }
 
     r = add_row(v, R_IR_HEAD, TR("卷积 (IR)", "Convolver (IR)"));
-    head_value(r, R_IR_HEAD, on_off(ir_on));
+    head_value(r, R_IR_HEAD, dsd && ir_on ? DSD_OFF : on_off(ir_on));
     r->dim = dsd;
     if (s_open == R_IR_HEAD) {
         r = add_detail(v, R_IR_FILE, TR("IR 文件", "IR File"));
@@ -393,7 +412,8 @@ static void build_style(BuChainView *v, int row) {
     const char *title, *help;
     if (s_focus == R_EQ_HEAD || s_focus == R_EQ_PRESET || s_focus == R_EQ_TARGET || s_focus == R_EQ_EDITOR) {
         title = TR("全局 10 段均衡器", "Global 10-Band EQ");
-        help = os_out_meta(g_os_out_mode)->is_dsd
+        help = eq_lock ? TR("切换作用对象可以调整其他输出设备的均衡。", "Change Target to adjust another output's EQ.")
+               : os_out_meta(g_os_out_mode)->is_dsd
                    ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。X 重置为平直。", "EQ is bypassed for DSD on a USB DAC. X resets to flat.")
                    : TR("全系统生效，每个输出设备各自保存。X 重置为平直。", "System-wide, saved per output device. X resets to flat.");
     } else if (s_focus == R_IR_HEAD || s_focus == R_IR_FILE || s_focus == R_IR_MIX) {
@@ -413,8 +433,12 @@ static void build_style(BuChainView *v, int row) {
                                : TR("左右键选一种味道；胆味、磁带、黑胶、采样机一次只开一个。", "Left/Right picks one flavour at a time.");
     }
     snprintf(v->help_title, sizeof(v->help_title), "%s", title);
-    if (dsd) snprintf(v->help, sizeof(v->help), "%s\n%s", TR("当前是 DSD 输出：味道和卷积不生效。", "DSD output: flavour and convolver are not applied."), help);
-    else     snprintf(v->help, sizeof(v->help), "%s", help);
+    if (dsd || eq_lock)
+        snprintf(v->help, sizeof(v->help), "%s\n%s",
+                 eq_lock ? TR("DSD 输出：均衡器、味道、卷积不生效，串扰仍生效。", "DSD output: EQ, flavour and convolver are off; crossfeed works.")
+                         : TR("DSD 输出：味道和卷积不生效，串扰仍生效。", "DSD output: flavour and convolver are off; crossfeed works."),
+                 help);
+    else snprintf(v->help, sizeof(v->help), "%s", help);
 }
 static void build_os(BuChainView *v, int row) {
     UsbLinkState ust;
@@ -647,6 +671,7 @@ static void set_bt_loud(int m) {
 static void set_eq_enabled(int en) {
     BiEqTarget tgt = eq_target();
     char msg[96];
+    if (en && eq_dsd_locked(tgt)) { ui_toast(TR("DSD 输出中，均衡器锁定直通", "DSD output: EQ stays bypassed")); return; }
     if (bi_common_eq_set_enabled(tgt, en) == 0) {
         sync_builtin_eq_bypass();
         snprintf(msg, sizeof(msg), "%s EQ: %s", eq_target_name(tgt), en ? TR("已开启", "ON") : TR("直通", "Bypass"));
@@ -657,6 +682,7 @@ static void set_eq_enabled(int en) {
 }
 
 static void set_eq_preset(const char *id) {
+    if (eq_dsd_locked(eq_target())) { ui_toast(TR("DSD 输出中，均衡器锁定直通", "DSD output: EQ stays bypassed")); return; }
     if (bi_common_eq_set_preset(eq_target(), id) == 0) sync_builtin_eq_bypass();
     else ui_toast(TR("应用 EQ 预设失败", "Failed to apply EQ preset"));
 }

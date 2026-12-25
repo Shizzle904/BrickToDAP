@@ -313,8 +313,14 @@ static void build_style(BuChainView *v, int row) {
     }
 
     add_head(v, R_EQ_HEAD, TR("均衡器", "Equalizer"), pinned_range(SND_EQ_ON, SND_EQ_PRESET));
+    if (sound_eq_dsd()) {   /* the flavour, crossfeed and convolver run before the modulator; the EQ cannot */
+        BuChainRow *h = &v->rows[v->row_count - 1];
+        snprintf(h->value, sizeof(h->value), "%s   %s", TR("DSD 下不生效", "Off in DSD"),
+                 g_open_head == R_EQ_HEAD ? TR("收起", "Close") : "\xE2\x80\xBA");
+        h->dim = 1;
+    }
     if (g_open_head == R_EQ_HEAD) {
-        add_detail(v, R_EQ_PRESET, TR("预设", "Preset"), !ok || !on);
+        add_detail(v, R_EQ_PRESET, TR("预设", "Preset"), !ok || !on || sound_eq_dsd());
         BuChainRow *r = add_row(v, R_EQ_NIGHT, TR("暗屏时自动换 EQ", "EQ in Dim Mode"));
         g_h.out_value(SP_OUT_NIGHT_EQ, r->value, (int)sizeof(r->value));
         r->indent = 1;
@@ -339,7 +345,9 @@ static void build_style(BuChainView *v, int row) {
     g_focus = row >= 0 && row < v->row_count ? v->rows[row].id : R_FLAVOR;
     if (in_eq(g_focus)) {
         help(v, TR("均衡器", "Equalizer"),
-             !ok ? TR("系统里的 EQ 组件还是旧版，暂时不能单独设置。更新 USB 音频组件后即可使用。",
+             sound_eq_dsd() ? TR("DSD 输出中：均衡器不生效；味道、串扰和卷积仍然生效。",
+                                 "DSD output: EQ is off; flavour, crossfeed and convolver still work.")
+             : !ok ? TR("系统里的 EQ 组件还是旧版，暂时不能单独设置。更新 USB 音频组件后即可使用。",
                       "The installed EQ component is too old for per-app settings; update the USB audio service.")
              : os_out_meta((OsOutMode)e->os_out)->is_dsd
                  ? TR("USB DAC 走 DSD 时 EQ 会自动旁路。", "EQ is bypassed for DSD on a USB DAC.")
