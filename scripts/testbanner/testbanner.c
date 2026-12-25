@@ -2,14 +2,17 @@
  * testbanner: "a test is running" cover for on-device tests. Test tool only, never
  * packaged. Driven by `scripts/brickdbg.py banner`; build with `make testbanner`.
  *
- *   testbanner run --image FILE --parent PID --max SECONDS --stop FILE [--no-grab]
+ *   testbanner run --image FILE --parent PID --max SECONDS --stop FILE [--no-grab] [--hold SECONDS]
  *   testbanner clear
  *
  * run    shows FILE (1024x768 BGRA) on its own display layer, above the desktop and the
  *        players, even while they are paused. It draws once and then only sleeps.
  *        - Every key device is grabbed, so nothing queues up in a paused program.
- *          Holding SELECT + START for 2 s creates the stop file for the test to see.
- *          A key pressed while the panel is dark lights it for 10 s.
+ *          Holding SELECT + START for 2 s creates the stop file, takes the cover away and
+ *          releases the keys. --hold keeps it up to that long instead, for a test that
+ *          paused programs and must resume them before keys reach them again.
+ *          A key pressed while the panel is dark or nearly dark lights it for 10 s, then
+ *          puts it back, whatever else changed the brightness meanwhile.
  *        - While it runs the handheld does not go to sleep.
  *        - It leaves when the parent process is gone, after --max seconds, or on a signal.
  *          The kernel releases the grab even if it is killed outright.
@@ -46,6 +49,7 @@
 #define LCD_SET_BL 0x102UL
 #define LCD_GET_BL 0x103UL
 #define PEEK_BL 46
+#define DARK_BL 10 /* at or below this nobody can read the cover (off, or the 2 of dim mode) */
 #define PEEK_MS 10000
 #define STOP_HOLD_MS 2000
 
@@ -164,7 +168,7 @@ static void touch(const char *path) {
 
 int main(int argc, char **argv) {
     const char *image = NULL, *stop = NULL;
-    int parent = 0, max_s = 0, grab = 1;
+    int parent = 0, max_s = 0, grab = 1, hold_s = 0;
     int disp = open("/dev/disp", O_RDWR | O_CLOEXEC);
     if (disp < 0) {
         perror("/dev/disp");
@@ -178,10 +182,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stop")) stop = argv[++i];
         else if (!strcmp(argv[i], "--parent")) parent = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max")) max_s = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--hold")) hold_s = atoi(argv[++i]);
     }
     /* No parent or no time limit would be a cover nothing ever removes */
     if (argc < 2 || strcmp(argv[1], "run") || !image || !stop || parent <= 1 || max_s <= 0) {
-        fprintf(stderr, "usage: testbanner run --image F --parent PID --max S --stop F [--no-grab] | clear\n");
+        fprintf(stderr, "usage: testbanner run --image F --parent PID --max S --stop F [--no-grab] [--hold S] | clear\n");
         return 2;
     }
 
@@ -210,6 +215,7 @@ int main(int argc, char **argv) {
     int select_down = 0, start_down = 0, down = 0;
     long long end = now_ms() + (long long)max_s * 1000;
     long long chord_since = 0, peek_until = 0, leave_at = 0;
+    int peek_from = 0, user_stop = 0; /* brightness before the peek; left because of the chord */
 
     while (!g_quit) {
         long long now = now_ms();
@@ -219,11 +225,15 @@ int main(int argc, char **argv) {
         if (chord_since && now - chord_since >= STOP_HOLD_MS) {
             touch(stop);
             chord_since = 0;
-            leave_at = now + 60000; /* the test restores and exits well before this */
             fprintf(stderr, "testbanner: stop asked for\n");
+            user_stop = 1;
+            if (hold_s <= 0) break;
+            leave_at = now + (long long)hold_s * 1000; /* the test restores and exits before this */
         }
         if (peek_until && now >= peek_until) {
-            if (backlight(disp, LCD_GET_BL, 0) == PEEK_BL) backlight(disp, LCD_SET_BL, 0);
+            fprintf(stderr, "testbanner: peek over, backlight %d back to %d\n",
+                    backlight(disp, LCD_GET_BL, 0), peek_from);
+            backlight(disp, LCD_SET_BL, peek_from);
             unlink(PEEK_FLAG);
             peek_until = 0;
         }
@@ -239,11 +249,16 @@ int main(int argc, char **argv) {
                 if (down < 0) down = 0;
                 if (ev.code == BTN_SELECT) select_down = ev.value;
                 if (ev.code == BTN_START) start_down = ev.value;
-                if (ev.value && (backlight(disp, LCD_GET_BL, 0) == 0 || peek_until)) {
-                    touch(PEEK_FLAG);
-                    backlight(disp, LCD_SET_BL, PEEK_BL);
-                    peek_until = now_ms() + PEEK_MS;
+                if (!ev.value) continue;
+                int bl = backlight(disp, LCD_GET_BL, 0);
+                if (!peek_until) {
+                    if (bl < 0 || bl > DARK_BL) continue;
+                    peek_from = bl;
+                    fprintf(stderr, "testbanner: key while backlight %d, lighting\n", bl);
                 }
+                touch(PEEK_FLAG);
+                backlight(disp, LCD_SET_BL, PEEK_BL);
+                peek_until = now_ms() + PEEK_MS;
             }
         }
         if (!(select_down && start_down)) chord_since = 0;
@@ -261,7 +276,13 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < ndev; i++)
         if (fds[i].fd >= 0) close(fds[i].fd);
-    if (peek_until && backlight(disp, LCD_GET_BL, 0) == PEEK_BL) backlight(disp, LCD_SET_BL, 0);
+    /* Stopped by hand: never leave the owner in front of a black panel */
+    if (user_stop) {
+        int bl = backlight(disp, LCD_GET_BL, 0);
+        if (bl >= 0 && bl <= DARK_BL) backlight(disp, LCD_SET_BL, PEEK_BL);
+    } else if (peek_until) {
+        backlight(disp, LCD_SET_BL, peek_from);
+    }
     unlink(PEEK_FLAG);
     layer(disp, 0, 0);
     unlink(marker);
