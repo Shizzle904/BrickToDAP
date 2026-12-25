@@ -6,6 +6,7 @@ APP_BASE="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 MUSIC="/mnt/SDCARD/Music"
 FLAG="/tmp/vibe.usb"
 BUSY="/tmp/vibe.usbbusy"
+ASYNC="/tmp/vibe.usbasync"
 MTPD="/usr/sbin/MtpDaemon"
 
 find_ns_helper() {
@@ -38,9 +39,23 @@ player_keeps_awake() {
     return 1
 }
 
+# Stock OS mounts the card "sync", which holds MTP writes to about 2 MB/s.
+# It is async only while USB Music mode is on; ASYNC marks that we changed it.
+sd_async() {
+    grep -q ' /mnt/SDCARD vfat rw,sync,' /proc/mounts || return 0
+    mount -o remount,async /mnt/SDCARD && touch "$ASYNC"
+}
+
+sd_restore() {
+    [ -f "$ASYNC" ] || return 0
+    sync
+    mount -o remount,sync /mnt/SDCARD && rm -f "$ASYNC"
+}
+
 stop_usb() {
     killall MtpDaemon 2>/dev/null
     sleep 1
+    sd_restore
     if command -v setsid >/dev/null 2>&1; then
         ( cd / && setsid "$MTPD" -D </dev/null >/dev/null 2>&1 & )
     else
@@ -101,6 +116,7 @@ start_usb() {
         umount /mnt/UDISK 2>/dev/null
         stop_usb; return 1
     fi
+    sd_async
     /bin/setusbconfig mtp
     fix_windows
     touch "$FLAG"
