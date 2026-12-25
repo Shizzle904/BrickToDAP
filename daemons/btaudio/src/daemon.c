@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "bt_common.h"
+#include "bt_vol.h"
 #include "brick_ipc.h"
 #include "cJSON.h"
 
@@ -75,6 +76,7 @@ typedef struct {
 typedef int (*fn_init_key_shm)(TrimuiKeyShmInfo *);
 typedef int (*fn_get_key_shm)(TrimuiKeyShmInfo *, int);
 typedef int (*fn_uninit_key_shm)(TrimuiKeyShmInfo *);
+typedef int (*fn_set_key_shm)(TrimuiKeyShmInfo *, int, int);
 
 static void             *g_shmvar_dl = NULL;
 static TrimuiKeyShmInfo  g_keyshm;
@@ -82,7 +84,10 @@ static int               g_keyshm_ok = 0;
 static fn_init_key_shm   g_fn_init_shm = NULL;
 static fn_get_key_shm    g_fn_get_shm = NULL;
 static fn_uninit_key_shm g_fn_uninit_shm = NULL;
-static int               g_last_synced_vol = -1;
+static fn_set_key_shm    g_fn_set_shm = NULL;
+static BtVolSync         g_vol;
+static char              g_vol_path[320];
+static uint64_t          g_vol_save_at_ms = 0;
 static int               g_post_boost_resync_ticks = 0;
 static char              g_last_mac[24] = "";
 static char              g_preferred_mac[24] = "";
@@ -539,10 +544,6 @@ static const int k_bt_vol_map[21] = {
     0,  34, 41, 47, 53, 59, 64, 69, 75, 80, 85,
     90, 95, 99, 104, 108, 112, 116, 120, 124, 127
 };
-static const int k_bt_avrcp_map[21] = {
-    0,  8,  15, 22, 29, 36, 43, 50, 57, 64, 71,
-    78, 85, 92, 98, 104, 110, 115, 120, 124, 127
-};
 
 static void shmvar_init(void) {
     memset(&g_keyshm, 0, sizeof(g_keyshm));
@@ -554,6 +555,7 @@ static void shmvar_init(void) {
     g_fn_init_shm   = (fn_init_key_shm)dlsym(dl, "InitKeyShm");
     g_fn_get_shm    = (fn_get_key_shm)dlsym(dl, "GetKeyShm");
     g_fn_uninit_shm = (fn_uninit_key_shm)dlsym(dl, "UninitKeyShm");
+    g_fn_set_shm    = (fn_set_key_shm)dlsym(dl, "SetKeyShm");
     if (!g_fn_init_shm || !g_fn_get_shm) {
         dlclose(dl);
         return;
@@ -601,6 +603,7 @@ typedef int (*fn_mx_has_pvol)(snd_mixer_elem_t *);
 typedef int (*fn_mx_set_pvol_all)(snd_mixer_elem_t *, long);
 typedef int (*fn_mx_has_psw)(snd_mixer_elem_t *);
 typedef int (*fn_mx_set_psw_all)(snd_mixer_elem_t *, int);
+typedef int (*fn_mx_get_pvol)(snd_mixer_elem_t *, int, long *);
 
 static struct {
     void               *dl;
@@ -618,6 +621,7 @@ static struct {
     fn_mx_set_pvol_all  set_pvol_all;
     fn_mx_has_psw       has_psw;
     fn_mx_set_psw_all   set_psw_all;
+    fn_mx_get_pvol      get_pvol;
     snd_mixer_t        *handle;
     snd_mixer_elem_t   *elem;
 } g_mx;
@@ -642,6 +646,7 @@ static int alsa_mx_init_api(void) {
     g_mx.set_pvol_all  = (fn_mx_set_pvol_all)dlsym(dl, "snd_mixer_selem_set_playback_volume_all");
     g_mx.has_psw       = (fn_mx_has_psw)dlsym(dl, "snd_mixer_selem_has_playback_switch");
     g_mx.set_psw_all   = (fn_mx_set_psw_all)dlsym(dl, "snd_mixer_selem_set_playback_switch_all");
+    g_mx.get_pvol      = (fn_mx_get_pvol)dlsym(dl, "snd_mixer_selem_get_playback_volume");
     if (!g_mx.open || !g_mx.close || !g_mx.attach || !g_mx.selem_reg ||
         !g_mx.load || !g_mx.first_elem || !g_mx.elem_next || !g_mx.selem_name ||
         !g_mx.has_pvol || !g_mx.set_pvol_all) {
@@ -960,6 +965,15 @@ static int alsa_mx_set_vol(int ba_vol, int mute_on, int force_fresh) {
         alsa_mx_close_handle();
     }
     return -1;
+}
+
+/* Left channel as BlueALSA holds it now (0..127), -1 when the mixer is not open. */
+static int alsa_mx_get_vol(void) {
+    if (!g_mx.handle || !g_mx.elem || !g_mx.get_pvol) return -1;
+    if (!alsa_mx_ensure_elem()) return -1;
+    long v = -1;
+    if (g_mx.get_pvol(g_mx.elem, 0 /* SND_MIXER_SCHN_FRONT_LEFT */, &v) != 0) return -1;
+    return (int)v;
 }
 
 /* Safe signature-verified BlueZ 5.54 AVRCP SetAbsoluteVolume patcher (--patch-btd <src> <dst>).
@@ -1505,7 +1519,7 @@ static void apply_bt_volume_to_pcm(const char *pcm_path, int sys_vol, int use_so
     if (!is_valid_dbus_path(pcm_path)) return;
     if (sys_vol < 0) sys_vol = 0;
     if (sys_vol > 20) sys_vol = 20;
-    int ba_vol = use_softvol ? k_bt_vol_map[sys_vol] : k_bt_avrcp_map[sys_vol];
+    int ba_vol = use_softvol ? k_bt_vol_map[sys_vol] : bt_vol_avrcp_map[sys_vol];
     /* Fast zero-fork in-process ALSA mixer write (<0.3ms, zero stutter even at 600 MHz) */
     if (alsa_mx_set_vol(ba_vol, sys_vol == 0, force_fresh) == 0) {
         return;
@@ -1521,16 +1535,135 @@ static void apply_bt_volume_to_pcm(const char *pcm_path, int sys_vol, int use_so
     run_cmd_capture(cmd, out, sizeof(out));
 }
 
-static void sync_bt_volume_from_shmvar(const BtSnapshot *st, int force) {
-    if (!st || !st->connected || !st->pcm_path[0]) {
-        g_last_synced_vol = -1;
+static uint64_t bt_mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void shmvar_write_vol(int vol) {
+    if (g_keyshm_ok && g_fn_set_shm) (void)g_fn_set_shm(&g_keyshm, 0, vol);
+}
+
+/* The speaker plays whatever "digital volume" holds, and keymon rewrites it on every key press,
+ * headset or not. Restoring only the shared value would leave the headset's level on the speaker.
+ * fork/exec directly: this also runs while the daemon is stopping. */
+static void card0_write_vol(int vol) {
+    static const int k_raw[21] = {
+        63, 36, 34, 32, 30, 28, 26, 24, 22, 20,
+        19, 17, 15, 13, 11,  9,  7,  5,  3,  1, 0
+    };
+    char arg[16];
+    snprintf(arg, sizeof(arg), "%d", k_raw[vol]);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+        }
+        execlp("amixer", "amixer", "-D", "hw:audiocodec", "cset", "name=digital volume", arg, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    }
+}
+
+/* The stock volume pop-up, so the number on screen follows changes no key press announced. */
+static void osd_show_volume(int vol) {
+    static const char path[] = "/tmp/trimui_osd/osd_toast_msg";
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f,
+            "{\"type\":\"volume\",\"id\":\"com.trimui.osd.msg.volumeglobal\",\"duration\":1000,"
+            "\"size\":0,\"x\":40,\"y\":80,\"w\":300,\"h\":80,\"message\":\"%d / 20\",\"font\":\"\","
+            "\"bg\":\"\",\"icon\":\"\",\"fontsize\":24,\"fontcolor\":\"FFFFFFFF\"}\n",
+            vol);
+    fclose(f);
+}
+
+static void vol_save(int now) {
+    if (!g_vol.dirty) {
+        g_vol_save_at_ms = 0;
         return;
     }
+    /* Holding a key changes the level many times a second: spare the SD card. */
+    if (!now) {
+        if (!g_vol_save_at_ms) g_vol_save_at_ms = bt_mono_ms() + 3000u;
+        if (bt_mono_ms() < g_vol_save_at_ms) return;
+    }
+    if (bt_vol_save(g_vol_path, &g_vol.store) == 0) g_vol.dirty = 0;
+    g_vol_save_at_ms = 0;
+}
+
+/* Put the volume from before Bluetooth back on the shared value and the built-in codec. */
+static void vol_leave(int immediate) {
+    int level = bt_vol_leave(&g_vol, immediate, bt_mono_ms());
+    if (level < 0) return;
+    card0_write_vol(level);
+    shmvar_write_vol(level);
+    dlog("Volume: Bluetooth no longer the output, restored %d/20", level);
+    vol_save(1);
+}
+
+/* A headset is the output unless a USB DAC has it or the user chose the speaker. The route file
+ * can lag a fresh connection by a moment, so "not yet bt" still counts as the headset. */
+static int bt_is_output(void) {
+    static BiFileCache cache;
+    static BiAudioRouteState route;
+    static int ok = 0;
+    int rc = bi_audio_route_read(&route, &cache);
+    if (rc == 0) ok = 1;
+    else if (rc < 0) ok = 0;
+    if (!ok) return 1;
+    if (route.effective == BI_ROUTE_USB) return 0;
+    return !(route.manual_override && route.manual_route == BI_ROUTE_BUILTIN);
+}
+
+/* Runs every 100-200 ms while linked: system volume -> headset, headset buttons -> system volume,
+ * and hand the speaker/DAC its own volume back afterwards. force = the transport is new. */
+static void sync_bt_volume_from_shmvar(const BtSnapshot *st, int force) {
     int v = -1;
     if (shmvar_read_vol(&v) != 0) return;
-    if (!force && v == g_last_synced_vol) return;
-    g_last_synced_vol = v;
-    apply_bt_volume_to_pcm(st->pcm_path, v, st->soft_volume, force);
+
+    int linked = st && st->connected && st->pcm_path[0] && st->dev_mac[0];
+    if (!linked || !bt_is_output()) {
+        vol_leave(linked);
+        vol_save(0);
+        return;
+    }
+
+    uint64_t now = bt_mono_ms();
+    if (force) bt_vol_rearm(&g_vol, now);
+
+    int enter = bt_vol_enter(&g_vol, st->dev_mac, v, now);
+    if (enter >= 0) {
+        v = enter;
+        shmvar_write_vol(v);
+        osd_show_volume(v);
+        dlog("Volume: %s starts at %d/20", st->dev_mac, v);
+    }
+
+    int write = bt_vol_system(&g_vol, v);
+    if (!write) {
+        int level = -1;
+        BtVolAction act = bt_vol_report(&g_vol, alsa_mx_get_vol(), now, &level);
+        if (act == BT_VOL_REASSERT) {
+            write = 1;
+        } else if (act == BT_VOL_ADOPT && level != v) {
+            shmvar_write_vol(level);
+            osd_show_volume(level);
+            dlog("Volume: headset changed it to %d/20", level);
+        }
+    }
+    if (write) {
+        apply_bt_volume_to_pcm(st->pcm_path, g_vol.sys, st->soft_volume, force);
+        int sent = st->soft_volume ? k_bt_vol_map[g_vol.sys] : bt_vol_avrcp_map[g_vol.sys];
+        bt_vol_wrote(&g_vol, sent, now);
+    }
+    vol_save(0);
 }
 
 /* Explicitly align BlueALSA PCM SoftVolume with g_cfg.a2dp_volume (overrides any stale value
@@ -1547,7 +1680,6 @@ static void enforce_soft_volume_policy(BtSnapshot *st) {
     if (run_cmd_capture(scmd, sout, sizeof(sout)) == 0) {
         st->soft_volume = want_soft;
         alsa_mx_close_handle();
-        g_last_synced_vol = -1;
         dlog("Enforced SoftVolume=%s on %s", want_soft ? "on" : "off", st->pcm_path);
     }
 }
@@ -1640,7 +1772,6 @@ static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
         }
         alsa_mx_close_handle();
         g_last_auto_pcm[0] = '\0';
-        g_last_synced_vol = -1;
         g_post_boost_resync_ticks = 0;
         return;
     }
@@ -1650,6 +1781,8 @@ static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
 
     dlog("Detected BT headset: %s (%s), codec=%s, rate=%dHz",
          st->dev_name, st->dev_mac, st->active_codec, st->sample_rate);
+
+    sync_bt_volume_from_shmvar(st, 1);
 
     /* Wait briefly for BlueZ AVDTP CONFIGURED -> OPEN handshake to settle before
      * applying codec switch or publishing /tmp/btdev_addr to MainUI. */
@@ -2162,7 +2295,6 @@ static void handle_cmd_file(BtSnapshot *st) {
                  * sole volume control (0..127 mapped from Brick VOL+/- 0..20). Pushing 127 here
                  * has zero software attenuation and blasts the headset at 100%. Instead, force a
                  * clean mixer reopen + volume resync from shmvar so VOL+/- stays responsive. */
-                g_last_synced_vol = -1;
                 sync_bt_volume_from_shmvar(st, 1);
                 set_last_action("硬件音量模式请直接按 VOL+ 调节");
                 dlog("Ignored avrcp_max in AVRCP HW mode (no SoftVolume); resynced shmvar volume");
@@ -2196,7 +2328,6 @@ static void handle_cmd_file(BtSnapshot *st) {
                 enforce_soft_volume_policy(st);
                 /* Transport was recreated: refresh the mixer handle and re-apply the volume
                  * so element numids and the client-side volume snapshot are never stale. */
-                g_last_synced_vol = -1;
                 sync_bt_volume_from_shmvar(st, 1);
             }
         } else {
@@ -2241,7 +2372,6 @@ static void handle_cmd_file(BtSnapshot *st) {
                     nanosleep(&ts, NULL);
                     query_bluealsa_cli(st);
                     enforce_soft_volume_policy(st);
-                    g_last_synced_vol = -1;
                     sync_bt_volume_from_shmvar(st, 1);
                 }
             }
@@ -2356,6 +2486,9 @@ int main(int argc, char **argv) {
     bt_write_args_env(&g_cfg);
     apply_printk_policy(g_cfg.silence_printk);
     shmvar_init();
+    bt_vol_init(&g_vol);
+    snprintf(g_vol_path, sizeof(g_vol_path), "%s/volumes.json", g_appdir);
+    (void)bt_vol_load(g_vol_path, &g_vol.store);
     avrcp_init();
     avrcp_rescan();
     if (g_keyshm_ok) {
@@ -2597,9 +2730,7 @@ int main(int argc, char **argv) {
                 sync_bt_volume_from_shmvar(&st, 1);
             }
         }
-        if (!usb_route_active) {
-            sync_bt_volume_from_shmvar(&st, 0);
-        }
+        sync_bt_volume_from_shmvar(&st, 0);
         update_cpu_floor(st.stream_running, g_cfg.cpu_floor_mhz, st.sample_rate, st.active_codec);
 
         st.preview_playing = bt_daemon_preview_is_playing();
@@ -2618,9 +2749,7 @@ int main(int argc, char **argv) {
         int slices = vol_live ? 15 : 8;
         int slice_ms = vol_live ? 100 : 200;
         for (int i = 0; i < slices && !g_stop; i++) {
-            if (st.connected && st.pcm_path[0] && !usb_route_active) {
-                sync_bt_volume_from_shmvar(&st, 0);
-            }
+            sync_bt_volume_from_shmvar(&st, 0);
             if (access(BTAUDIO_RELOAD_PATH, F_OK) == 0 || access(BTAUDIO_CMD_PATH, F_OK) == 0 ||
                 __atomic_load_n(&g_force_sync, __ATOMIC_ACQUIRE) != 0 ||
                 __atomic_load_n(&g_force_snap, __ATOMIC_ACQUIRE) != 0) {
@@ -2639,6 +2768,8 @@ int main(int argc, char **argv) {
         struct timespec ts = { 0, 25000000L };
         nanosleep(&ts, NULL);
     }
+    vol_leave(1);
+    vol_save(1);
     alsa_mx_shutdown();
     avrcp_shutdown();
     shmvar_close();
