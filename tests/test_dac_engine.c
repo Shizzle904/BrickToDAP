@@ -36,10 +36,17 @@ int snd_pcm_open(snd_pcm_t **p, const char *name, snd_pcm_stream_t st, int mode)
     *p = calloc(1, sizeof(**p));
     (*p)->cap = st == SND_PCM_STREAM_CAPTURE;
     assert(!(*p)->cap || strcmp(name, "hw:UAC2Gadget,0") == 0);
-    if ((*p)->cap) { usb_opens++; usb = *p; } else out_opens++;
+    if ((*p)->cap) { usb_opens++; pthread_mutex_lock(&mu); usb = *p; pthread_mutex_unlock(&mu); } else out_opens++;
     return 0;
 }
-int snd_pcm_close(snd_pcm_t *p) { if (!p->cap) out_closes++; free(p); return 0; }
+int snd_pcm_close(snd_pcm_t *p) {
+    if (!p->cap) out_closes++;
+    pthread_mutex_lock(&mu);
+    if (p == usb) usb = NULL;            /* pc_play() and pc_format() run on the other thread */
+    pthread_mutex_unlock(&mu);
+    free(p);
+    return 0;
+}
 int snd_pcm_hw_params(snd_pcm_t *p, snd_pcm_hw_params_t *h) { p->rate = h->rate; p->fmt = h->fmt; if (!p->cap) last_rate = h->rate; return 0; }
 int snd_pcm_hw_params_test_rate(snd_pcm_t *p, snd_pcm_hw_params_t *h, unsigned r, int d) { (void)p; (void)h; (void)d; return r <= 384000 ? 0 : -EINVAL; }
 int snd_pcm_sw_params(snd_pcm_t *p, snd_pcm_sw_params_t *s) { p->start = s->start; return 0; }
@@ -120,7 +127,7 @@ static void pc_play(int on) {
     pthread_mutex_lock(&mu);
     pc_playing = on;
     pc_since = now();
-    usb->pos = 0;
+    if (usb) usb->pos = 0;
     pthread_mutex_unlock(&mu);
 }
 
