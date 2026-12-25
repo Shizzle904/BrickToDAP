@@ -185,8 +185,8 @@ def records_dir():
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     got = subprocess.run(["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                          capture_output=True, text=True).stdout.strip()
-    if got.endswith(".git"):
-        root = os.path.dirname(got)
+    # a lone copy of the tools (no repository around it) keeps records where it is run from
+    root = os.path.dirname(got) if got.endswith(".git") else os.getcwd()
     return os.path.join(root, "local", "test-records")
 
 
