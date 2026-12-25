@@ -46,8 +46,7 @@ typedef struct {
     StyleBiquad bq[4];
     StyleState  st[2][4];
     int         nbq;
-    double      drive, bias, bias_out, sat_norm;
-    double      adaa_u[2], adaa_r[2]; /* 1st-order ADAA state for algebraic sigmoid */
+    double      drive, bias, bias_out;
     double      dc_x[2], dc_y[2], dc_a;
 
     float       delay[2][STYLE_DELAY_LEN];

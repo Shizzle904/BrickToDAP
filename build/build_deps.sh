@@ -106,7 +106,7 @@ if [ ! -f "$PREFIX/lib/libr8brain.a" ] || [ ! -f "$HOST_PREFIX/lib/libr8brain.a"
   cp -a r8brain-free-src/*.h r8brain-free-src/*.inc r8brain-free-src/fft "$PREFIX/include/r8brain/"
   cp -a r8brain-free-src/*.h r8brain-free-src/*.inc r8brain-free-src/fft "$HOST_PREFIX/include/r8brain/"
   if [ ! -f "$PREFIX/lib/libr8brain.a" ]; then
-    "$CC" -O3 -mcpu=cortex-a53 -ffp-contract=fast -DNDEBUG -DPFFFT_ENABLE_NEON -fPIC -Ir8brain-free-src/fft \
+    "$CC" -O3 -mcpu=cortex-a53 -ffp-contract=fast -DNDEBUG -fPIC -Ir8brain-free-src/fft \
       -c r8brain-free-src/fft/pffft_double.c -o r8brain-free-src/pffft_double_arm.o
     "$AR" rcs "$PREFIX/lib/libr8brain.a" r8brain-free-src/pffft_double_arm.o
     "$RANLIB" "$PREFIX/lib/libr8brain.a"

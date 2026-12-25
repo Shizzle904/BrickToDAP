@@ -18,12 +18,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define FDL_BLOCK   8192
-#define FDL_FFT_N   (FDL_BLOCK * 2) /* 16384-pt real float PFFFT (halves partition count vs 4096) */
+#define FDL_BLOCK   4096
+#define FDL_FFT_N   (FDL_BLOCK * 2) /* 8192-pt real float PFFFT */
 
 struct OsFdl2x {
     int            mode;          /* 0 = 65K Gauss-XLA (2 branches), 1 = 131K Half-Band (delay + odd) */
-    int            n_parts;       /* 4 (mode 0) or 8 (mode 1) */
+    int            n_parts;       /* 8 (mode 0) or 16 (mode 1) */
     double         gain;
     PFFFT_Setup   *fft;
 
@@ -45,13 +45,12 @@ struct OsFdl2x {
     int            even_delay_len;
     int            even_delay_pos;
 
-    /* Scratch aligned buffers (kept off the stack; L/R accumulators share H[p] reads) */
+    /* Scratch aligned buffers */
     float         *work;          /* FDL_FFT_N floats */
     float         *time_buf;      /* FDL_FFT_N floats */
-    float         *spec_odd[2];   /* FDL_FFT_N floats per channel */
-    float         *spec_even[2];  /* FDL_FFT_N floats per channel (mode 0 only) */
-    float         *out_even[2];   /* FDL_FFT_N floats per channel */
-    float         *out_odd[2];    /* FDL_FFT_N floats per channel */
+    float         *spec_acc;      /* FDL_FFT_N floats */
+    float         *out_even;      /* FDL_FFT_N floats */
+    float         *out_odd;       /* FDL_FFT_N floats */
 
     int            delay_in_frames;
     int            skip_out_frames; /* trim initial zero latency so phase aligns cleanly */
@@ -83,23 +82,16 @@ OsFdl2x *os_fdl2x_create(int mode, double gain) {
     OsFdl2x *st = calloc(1, sizeof(*st));
     if (!st) return NULL;
     st->mode = (mode != 0) ? 1 : 0;
-    st->n_parts = st->mode ? 8 : 4;
+    st->n_parts = st->mode ? 16 : 8;
     st->gain = gain;
 
     st->fft = pffft_new_setup(FDL_FFT_N, PFFFT_REAL);
     st->work     = alloc_aligned_f(FDL_FFT_N);
     st->time_buf = alloc_aligned_f(FDL_FFT_N);
-    for (int ch = 0; ch < 2; ch++) {
-        st->spec_odd[ch] = alloc_aligned_f(FDL_FFT_N);
-        st->out_even[ch] = alloc_aligned_f(FDL_FFT_N);
-        st->out_odd[ch]  = alloc_aligned_f(FDL_FFT_N);
-        if (!st->mode) st->spec_even[ch] = alloc_aligned_f(FDL_FFT_N);
-    }
-    if (!st->fft || !st->work || !st->time_buf ||
-        !st->spec_odd[0] || !st->spec_odd[1] ||
-        !st->out_even[0] || !st->out_even[1] ||
-        !st->out_odd[0]  || !st->out_odd[1]  ||
-        (!st->mode && (!st->spec_even[0] || !st->spec_even[1]))) {
+    st->spec_acc = alloc_aligned_f(FDL_FFT_N);
+    st->out_even = alloc_aligned_f(FDL_FFT_N);
+    st->out_odd  = alloc_aligned_f(FDL_FFT_N);
+    if (!st->fft || !st->work || !st->time_buf || !st->spec_acc || !st->out_even || !st->out_odd) {
         os_fdl2x_destroy(st);
         return NULL;
     }
@@ -251,12 +243,9 @@ void os_fdl2x_destroy(OsFdl2x *st) {
     }
     free_aligned_f(st->work);
     free_aligned_f(st->time_buf);
-    for (int ch = 0; ch < 2; ch++) {
-        free_aligned_f(st->spec_odd[ch]);
-        free_aligned_f(st->spec_even[ch]);
-        free_aligned_f(st->out_even[ch]);
-        free_aligned_f(st->out_odd[ch]);
-    }
+    free_aligned_f(st->spec_acc);
+    free_aligned_f(st->out_even);
+    free_aligned_f(st->out_odd);
     if (st->fft) pffft_destroy_setup(st->fft);
     free(st);
 }
@@ -289,45 +278,43 @@ static void process_one_fdl_block(OsFdl2x *st, float *out_stereo, int *out_writt
     const int P = st->n_parts;
     const int cur = st->fdl_pos;
     const float inv_n = 1.0f / (float)FDL_FFT_N;
+    float ch_even[2][FDL_BLOCK];
+    float ch_odd[2][FDL_BLOCK];
 
-    /* 1. Forward-transform both channels ONCE into the FDL ring */
     for (int ch = 0; ch < 2; ch++) {
+        /* 1. Build Overlap-Save block [prev_in, in_acc] and forward-transform ONCE */
         memcpy(st->time_buf, st->prev_in[ch], FDL_BLOCK * sizeof(float));
         memcpy(st->time_buf + FDL_BLOCK, st->in_acc[ch], FDL_BLOCK * sizeof(float));
         memcpy(st->prev_in[ch], st->in_acc[ch], FDL_BLOCK * sizeof(float));
         pffft_transform(st->fft, st->time_buf, st->X[ch][cur], st->work, PFFFT_FORWARD);
-        memset(st->spec_odd[ch], 0, FDL_FFT_N * sizeof(float));
-        if (st->mode == 0) memset(st->spec_even[ch], 0, FDL_FFT_N * sizeof(float));
-    }
 
-    /* 2. Partition-outer loop: each H_odd[p] / H_even[p] spectrum is streamed once for both L & R,
-     * halving DRAM bandwidth on Cortex-A53 where the full filter bank exceeds L2 cache. */
-    for (int p = 0; p < P; p++) {
-        int idx = cur - p;
-        if (idx < 0) idx += P;
-        const float *ho = st->H_odd[p];
-        pffft_zconvolve_accumulate(st->fft, st->X[0][idx], ho, st->spec_odd[0], inv_n);
-        pffft_zconvolve_accumulate(st->fft, st->X[1][idx], ho, st->spec_odd[1], inv_n);
-        if (st->mode == 0) {
-            const float *he = st->H_even[p];
-            pffft_zconvolve_accumulate(st->fft, st->X[0][idx], he, st->spec_even[0], inv_n);
-            pffft_zconvolve_accumulate(st->fft, st->X[1][idx], he, st->spec_even[1], inv_n);
+        /* 2. Odd branch partitioned convolution */
+        memset(st->spec_acc, 0, FDL_FFT_N * sizeof(float));
+        for (int p = 0; p < P; p++) {
+            int idx = cur - p;
+            if (idx < 0) idx += P;
+            pffft_zconvolve_accumulate(st->fft, st->X[ch][idx], st->H_odd[p], st->spec_acc, inv_n);
         }
-    }
+        pffft_transform(st->fft, st->spec_acc, st->out_odd, st->work, PFFFT_BACKWARD);
+        memcpy(ch_odd[ch], st->out_odd + FDL_BLOCK, FDL_BLOCK * sizeof(float));
 
-    /* 3. Inverse-transform odd branch (and even branch for mode 0; pure delay for mode 1) */
-    for (int ch = 0; ch < 2; ch++) {
-        pffft_transform(st->fft, st->spec_odd[ch], st->out_odd[ch], st->work, PFFFT_BACKWARD);
+        /* 3. Even branch: FDL convolution (mode 0) or exact pure delay (mode 1) */
         if (st->mode == 0) {
-            pffft_transform(st->fft, st->spec_even[ch], st->out_even[ch], st->work, PFFFT_BACKWARD);
+            memset(st->spec_acc, 0, FDL_FFT_N * sizeof(float));
+            for (int p = 0; p < P; p++) {
+                int idx = cur - p;
+                if (idx < 0) idx += P;
+                pffft_zconvolve_accumulate(st->fft, st->X[ch][idx], st->H_even[p], st->spec_acc, inv_n);
+            }
+            pffft_transform(st->fft, st->spec_acc, st->out_even, st->work, PFFFT_BACKWARD);
+            memcpy(ch_even[ch], st->out_even + FDL_BLOCK, FDL_BLOCK * sizeof(float));
         } else {
             float *dline = st->even_delay[ch];
-            float *dst_ev = st->out_even[ch] + FDL_BLOCK;
             int dlen = st->even_delay_len;
             int dpos = st->even_delay_pos;
             const float g = (float)st->gain;
             for (int i = 0; i < FDL_BLOCK; i++) {
-                dst_ev[i] = dline[dpos] * g;
+                ch_even[ch][i] = dline[dpos] * g;
                 dline[dpos] = st->in_acc[ch][i];
                 dpos++;
                 if (dpos >= dlen) dpos = 0;
@@ -350,19 +337,15 @@ static void process_one_fdl_block(OsFdl2x *st, float *out_stereo, int *out_writt
         st->skip_out_frames = 0;
     }
 
-    const float *ev0 = st->out_even[0] + FDL_BLOCK;
-    const float *ev1 = st->out_even[1] + FDL_BLOCK;
-    const float *od0 = st->out_odd[0]  + FDL_BLOCK;
-    const float *od1 = st->out_odd[1]  + FDL_BLOCK;
     int w = *out_written;
     for (int f = start; f < total_out && w < out_cap; f++) {
         int bi = f >> 1;
         if ((f & 1) == 0) {
-            out_stereo[w * 2]     = ev0[bi];
-            out_stereo[w * 2 + 1] = ev1[bi];
+            out_stereo[w * 2]     = (float)ch_even[0][bi];
+            out_stereo[w * 2 + 1] = (float)ch_even[1][bi];
         } else {
-            out_stereo[w * 2]     = od0[bi];
-            out_stereo[w * 2 + 1] = od1[bi];
+            out_stereo[w * 2]     = (float)ch_odd[0][bi];
+            out_stereo[w * 2 + 1] = (float)ch_odd[1][bi];
         }
         w++;
     }

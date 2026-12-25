@@ -134,13 +134,7 @@ static void configure(StyleFx *s) {
             s->pop_prob = 3.5 * n / fs;
             s->pop_decay = exp(-1.0 / (9.0 * scale));
         }
-        /* Cancellation-free 1st-order ADAA algebraic sigmoid f(u) = u / sqrt(1 + (2/3)*u^2),
-         * matching tanh(u) Taylor series through u^3 with exact antiderivative F1(u) = 1.5*(r-1). */
-        double rb = sqrt(1.0 + (2.0 / 3.0) * s->bias * s->bias);
-        s->bias_out = s->bias / rb;
-        s->sat_norm = s->drive / (rb * rb * rb);
-        s->adaa_u[0] = s->adaa_u[1] = s->bias;
-        s->adaa_r[0] = s->adaa_r[1] = rb;
+        s->bias_out = tanh(s->bias);
     } else if (p->kind == STYLE_SAMPLER) {
         static const double k_rate[3] = { 32000.0, 26040.0, 19000.0 };
         static const int k_bits[3] = { 13, 12, 10 };
@@ -285,14 +279,8 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
 
     for (int c = 0; c < 2; c++) {
         double y = delayed(s->delay[c], s->wpos, d);
-        /* Exact branchless 1st-order ADAA: (F1(u1)-F1(u0))/(u1-u0) == (u1+u0)/(r1+r0).
-         * Suppresses high-frequency aliasing by >40 dB while replacing libm tanh() with hardware fsqrt. */
-        double u = s->drive * y + s->bias;
-        double r = sqrt(1.0 + (2.0 / 3.0) * u * u);
-        double sat = (u + s->adaa_u[c]) / (r + s->adaa_r[c]);
-        s->adaa_u[c] = u;
-        s->adaa_r[c] = r;
-        y = (sat - s->bias_out) / s->sat_norm;
+        /* unity gain for quiet signals, whatever the drive and bias */
+        y = (tanh(s->drive * y + s->bias) - s->bias_out) / (s->drive * (1.0 - s->bias_out * s->bias_out));
         if (s->bias != 0.0) {           /* the asymmetry leaves a little DC */
             double o = y - s->dc_x[c] + s->dc_a * s->dc_y[c];
             s->dc_x[c] = y;

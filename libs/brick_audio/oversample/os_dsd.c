@@ -16,9 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 
 static const double CLANS7_C64[7] = {
     6.983467941447720e-01, 1.933158393329378e-01, 4.358573299811119e-02,
@@ -297,109 +294,6 @@ static int run_sdm_channel(const OsDsdMod *mod, DsdChanState *cs,
     return out_n;
 }
 
-#if defined(__aarch64__)
-static inline float64x2_t dsd_pair(double l, double r) {
-    return vcombine_f64(vdup_n_f64(l), vdup_n_f64(r));
-}
-
-/* Single-thread AArch64 NEON CLANS-7 stereo modulator: computes L & R in parallel using
- * float64x2_t + vfmaq_f64 dual accumulators, saving an entire CPU core and eliminating
- * pthread wakeups and cache-line false sharing at DSD64 / DSD128. */
-static int run_sdm_stereo_neon(OsDsdMod *mod, const float *in16_stereo, int in16_frames,
-                               int32_t *out_stereo, int out_cap) {
-    float64x2_t c[7], g[3], s[7];
-    for (int j = 0; j < 7; j++) c[j] = vdupq_n_f64(mod->c[j]);
-    for (int j = 0; j < 3; j++) g[j] = vdupq_n_f64(mod->g[j]);
-
-    DsdChanState *L = &mod->ch[0], *R = &mod->ch[1];
-    for (int j = 0; j < 7; j++) s[j] = dsd_pair(L->s[j], R->s[j]);
-
-    const int sub = mod->sub_mult;
-    const double h = 1.0 / (double)sub, h2 = h * h, h3 = h2 * h;
-    const double in_gain = mod->in_gain;
-    const int bpw = mod->bits_per_word;
-
-    float lm1 = L->prev[0], l0 = L->prev[1], l1 = L->prev[2];
-    float rm1 = R->prev[0], r0 = R->prev[1], r1 = R->prev[2];
-    uint32_t lrng = L->rng ? L->rng : 0x13579BDFu;
-    uint32_t rrng = R->rng ? R->rng : 0x2468ACE1u;
-    uint64x2_t acc = vcombine_u64(vdup_n_u64(L->bit_acc), vdup_n_u64(R->bit_acc));
-    int bcnt = L->bit_cnt;
-    uint8_t lmk = L->marker, rmk = R->marker;
-    int out_n = 0;
-
-    const float64x2_t lim = vdupq_n_f64(8.0);
-    const float64x2_t one = vdupq_n_f64(1.0), mone = vdupq_n_f64(-1.0), zero = vdupq_n_f64(0.0);
-
-    for (int i = 0; i < in16_frames; i++) {
-        float l2 = in16_stereo[i * 2];
-        float r2 = in16_stereo[i * 2 + 1];
-        double xl[18], xr[18];
-        catmull_rom_sub((double)lm1, (double)l0, (double)l1, (double)l2, sub, h, h2, h3, in_gain, xl);
-        catmull_rom_sub((double)rm1, (double)r0, (double)r1, (double)r2, sub, h, h2, h3, in_gain, xr);
-
-        for (int k = 0; k < sub; k++) {
-            float64x2_t x = dsd_pair(xl[k], xr[k]);
-            /* Dual-accumulator FMA breaks the 7-tap dependency chain on Cortex-A53 */
-            float64x2_t v0 = vfmaq_f64(x, c[0], s[0]);
-            float64x2_t v1 = vmulq_f64(c[1], s[1]);
-            v0 = vfmaq_f64(v0, c[2], s[2]);
-            v1 = vfmaq_f64(v1, c[3], s[3]);
-            v0 = vfmaq_f64(v0, c[4], s[4]);
-            v1 = vfmaq_f64(v1, c[5], s[5]);
-            v0 = vfmaq_f64(v0, c[6], s[6]);
-            float64x2_t v = vaddq_f64(v0, v1);
-
-            uint64x2_t over = vcagtq_f64(v, lim);
-            if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(over)) != 0u, 0)) {
-                for (int j = 0; j < 7; j++) s[j] = vbslq_f64(over, zero, s[j]);
-                v = vbslq_f64(over, x, v);
-            }
-
-            float64x2_t n1 = vfmsq_f64(vaddq_f64(s[1], s[0]), g[0], s[2]);
-            float64x2_t n2 = vaddq_f64(s[2], n1);
-            float64x2_t n3 = vfmsq_f64(vaddq_f64(s[3], s[2]), g[1], s[4]);
-            float64x2_t n4 = vaddq_f64(s[4], n3);
-            float64x2_t n5 = vfmsq_f64(vaddq_f64(s[5], s[4]), g[2], s[6]);
-            float64x2_t n6 = vaddq_f64(s[6], n5);
-
-            float64x2_t dith = dsd_pair(dsd_dither(&lrng), dsd_dither(&rrng));
-            uint64x2_t pos = vcgeq_f64(vaddq_f64(v, dith), zero);
-            float64x2_t bit = vbslq_f64(pos, one, mone);
-
-            s[0] = vaddq_f64(s[0], vsubq_f64(x, bit));
-            s[1] = n1; s[2] = n2; s[3] = n3; s[4] = n4; s[5] = n5; s[6] = n6;
-            acc = vsubq_u64(vshlq_n_u64(acc, 1), pos); /* all-ones lane == -1 */
-
-            if (++bcnt == bpw) {
-                if (out_n < out_cap) {
-                    emit_packed_word(mod, (uint32_t)vgetq_lane_u64(acc, 0), &lmk, out_stereo, out_n, 0);
-                    emit_packed_word(mod, (uint32_t)vgetq_lane_u64(acc, 1), &rmk, out_stereo, out_n, 1);
-                    out_n++;
-                }
-                acc = vdupq_n_u64(0);
-                bcnt = 0;
-            }
-        }
-        lm1 = l0; l0 = l1; l1 = l2;
-        rm1 = r0; r0 = r1; r1 = r2;
-    }
-
-    for (int j = 0; j < 7; j++) {
-        L->s[j] = vgetq_lane_f64(s[j], 0);
-        R->s[j] = vgetq_lane_f64(s[j], 1);
-    }
-    L->prev[0] = lm1; L->prev[1] = l0; L->prev[2] = l1;
-    R->prev[0] = rm1; R->prev[1] = r0; R->prev[2] = r1;
-    L->rng = lrng; R->rng = rrng;
-    L->bit_acc = (uint32_t)vgetq_lane_u64(acc, 0);
-    R->bit_acc = (uint32_t)vgetq_lane_u64(acc, 1);
-    L->bit_cnt = R->bit_cnt = bcnt;
-    L->marker = lmk; R->marker = rmk;
-    return out_n;
-}
-#endif
-
 static void *dsd_right_worker(void *arg) {
     OsDsdMod *st = (OsDsdMod *)arg;
     for (;;) {
@@ -583,14 +477,6 @@ static int cascade_16x(OsDsdMod *st, const float *in_stereo, int in_frames,
 /* Both channels of one 16x block; returns output frames. */
 static int modulate_16x(OsDsdMod *st, const float *buf16, int n16,
                         int32_t *out_stereo, int out_cap_frames) {
-#if defined(__aarch64__)
-    /* DSD64 / DSD128 CLANS-7: single-core NEON float64x2_t runs both channels in lockstep,
-     * saving a full CPU core and eliminating worker thread wakeups & cache-line ping-pong. */
-    if (!st->trellis && st->osr <= 128 && st->ch[0].bit_cnt == st->ch[1].bit_cnt) {
-        return run_sdm_stereo_neon(st, buf16, n16, out_stereo, out_cap_frames);
-    }
-#endif
-
     /* Dual-core parallel SDM: dispatch Right channel to worker thread with a private output
      * buffer so L & R cores never bounce shared 64-byte cache lines during modulation. */
     if (st->r_thr_ok && n16 >= 256) {
