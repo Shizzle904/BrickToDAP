@@ -147,6 +147,11 @@ def plan_install(dev, stage):
     return plan
 
 
+def refuse_while_playing(dev):
+    if dev.out("grep -l RUNNING /proc/asound/card*/pcm*p/sub*/status 2>/dev/null; true"):
+        raise DevError("something is playing on the handheld; stop it first (install --force to override)")
+
+
 def install(dev, plan, log=print):
     """Back up everything first; only when every backup matches is the first file written."""
     bak = f"{BAK_ROOT}/{dev.stamp()}-devtest"

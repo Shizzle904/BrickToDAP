@@ -13,6 +13,9 @@ Usage:  python brickdbg.py <command> [args]      (python brickdbg.py -h for full
   cpu  <sec> <proc> [proc ...]  CPU% of one core + voluntary wakeups/s per process
   ps   [pattern]                processes with nice/state/RSS (busybox friendly)
   info                          uptime, battery, governor/freq, temps, mem, disk, audio
+  state                         who is playing, apps, volumes, battery, keep-awake
+  script <file.sh> [args] [-d]  run a local shell file (no quoting trouble); -d = keep running
+  collect [dir]                 pull logs and states into local/test-records
   log  <file> [-n N] [-f]       tail a remote file (-f follows until Ctrl+C)
   shell                         interactive shell (raw PTY)
 
@@ -36,6 +39,12 @@ try:
     import paramiko
 except ImportError:
     sys.exit("missing dependency: pip install paramiko")
+
+try:  # state / script / collect and the check before keys live next to this file
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import brickkit
+except ImportError:
+    brickkit = None
 
 def _host() -> str:
     host = os.environ.get("BRICK_HOST", "").strip()
@@ -260,6 +269,10 @@ def cmd_shot(a):
 
 def cmd_key(a):
     c = connect()
+    if brickkit and not a.force:
+        problem = brickkit.key_problem(brickkit.read_state(sys.modules[__name__], c), a.keys, a.expect)
+        if problem:
+            sys.exit(f"没有按键：{problem}（确认无误可加 --force）")
     p = ensure_helper(c, "inj", INJ_SH)
     env = f"HOLD={a.hold} GAP={a.gap} "
     rc, out, err = sh(c, env + "sh " + p + " " + " ".join(shlex.quote(k.lower()) for k in a.keys), timeout=600)
@@ -366,10 +379,14 @@ def main():
     p = s.add_parser("key"); p.add_argument("keys", nargs="+")
     p.add_argument("--hold", default="0.12"); p.add_argument("--gap", default="0.35")
     p.add_argument("--shot", metavar="PNG", help="take a screenshot after the keys"); p.set_defaults(fn=cmd_key)
+    p.add_argument("--expect", metavar="APP", help="only press when this app is in front")
+    p.add_argument("--force", action="store_true", help="press even if the screen or desktop state says no")
     p = s.add_parser("cpu"); p.add_argument("sec", type=int); p.add_argument("procs", nargs="+")
     p.set_defaults(fn=cmd_cpu)
     p = s.add_parser("ps"); p.add_argument("pattern", nargs="?"); p.set_defaults(fn=cmd_ps)
     p = s.add_parser("info"); p.set_defaults(fn=cmd_info)
+    if brickkit:
+        brickkit.register(s, sys.modules[__name__])
     p = s.add_parser("log"); p.add_argument("file"); p.add_argument("-n", type=int, default=50)
     p.add_argument("-f", "--follow", action="store_true"); p.set_defaults(fn=cmd_log)
     p = s.add_parser("shell"); p.set_defaults(fn=cmd_shell)
