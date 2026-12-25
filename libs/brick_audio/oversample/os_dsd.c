@@ -1,9 +1,9 @@
 /*
  * Direction B: Dual-Core Parallel 7th-Order Sigma-Delta Modulator Engine
  *   - Classic 1-step CLANS-7 (H_inf = 1.42)
- *   - Exact 3-Step 8-Path Trellis Look-Ahead EC SDM (algebraically reduced to ~25 FLOPs/bit,
- *     globally minimizing 3-step cumulative NTF-filtered error energy to suppress idle tones
- *     and harmonic distortion, inspired by Philips Trellis SDM & HQPlayer ASDM7EC)
+ *   - Exact 2-Step 4-Path Trellis Look-Ahead EC SDM (algebraically reduced to ~25 FLOPs/bit,
+ *     minimizing the 2-step cumulative NTF-filtered error energy; in offline simulation it is
+ *     within about 1.5 dB of CLANS-7 in the audio band)
  *   - Supports DSD64 (2.82 MHz), DSD128 (5.64 MHz), and DSD256 (11.29 MHz)
  *   - Supports BOTH DoP v1.1 (S32_LE @ 176.4k/352.8k) AND Native DSD
  *     (DSD_U32_BE / DSD_U32_LE @ 88.2k/176.4k/352.8k, or DSD_U16_BE/LE)
@@ -60,7 +60,7 @@ typedef struct {
 
 struct OsDsdMod {
     int           osr;           /* 64, 128, or 256 */
-    int           trellis;       /* 0 = CLANS-7, 1 = 3-step 8-path Trellis EC */
+    int           trellis;       /* 0 = CLANS-7, 1 = 2-step 4-path Trellis EC */
     unsigned int  native_fmt;    /* 0 = DoP v1.1, else OS_DAC_FMT_DSD_* */
     int           bits_per_word; /* 16 (DoP / U16) or 32 (Native U32) */
     int           sub_mult;      /* 4 (DSD64), 8 (DSD128), 16 (DSD256) after 16x HB */

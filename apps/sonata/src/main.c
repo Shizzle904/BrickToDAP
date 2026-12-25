@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "app_state.h"
+#include "app/startup_trace.h"
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "brick_ui.h"
@@ -267,6 +268,7 @@ int main(int argc, char **argv) {
     signal(SIGBUS, on_crash_sig);  signal(SIGFPE, on_crash_sig);
 
     dbg = getenv("MP_DEBUG") != NULL || access("debug", F_OK) == 0;
+    startup_trace_begin();
     lib_init();
     load_buttons();
     themes_init();
@@ -282,6 +284,7 @@ int main(int argc, char **argv) {
     TTF_Init();
     ev_base = SDL_RegisterEvents(1);
 
+    startup_trace_step("input and window");
     input_threads_start();
     FILE *pf = fopen(PID_PATH, "w");
     if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
@@ -299,7 +302,10 @@ int main(int argc, char **argv) {
 
     mkdir("cache", 0755);
     scan_cb(0);
+    startup_trace_step("library scan");
     lib_scan(music_root, "cache/library2.tsv", scan_cb);
+    fprintf(stderr, "[start] %d songs\n", g_nsongs);
+    startup_trace_step("library index");
     browse_build();
     pl_load();
     resume_load();
@@ -312,16 +318,23 @@ int main(int argc, char **argv) {
     vs[0] = saved_root[tab];
     art_loader_thumbs_realloc();
 
+    /* The scan screen would otherwise stay up (often still reading 0) while the card opens. */
+    startup_trace_step("audio open");
+    SDL_SetRenderDrawColor(ren, 18, 18, 22, 255); SDL_RenderClear(ren);
+    draw_text(F_L, TR("正在打开声卡...", "Opening audio..."), W / 2, H / 2 - S(20), 0, 1, WHITE);
+    SDL_RenderPresent(ren);
     if (engine_init() < 0) {
         SDL_SetRenderDrawColor(ren, 18, 18, 22, 255); SDL_RenderClear(ren);
         draw_text(F_L, TR("音频设备初始化失败", "Audio failed to open"), W / 2, H / 2, 0, 1, WHITE);
         SDL_RenderPresent(ren); bi_splash_frame_done(); SDL_Delay(3000); cleanup(); return 1;
     }
+    startup_trace_step("audio route");
     if (!other_bg_player_playing() || engine_has_open_device()) {
         apply_usb_audio_route(0);
     }
     alog("==== start: %s", engine_audio_info());
     art_loader_start();
+    startup_trace_done();
 
     Uint32 last_draw = 0;
     while (!want_quit) {
