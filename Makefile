@@ -40,7 +40,7 @@ LIB_NAMES := brick_platform brick_ui brick_audio brick_ipc
 APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad
 DAEMON_NAMES := usbaudio btaudio powertuner tailscale
 
-.PHONY: all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
+.PHONY: testbanner all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
 
 all: libs
 ifneq ($(strip $(app)),)
@@ -476,3 +476,8 @@ package-standalone:
 
 clean:
 	rm -rf $(OUT_DIR) $(OBJ_DIR)
+
+# test tool for scripts/brickdbg.py banner, not part of any package
+testbanner:
+	@mkdir -p $(BIN_DIR)
+	$(CC) -std=c99 -O2 -Wall -Wextra -Idaemons/powertuner/src scripts/testbanner/testbanner.c -o $(BIN_DIR)/testbanner
