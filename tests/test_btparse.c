@@ -21,6 +21,14 @@ int main(void) {
     assert(bt_parse_player_node("<node><node name=\"sep1\"/><node name=\"player0\"/></node>", node, sizeof(node)));
     assert(!strcmp(node, "player0"));
     assert(!bt_parse_player_node("<node><node name=\"sep1\"/></node>", node, sizeof(node)));
+    {
+        char nodes[4][16];
+        int nn = bt_parse_player_nodes(
+            "<node><node name=\"sep1\"/><node name=\"player0\"/><node name=\"player1;rm\"/>"
+            "<node name=\"player0\"/><node name=\"player2\"/><node name=\"player12\"/></node>",
+            nodes, 4);
+        assert(nn == 3 && !strcmp(nodes[0], "player0") && !strcmp(nodes[1], "player2") && !strcmp(nodes[2], "player12"));
+    }
 
     assert(bt_parse_addressed_player("method return\n   variant       object path \"/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/player12\"\n",
                                      node, sizeof(node)) && !strcmp(node, "player12"));
@@ -43,7 +51,7 @@ int main(void) {
                     "         variant             array [\n"
                     "               dict entry(\n"
                     "                  string \"Title\"\n"
-                    "                  variant                      string \"Say \"Hi\" 晚风\"\n"
+                    "                  variant                      string \"Say \"Hi\" (\"Live\") 晚风\"\n"
                     "               )\n"
                     "               dict entry(\n"
                     "                  string \"Duration\"\n"
@@ -53,7 +61,7 @@ int main(void) {
                     "      )\n"
                     "   ]\n", &t);
     assert(!strcmp(t.status, "playing") && t.position_ms == 61000 && t.duration_ms == 200000);
-    assert(!strcmp(t.title, "Say \"Hi\" 晚风") && t.artist[0] == '\0');
+    assert(!strcmp(t.title, "Say \"Hi\" (\"Live\") 晚风") && t.artist[0] == '\0');
     bt_parse_player("Error org.freedesktop.DBus.Error.UnknownObject\n", &t);
     assert(t.status[0] == '\0');
 
