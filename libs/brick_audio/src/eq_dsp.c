@@ -53,6 +53,52 @@ const char *vol_curve_label(int curve) {
     }
 }
 
+/* Vicanek (2016) Matched Peaking Biquad: eliminates bilinear Nyquist cramping at 8/16 kHz
+ * (44.1/48 kHz) at zero extra runtime cost; falls back to RBJ if discriminant < 0 at extremes. */
+static int eq_calc_vicanek_peaking(double w0, double A, double q, BiquadCoeffs *out) {
+    double G = A * A;
+    double q_den = q * A;
+    double q_val = 1.0 / (2.0 * q_den);
+    double a2 = exp(-w0 / q_den);
+    double a1;
+    if (q_val <= 1.0) {
+        a1 = -2.0 * exp(-w0 * q_val) * cos(w0 * sqrt(1.0 - q_val * q_val));
+    } else {
+        a1 = -2.0 * exp(-w0 * q_val) * cosh(w0 * sqrt(q_val * q_val - 1.0));
+    }
+    double s = sin(0.5 * w0);
+    double phi1 = s * s;
+    double phi0 = 1.0 - phi1;
+    double phi2 = 4.0 * phi0 * phi1;
+    if (phi2 < 1e-18) return 0;
+
+    double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2);
+    double A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2);
+    double A2 = -4.0 * a2;
+
+    double u = M_PI / w0;
+    double t1 = (1.0 - u * u) * (1.0 - u * u);
+    double g_nyq_sq = (t1 + (u * A / q) * (u * A / q)) / (t1 + (u / q_den) * (u / q_den));
+    double B0 = A0;
+    double B1 = A1 * g_nyq_sq;
+    double R_w0 = G * G * (A0 * phi0 + A1 * phi1 + A2 * phi2);
+    double B2 = (R_w0 - B0 * phi0 - B1 * phi1) / phi2;
+
+    double sqB0 = sqrt(B0 > 0.0 ? B0 : 0.0);
+    double sqB1 = sqrt(B1 > 0.0 ? B1 : 0.0);
+    double W = 0.5 * (sqB0 + sqB1);
+    double disc = W * W + B2;
+    if (disc < 0.0) return 0;
+
+    double sdisc = sqrt(disc);
+    out->b0 = 0.5 * (W + sdisc);
+    out->b1 = 0.5 * (sqB0 - sqB1);
+    out->b2 = 0.5 * (W - sdisc);
+    out->a1 = a1;
+    out->a2 = a2;
+    return 1;
+}
+
 void eq_calc_biquad(const UsbEqBand *band, double sample_rate, BiquadCoeffs *out) {
     if (!out) return;
     if (!band || !band->enabled || sample_rate <= 0.0 || fabs((double)band->gain_db) < 0.05) {
@@ -68,6 +114,11 @@ void eq_calc_biquad(const UsbEqBand *band, double sample_rate, BiquadCoeffs *out
 
     double A = pow(10.0, gain / 40.0);
     double w0 = 2.0 * M_PI * fc / sr;
+
+    if (band->type != EQ_TYPE_LS && band->type != EQ_TYPE_HS) {
+        if (eq_calc_vicanek_peaking(w0, A, q, out)) return;
+    }
+
     double cos_w0 = cos(w0);
     double sin_w0 = sin(w0);
 

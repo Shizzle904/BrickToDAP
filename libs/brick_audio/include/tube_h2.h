@@ -43,7 +43,8 @@ typedef struct { double z1, z2; } TubeMem;
 typedef struct {
     TubeCoeff c[2];
     TubeMem   mem[2][2][2];         /* [path dry/wet][channel][stage] */
-    double    energy[2], a, b, correction, blend;
+    double    energy[2], a, b, correction, blend, goal;
+    int       tick;                 /* decimation counter for sqrt() loudness ratio */
 } TubeMatcher;
 
 typedef struct {

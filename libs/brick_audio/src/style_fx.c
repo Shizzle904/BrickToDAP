@@ -99,6 +99,15 @@ static void configure(StyleFx *s) {
         double flut = tape ? 0.0005 * a * k_wow[p->opt1] : 0.0;
         s->wow_inc = 2.0 * M_PI * wow_hz / fs;
         s->flutter_inc = 2.0 * M_PI * 7.0 / fs;
+        s->wow_c = cos(s->wow_ph);
+        s->wow_s = sin(s->wow_ph);
+        s->wow_dc = cos(s->wow_inc);
+        s->wow_ds = sin(s->wow_inc);
+        s->flut_c = cos(s->flutter_ph);
+        s->flut_s = sin(s->flutter_ph);
+        s->flut_dc = cos(s->flutter_inc);
+        s->flut_ds = sin(s->flutter_inc);
+        s->lfo_cnt = 0;
         s->wow_dev = wow * fs / (2.0 * M_PI * wow_hz);
         s->flutter_dev = flut * fs / (2.0 * M_PI * 7.0);
         s->base = 60.0 * scale;
@@ -228,14 +237,26 @@ static void styled_frame(StyleFx *s, double in_l, double in_r, double out[2]) {
         x[1] = mid - side;
     }
 
-    /* wobble: the delay line is filled by style_run */
+    /* wobble: 2D orthogonal phasor oscillator (zero per-sample sin(), <4e-14 drift) */
     double d = s->base;
     if (s->wow_dev > 0.0) {
-        d += s->wow_dev * sin(s->wow_ph) + s->flutter_dev * sin(s->flutter_ph);
-        s->wow_ph += s->wow_inc;
-        s->flutter_ph += s->flutter_inc;
-        if (s->wow_ph > 2.0 * M_PI) s->wow_ph -= 2.0 * M_PI;
-        if (s->flutter_ph > 2.0 * M_PI) s->flutter_ph -= 2.0 * M_PI;
+        d += s->wow_dev * s->wow_s + s->flutter_dev * s->flut_s;
+        double wc = s->wow_c * s->wow_dc - s->wow_s * s->wow_ds;
+        double ws = s->wow_s * s->wow_dc + s->wow_c * s->wow_ds;
+        s->wow_c = wc; s->wow_s = ws;
+        if (s->flutter_dev > 0.0) {
+            double fc = s->flut_c * s->flut_dc - s->flut_s * s->flut_ds;
+            double fs_v = s->flut_s * s->flut_dc + s->flut_c * s->flut_ds;
+            s->flut_c = fc; s->flut_s = fs_v;
+        }
+        if ((++s->lfo_cnt & 1023) == 0) {
+            double wi = 1.5 - 0.5 * (s->wow_c * s->wow_c + s->wow_s * s->wow_s);
+            s->wow_c *= wi; s->wow_s *= wi;
+            if (s->flutter_dev > 0.0) {
+                double fi = 1.5 - 0.5 * (s->flut_c * s->flut_c + s->flut_s * s->flut_s);
+                s->flut_c *= fi; s->flut_s *= fi;
+            }
+        }
     }
     if (s->run.kind == STYLE_VINYL) {
         /* mid/side was computed on the newest sample: swap it into the line */

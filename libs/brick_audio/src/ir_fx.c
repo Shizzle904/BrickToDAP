@@ -24,7 +24,7 @@ struct IrFx {
     float *x[2];                            /* input spectra delay line, parts * n */
     float *h[2][2];                         /* [input][output] filter spectra, NULL = no path */
     float *prev[2];
-    float *time, *spec, *work;
+    float *time, *spec[2], *work;
     int    pos;
 
     float *in, *out;                        /* one block of interleaved stereo */
@@ -83,15 +83,38 @@ static int build(IrFx *fx, const IrData *ir) {
     if (gain < 1.0 / GAIN_MAX) gain = 1.0 / GAIN_MAX;
 
     const int B = fx->block, N = fx->n;
+
+    /* Trim trailing partitions whose cumulative energy stays <= -125 dBFS of total IR energy,
+     * bounding worst-case truncation RMS error to < -125 dB while stripping padded AutoEQ tails. */
+    const double trim_budget = ir->energy * 3e-13;
+    double tail_e = 0.0;
+    int active_parts = 1;
+    for (int p = fx->parts - 1; p >= 1; p--) {
+        int left = ir->frames - p * B;
+        int count = left < B ? left : B;
+        double pe = 0.0;
+        for (int c = 0; c < ir->channels; c++) {
+            const float *src_p = ir->ch[c] + p * B;
+            for (int i = 0; i < count; i++) pe += (double)src_p[i] * (double)src_p[i];
+        }
+        tail_e += pe;
+        if (tail_e > trim_budget) {
+            active_parts = p + 1;
+            break;
+        }
+    }
+    fx->parts = active_parts;
+
     size_t line = (size_t)fx->parts * (size_t)N * sizeof(float);
     fx->fft = pffft_new_setup(N, PFFFT_REAL);
     fx->time = alloc(fx, (size_t)N * sizeof(float));
-    fx->spec = alloc(fx, (size_t)N * sizeof(float));
+    fx->spec[0] = alloc(fx, (size_t)N * sizeof(float));
+    fx->spec[1] = alloc(fx, (size_t)N * sizeof(float));
     fx->work = alloc(fx, (size_t)N * sizeof(float));
     fx->in = alloc(fx, (size_t)B * 2 * sizeof(float));
     fx->out = alloc(fx, (size_t)B * 2 * sizeof(float));
     fx->ring = alloc(fx, RING * 2 * sizeof(float));
-    if (!fx->fft || !fx->time || !fx->spec || !fx->work || !fx->in || !fx->out || !fx->ring) return -1;
+    if (!fx->fft || !fx->time || !fx->spec[0] || !fx->spec[1] || !fx->work || !fx->in || !fx->out || !fx->ring) return -1;
 
     for (int in = 0; in < 2; in++) {
         fx->x[in] = alloc(fx, line);
@@ -99,6 +122,11 @@ static int build(IrFx *fx, const IrData *ir) {
         if (!fx->x[in] || !fx->prev[in]) return -1;
         for (int out = 0; out < 2; out++) {
             if (ir->channels != 4 && in != out) continue;
+            /* Mono IR: share the single filter spectrum bank between L and R (halves RAM & DRAM reads). */
+            if (ir->channels == 1 && in == 1 && out == 1) {
+                fx->h[1][1] = fx->h[0][0];
+                continue;
+            }
             int src = ir->channels == 4 ? in * 2 + out : (ir->channels == 2 ? in : 0);
             fx->h[in][out] = alloc(fx, line);
             if (!fx->h[in][out]) return -1;
@@ -162,10 +190,11 @@ void irfx_close(IrFx *fx) {
         free(fx->x[in]);
         free(fx->prev[in]);
         free(fx->h[in][0]);
-        free(fx->h[in][1]);
+        if (in == 0 || fx->h[1][1] != fx->h[0][0]) free(fx->h[in][1]);
     }
     free(fx->time);
-    free(fx->spec);
+    free(fx->spec[0]);
+    free(fx->spec[1]);
     free(fx->work);
     free(fx->in);
     free(fx->out);
@@ -199,18 +228,33 @@ static void run_block(IrFx *fx) {
         pffft_transform(fx->fft, fx->time, fx->x[ch] + (size_t)fx->pos * N, fx->work, PFFFT_FORWARD);
     }
 
-    for (int o = 0; o < 2; o++) {
-        memset(fx->spec, 0, (size_t)N * sizeof(float));
-        for (int ch = 0; ch < 2; ch++) {
-            if (!fx->h[ch][o]) continue;
-            for (int p = 0; p < P; p++) {
-                int idx = fx->pos - p;
-                if (idx < 0) idx += P;
-                pffft_zconvolve_accumulate(fx->fft, fx->x[ch] + (size_t)idx * N, fx->h[ch][o] + (size_t)p * N,
-                                           fx->spec, 1.0f / (float)N);
-            }
+    const float inv_n = 1.0f / (float)N;
+    memset(fx->spec[0], 0, (size_t)N * sizeof(float));
+    memset(fx->spec[1], 0, (size_t)N * sizeof(float));
+
+    /* Partition-outer accumulation: keeps shared mono h[p] and true-stereo x[ch] hot in L1/L2 cache. */
+    for (int p = 0; p < P; p++) {
+        int idx = fx->pos - p;
+        if (idx < 0) idx += P;
+        const float *x0 = fx->x[0] + (size_t)idx * N;
+        const float *x1 = fx->x[1] + (size_t)idx * N;
+        if (fx->channels == 4) {
+            pffft_zconvolve_accumulate(fx->fft, x0, fx->h[0][0] + (size_t)p * N, fx->spec[0], inv_n);
+            pffft_zconvolve_accumulate(fx->fft, x0, fx->h[0][1] + (size_t)p * N, fx->spec[1], inv_n);
+            pffft_zconvolve_accumulate(fx->fft, x1, fx->h[1][0] + (size_t)p * N, fx->spec[0], inv_n);
+            pffft_zconvolve_accumulate(fx->fft, x1, fx->h[1][1] + (size_t)p * N, fx->spec[1], inv_n);
+        } else if (fx->h[0][0] == fx->h[1][1]) {
+            const float *hp = fx->h[0][0] + (size_t)p * N;
+            pffft_zconvolve_accumulate(fx->fft, x0, hp, fx->spec[0], inv_n);
+            pffft_zconvolve_accumulate(fx->fft, x1, hp, fx->spec[1], inv_n);
+        } else {
+            pffft_zconvolve_accumulate(fx->fft, x0, fx->h[0][0] + (size_t)p * N, fx->spec[0], inv_n);
+            pffft_zconvolve_accumulate(fx->fft, x1, fx->h[1][1] + (size_t)p * N, fx->spec[1], inv_n);
         }
-        pffft_transform(fx->fft, fx->spec, fx->time, fx->work, PFFFT_BACKWARD);
+    }
+
+    for (int o = 0; o < 2; o++) {
+        pffft_transform(fx->fft, fx->spec[o], fx->time, fx->work, PFFFT_BACKWARD);
         for (int i = 0; i < B; i++) fx->out[2 * i + o] = fx->time[B + i];
     }
 

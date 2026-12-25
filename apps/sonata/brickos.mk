@@ -49,6 +49,7 @@ $(APP_BIN): $(OBJS) $(OUT_DIR)/lib/libbrick_audio.a $(OUT_DIR)/lib/libbrick_ui.a
 	$(STRIP) $@
 	@echo "[ELF] Built $@"
 
+$(OBJ_DIR)/engine/audio_dsp.o: CFLAGS += $(AUDIO_OPT)
 $(OBJ_DIR)/%.o: $(MOD_DIR)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
