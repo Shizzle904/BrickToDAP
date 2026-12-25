@@ -42,6 +42,21 @@ int main(void) {
     ev(BP_EV_PRESS, BP_BTN_SELECT, REMOTE_MEDIA);                       /* browser back: a usage above 255 */
     ev(BP_EV_PRESS, BP_BTN_R2, REMOTE_MEDIA);
     expect("\x02\x24\x02\x02\x00\x00" "\x02\xb3\x00\x02\x00\x00", 12);
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_MEDIA) == 1);              /* Space / Esc in media layout */
+    assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_MEDIA) == 1);
+    expect("\x01\x00\x2c\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00"
+           "\x01\x00\x29\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 32);
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_KEYBOARD) == 1);           /* F5 / F11 in keyboard layout */
+    assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_KEYBOARD) == 1);
+    expect("\x01\x00\x3e\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00"
+           "\x01\x00\x44\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 32);
+    {
+        int cnt = 0;
+        const RemoteHelp *hm = remote_help(REMOTE_MEDIA, &cnt);
+        assert(cnt == 11 && hm != NULL);
+        const RemoteHelp *hk = remote_help(REMOTE_KEYBOARD, &cnt);
+        assert(cnt == 11 && hk != NULL);
+    }
     assert(ev(BP_EV_PRESS, BP_BTN_MENU, REMOTE_MEDIA) == 0 && ev(BP_EV_MENU_START, BP_BTN_START, REMOTE_MEDIA) == 0);
     expect("", 0);
     unlink(REMOTE_DEV);
