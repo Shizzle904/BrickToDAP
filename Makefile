@@ -231,7 +231,7 @@ host-tests:
 	@$(OUT_DIR)/tests/test_tube
 	@echo "[HOST_CC] tests/test_vis.c -> $(OUT_DIR)/tests/test_vis"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/sonata/src/ui \
+		-Iapps/sonata/src/ui -Iapps/sonata/src/engine \
 		tests/test_vis.c apps/sonata/src/ui/vis_math.c \
 		-o $(OUT_DIR)/tests/test_vis -lm
 	@$(OUT_DIR)/tests/test_vis

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "vis_math.h"
+#include "vu_level.h"
 
 #define HALF 24
 
@@ -29,7 +30,40 @@ static void run(int got, float *l, float *r) {
     vis_stereo_levels(pcm, got, sl, sr, l, r, HALF);
 }
 
+/* Feed a steady level for a few seconds of blocks and return where the two needles settle. */
+static void vu_settle(float db_l, float db_r, float *l, float *r) {
+    VuLevel v;
+    vu_level_reset(&v);
+    float rl = db_l <= -100.f ? 0.f : powf(10.f, db_l / 20.f);
+    float rr = db_r <= -100.f ? 0.f : powf(10.f, db_r / 20.f);
+    for (int i = 0; i < 400; i++) vu_level_update(&v, rl, rr, l, r);
+}
+
+static void test_vu_level(void) {
+    float l, r;
+    /* One side silent: the playing side must still move, down to quiet material. */
+    static const float quiet[] = { -6.f, -12.f, -18.f, -30.f, -50.f };
+    for (int i = 0; i < 5; i++) {
+        vu_settle(quiet[i], -100.f, &l, &r);
+        assert(l > 0.f && r == 0.f);
+        vu_settle(-100.f, quiet[i], &l, &r);
+        assert(r > 0.f && l == 0.f);
+    }
+    vu_settle(-20.f, -20.f, &l, &r);
+    assert(l > 0.f && l == r);
+    vu_settle(-100.f, -100.f, &l, &r);
+    assert(l == 0.f && r == 0.f);
+    vu_settle(-60.f, -60.f, &l, &r);
+    assert(l == 0.f && r == 0.f);
+    /* A quieter side still reads lower than the louder one. */
+    VuLevel v;
+    vu_level_reset(&v);
+    for (int i = 0; i < 400; i++) vu_level_update(&v, i & 1 ? 0.2f : 0.05f, i & 1 ? 0.1f : 0.025f, &l, &r);
+    assert(l > r);
+}
+
 int main(void) {
+    test_vu_level();
     float l[VIS_BANDS], r[VIS_BANDS];
 
     fill(0.8f, 10, 0.f, 10);

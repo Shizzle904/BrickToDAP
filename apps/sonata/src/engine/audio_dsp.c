@@ -59,8 +59,7 @@ static void dsp_state_zero_internal(void) {
     dsp_st.prev_gain = 1.0f;
     dsp_st.sm_l = 0.0f;
     dsp_st.sm_r = 0.0f;
-    dsp_st.dyn_floor_db = -38.0f;
-    dsp_st.dyn_peak_db = -14.0f;
+    vu_level_reset(&dsp_st.vu_dyn);
     dsp_st.lim_env = 0.0;
     os_dither_reset(&dsp_st.dither_st);
     memset(dsp_st.eq_z, 0, sizeof(dsp_st.eq_z));
@@ -583,41 +582,15 @@ void dsp_process_block(const float *in_f32, uint8_t *out_stream, int frames,
     }
 
     if (__atomic_exchange_n(&vu_dyn_reset_flag, 0, __ATOMIC_ACQUIRE)) {
-        dsp_st.dyn_floor_db = -38.0f;
-        dsp_st.dyn_peak_db = -14.0f;
+        vu_level_reset(&dsp_st.vu_dyn);
     }
 
     float tgt_l = 0.0f, tgt_r = 0.0f;
     if (frames > 0) {
         float rl = sqrtf((float)(sl / (double)frames));
         float rr = sqrtf((float)(sr / (double)frames));
-        float db_l = 20.0f * log10f(rl + 1e-5f);
-        float db_r = 20.0f * log10f(rr + 1e-5f);
-        float db_mid = 0.5f * (db_l + db_r);
-
-        if (db_mid > -56.0f) {
-            if (db_mid > dsp_st.dyn_peak_db) dsp_st.dyn_peak_db += (db_mid - dsp_st.dyn_peak_db) * 0.25f;
-            else dsp_st.dyn_peak_db -= 0.03f;
-            if (db_mid < dsp_st.dyn_floor_db) dsp_st.dyn_floor_db += (db_mid - dsp_st.dyn_floor_db) * 0.08f;
-            else dsp_st.dyn_floor_db += (db_mid - dsp_st.dyn_floor_db) * 0.008f;
-
-            if (dsp_st.dyn_peak_db > -0.5f)  dsp_st.dyn_peak_db = -0.5f;
-            if (dsp_st.dyn_peak_db < -40.0f) dsp_st.dyn_peak_db = -40.0f;
-            if (dsp_st.dyn_floor_db < -60.0f) dsp_st.dyn_floor_db = -60.0f;
-            if (dsp_st.dyn_floor_db > dsp_st.dyn_peak_db - 6.0f) dsp_st.dyn_floor_db = dsp_st.dyn_peak_db - 6.0f;
-
-            float span = dsp_st.dyn_peak_db - dsp_st.dyn_floor_db;
-            if (span < 7.0f)  span = 7.0f;
-            if (span > 28.0f) span = 28.0f;
-            float floor_use = dsp_st.dyn_peak_db - span;
-
-            tgt_l = (db_l - floor_use) / span;
-            tgt_r = (db_r - floor_use) / span;
-            if (tgt_l < 0.0f) tgt_l = 0.0f; else if (tgt_l > 1.0f) tgt_l = 1.0f;
-            if (tgt_r < 0.0f) tgt_r = 0.0f; else if (tgt_r > 1.0f) tgt_r = 1.0f;
-        }
+        vu_level_update(&dsp_st.vu_dyn, rl, rr, &tgt_l, &tgt_r);
     }
-
     dsp_st.sm_l = (tgt_l > dsp_st.sm_l) ? (dsp_st.sm_l * 0.15f + tgt_l * 0.85f) : (dsp_st.sm_l * 0.62f + tgt_l * 0.38f);
     dsp_st.sm_r = (tgt_r > dsp_st.sm_r) ? (dsp_st.sm_r * 0.15f + tgt_r * 0.85f) : (dsp_st.sm_r * 0.62f + tgt_r * 0.38f);
     if (dsp_st.sm_l < 0.002f) dsp_st.sm_l = 0.0f;

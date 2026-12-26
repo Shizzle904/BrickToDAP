@@ -7,6 +7,7 @@
 #include "engine.h"
 #include "oversample/os_alsa_dsd.h"
 #include "oversample/os_dither.h"
+#include "vu_level.h"
 #include <SDL.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -44,8 +45,7 @@ typedef struct {
     float    prev_gain;
     float    sm_l;
     float    sm_r;
-    float    dyn_floor_db;
-    float    dyn_peak_db;
+    VuLevel  vu_dyn;
     double   lim_env;
     OsDitherState dither_st;
     double        eq_z[2][EQ_BANDS][2];
