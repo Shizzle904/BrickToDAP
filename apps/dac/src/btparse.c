@@ -63,24 +63,54 @@ int bt_parse_addressed_player(const char *reply, char *out, int cap) {
     return 1;
 }
 
+int bt_parse_player_nodes(const char *xml, char out[][16], int max_nodes) {
+    int count = 0;
+    if (!xml || !out || max_nodes <= 0) return 0;
+    const char *p = xml;
+    while (count < max_nodes && (p = strstr(p, "<node name=\"player")) != NULL) {
+        p += 12;
+        const char *d = p + 6;
+        while (isdigit((unsigned char)*d)) d++;
+        int n = (int)(d - p);
+        if (n > 6 && n < 16 && *d == '"') {
+            char cand[16];
+            memcpy(cand, p, (size_t)n);
+            cand[n] = '\0';
+            int dup = 0;
+            for (int i = 0; i < count; i++) {
+                if (strcmp(out[i], cand) == 0) { dup = 1; break; }
+            }
+            if (!dup) {
+                memcpy(out[count++], cand, (size_t)n + 1);
+            }
+        }
+        p = d;
+    }
+    return count;
+}
+
 int bt_parse_player_node(const char *xml, char *out, int cap) {
-    const char *p = strstr(xml, "<node name=\"player");
-    if (!p) return 0;
-    p += 12;
-    int n = (int)strspn(p, "abcdefghijklmnopqrstuvwxyz0123456789");
-    if (p[n] != '"') return 0;
-    snprintf(out, (size_t)cap, "%.*s", n, p);
+    char nodes[1][16];
+    if (!out || cap <= 0) return 0;
+    if (bt_parse_player_nodes(xml, nodes, 1) < 1) return 0;
+    if ((int)strlen(nodes[0]) >= cap) return 0;
+    snprintf(out, (size_t)cap, "%s", nodes[0]);
     return 1;
 }
 
-/* dbus-send prints a string value as it is, so it may be long or hold line breaks. It ends at the
- * quote that closes its dict entry: the next line is ")". Returns where to go on reading. */
+/* dbus-send prints a string value as it is, so it may be long, hold line breaks or contain quotes.
+ * It ends at the quote that closes its dict entry: optional spaces, then a newline and ")", or
+ * end of input. Requiring a newline avoids truncating titles such as `Song ("Live")`. */
 static const char *value_string(const char *open, char *out, size_t cap) {
     const char *a = open + 1, *b = a;
     while ((b = strchr(b, '"')) != NULL) {
         const char *q = b + 1;
-        q += strspn(q, " \t\r\n");
-        if (*q == ')' || !*q) break;
+        int saw_nl = 0;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') {
+            if (*q == '\n') saw_nl = 1;
+            q++;
+        }
+        if (!*q || (saw_nl && *q == ')')) break;
         b++;
     }
     size_t n = b ? (size_t)(b - a) : 0;

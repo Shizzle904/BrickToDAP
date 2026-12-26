@@ -83,18 +83,37 @@ static void *poll_thread(void *arg) {
                 snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Properties.Get string:org.bluez.MediaControl1 string:Player 2>/dev/null", path);
                 run_capture(cmd, buf, sizeof(buf));
                 int found = bt_parse_addressed_player(buf, player, sizeof(player));
-                if (!found) {
-                    snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null", path);
-                    run_capture(cmd, buf, sizeof(buf));
-                    found = bt_parse_player_node(buf, player, sizeof(player));
-                }
                 if (found) {
                     player_path(next.mac, player, path, sizeof(path));
                     snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Properties.GetAll string:org.bluez.MediaPlayer1 2>/dev/null", path);
                     run_capture(cmd, buf, sizeof(buf));
                     bt_parse_player(buf, &next.track);
                 } else {
+                    /* Fallback when MediaControl1.Player is absent: inspect all playerN nodes
+                     * and prefer an active playing node or one that exposes track metadata. */
+                    char nodes[8][16];
+                    snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null", path);
+                    run_capture(cmd, buf, sizeof(buf));
+                    int nn = bt_parse_player_nodes(buf, nodes, 8);
+                    int best_score = -1;
                     player[0] = '\0';
+                    for (int i = 0; i < nn; i++) {
+                        BtTrack cand;
+                        player_path(next.mac, nodes[i], path, sizeof(path));
+                        snprintf(cmd, sizeof(cmd), DBUS " %s org.freedesktop.DBus.Properties.GetAll string:org.bluez.MediaPlayer1 2>/dev/null", path);
+                        run_capture(cmd, buf, sizeof(buf));
+                        bt_parse_player(buf, &cand);
+                        int score = 0;
+                        if (strcmp(cand.status, "playing") == 0) score += 4;
+                        else if (cand.status[0]) score += 1;
+                        if (cand.title[0]) score += 2;
+                        if (score > best_score) {
+                            best_score = score;
+                            next.track = cand;
+                            snprintf(player, sizeof(player), "%s", nodes[i]);
+                        }
+                        if (best_score >= 6) break;
+                    }
                 }
             }
             pthread_mutex_lock(&s_mu);
