@@ -4,6 +4,7 @@
 #include "http.h"
 #include "kikoeru.h"
 #include "download.h"
+#include "brick_json_file.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,7 +121,87 @@ static int run_offline_unit_tests(void)
         fprintf(stderr, "[FAIL] kikoeru_init state mismatch\n");
         return 1;
     }
-    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init)\n");
+
+    /* Offline download queue persistence & .part retention test (no network server) */
+    {
+        char qdir[] = "/tmp/test_kiko_q_XXXXXX";
+        if (!mkdtemp(qdir)) return 1;
+        char w1_tracks[256], w2_tracks[256], p1[320], p2[320], qjson[320], qbad[320];
+        snprintf(w1_tracks, sizeof(w1_tracks), "%s/RJ10001/tracks", qdir);
+        snprintf(w2_tracks, sizeof(w2_tracks), "%s/RJ10002/tracks", qdir);
+        char w1[256], w2[256];
+        snprintf(w1, sizeof(w1), "%s/RJ10001", qdir);
+        snprintf(w2, sizeof(w2), "%s/RJ10002", qdir);
+        mkdir(w1, 0755); mkdir(w1_tracks, 0755);
+        mkdir(w2, 0755); mkdir(w2_tracks, 0755);
+        snprintf(p1, sizeof(p1), "%s/t_0.flac.part", w1_tracks);
+        snprintf(p2, sizeof(p2), "%s/t_0.flac.part", w2_tracks);
+        snprintf(qjson, sizeof(qjson), "%s/queue.json", qdir);
+        snprintf(qbad, sizeof(qbad), "%s/queue.json.bad", qdir);
+
+        FILE *f1 = fopen(p1, "wb"); if (f1) { fputs("partial1", f1); fclose(f1); }
+        FILE *f2 = fopen(p2, "wb"); if (f2) { fputs("orphan2", f2); fclose(f2); }
+
+        /* 1) Malformed queue.json is quarantined to queue.json.bad */
+        FILE *fb = fopen(qjson, "wb"); if (fb) { fputs("{broken json", fb); fclose(fb); }
+        KikoeruConfig off_cfg;
+        memset(&off_cfg, 0, sizeof(off_cfg));
+        snprintf(off_cfg.download_dir, sizeof(off_cfg.download_dir), "%s", qdir);
+        if (dl_init(&off_cfg, qdir) != 0) return 1;
+        dl_shutdown();
+        if (access(qbad, F_OK) != 0) {
+            fprintf(stderr, "[FAIL] malformed queue.json was not quarantined\n");
+            return 1;
+        }
+        unlink(qbad);
+
+        /* 2) Pending work keeps its .part; orphan work's .part is removed */
+        FILE *f1b = fopen(p1, "wb"); if (f1b) { fputs("partial1", f1b); fclose(f1b); }
+        FILE *f2b = fopen(p2, "wb"); if (f2b) { fputs("orphan2", f2b); fclose(f2b); }
+        FILE *fq = fopen(qjson, "wb");
+        if (!fq) return 1;
+        fprintf(fq,
+                "{\"schema_version\":1,\"jobs\":[{\"scope\":0,\"state\":0,\"work_id\":10001,"
+                "\"work_title\":\"Demo\",\"circle_id\":42,\"circle\":\"Demo Circle\","
+                "\"vas\":\"VA Alpha, VA Beta\",\"first_va_id\":\"va-1\","
+                "\"first_va_name\":\"VA Alpha\",\"release\":\"2026-01-15\","
+                "\"has_lyric\":1,\"total_duration\":123.5,\"scope_label\":\"All\"}]}\n");
+        fclose(fq);
+
+        if (dl_init(&off_cfg, qdir) != 0) return 1;
+        int keep_ok = (access(p1, F_OK) == 0);
+        int clean_ok = (access(p2, F_OK) != 0);
+        DlJobSnap snaps[4];
+        int jn = dl_get_jobs(snaps, 4);
+        dl_shutdown();
+
+        /* 3) Verify persisted queue.json retains WorkItem metadata and never contains credentials */
+        FILE *fr = fopen(qjson, "rb");
+        char qbuf[4096];
+        size_t qnr = 0;
+        if (fr) { qnr = fread(qbuf, 1, sizeof(qbuf) - 1, fr); fclose(fr); }
+        qbuf[qnr] = '\0';
+        int meta_ok = (strstr(qbuf, "\"circle_id\":42") != NULL &&
+                       strstr(qbuf, "\"circle\":\"Demo Circle\"") != NULL &&
+                       strstr(qbuf, "\"vas\":\"VA Alpha, VA Beta\"") != NULL &&
+                       strstr(qbuf, "\"first_va_id\":\"va-1\"") != NULL &&
+                       strstr(qbuf, "\"first_va_name\":\"VA Alpha\"") != NULL &&
+                       strstr(qbuf, "\"release\":\"2026-01-15\"") != NULL &&
+                       strstr(qbuf, "\"has_lyric\":1") != NULL &&
+                       strstr(qbuf, "\"total_duration\":123.5") != NULL);
+
+        unlink(p1); unlink(p2); unlink(qjson);
+        rmdir(w1_tracks); rmdir(w1); rmdir(w2_tracks); rmdir(w2); rmdir(qdir);
+
+        if (!keep_ok || !clean_ok || !meta_ok || jn < 1 ||
+            strstr(qbuf, "token") || strstr(qbuf, "password") || strstr(qbuf, "secret")) {
+            fprintf(stderr, "[FAIL] kikoeru queue test keep=%d clean=%d meta=%d jn=%d\n",
+                    keep_ok, clean_ok, meta_ok, jn);
+            return 1;
+        }
+    }
+
+    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue)\n");
     return 0;
 }
 

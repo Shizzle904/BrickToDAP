@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "dl.h"
+#include "brick_json_file.h"
 #include "proc_spawn.h"
 #include "i18n.h"
 #include <pthread.h>
@@ -67,9 +68,89 @@ static void urlenc(const char *s, char *o, size_t n) {
 }
 
 #define COMMON_ARGS(a, n) \
-    a[n++] = ytdlp; a[n++] = "--ignore-config"; a[n++] = "--no-colors"; a[n++] = "--newline"; a[n++] = "--no-mtime"; \
+    a[n++] = ytdlp; a[n++] = "--ignore-config"; a[n++] = "--no-colors"; a[n++] = "--newline"; a[n++] = "--no-mtime"; a[n++] = "--continue"; \
     a[n++] = "--ffmpeg-location"; a[n++] = bin_dir; a[n++] = "--js-runtimes"; a[n++] = qjs_opt; \
     a[n++] = "--cache-dir"; a[n++] = cache_dir; a[n++] = "--socket-timeout"; a[n++] = "20"; a[n++] = "--retries"; a[n++] = "5";
+
+static void dl_queue_path(char *out, size_t cap) {
+    snprintf(out, cap, "%s/queue.json", out_dir);
+}
+
+static void dl_queue_save_locked(void) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+    cJSON_AddNumberToObject(root, "schema_version", 1);
+    cJSON *arr = cJSON_AddArrayToObject(root, "jobs");
+    if (!arr) { cJSON_Delete(root); return; }
+    int done_kept = 0;
+    for (int i = 0; i < njobs; i++) {
+        const DlJob *j = &jobs[i];
+        int save_st = j->state == 1 ? 0 : j->state;
+        if (save_st == 2) {
+            if (done_kept >= 16) continue;
+            done_kept++;
+        }
+        cJSON *o = cJSON_CreateObject();
+        if (!o) continue;
+        cJSON_AddStringToObject(o, "url", j->url);
+        cJSON_AddStringToObject(o, "label", j->label);
+        cJSON_AddBoolToObject(o, "playlist", j->playlist != 0);
+        cJSON_AddNumberToObject(o, "state", save_st);
+        cJSON_AddStringToObject(o, "msg", j->msg);
+        cJSON_AddItemToArray(arr, o);
+    }
+    char qpath[520];
+    dl_queue_path(qpath, sizeof qpath);
+    (void)bi_json_file_save_atomic(qpath, root);
+    cJSON_Delete(root);
+}
+
+static void dl_queue_load_locked(void) {
+    char qpath[520];
+    dl_queue_path(qpath, sizeof qpath);
+    cJSON *root = NULL;
+    if (bi_json_file_load_checked(qpath, 512u * 1024u, &root, NULL) != 1 || !root) return;
+    cJSON *jver = cJSON_GetObjectItemCaseSensitive(root, "schema_version");
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "jobs");
+    if (!cJSON_IsNumber(jver) || jver->valueint != 1 || !cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        bi_json_file_quarantine(qpath, NULL);
+        return;
+    }
+    njobs = 0;
+    next_job = 0;
+    int first_pending = -1;
+    cJSON *el = NULL;
+    cJSON_ArrayForEach(el, arr) {
+        if (njobs >= DL_MAXJOB) break;
+        if (!cJSON_IsObject(el)) continue;
+        cJSON *jurl = cJSON_GetObjectItemCaseSensitive(el, "url");
+        if (!cJSON_IsString(jurl) || strncmp(jurl->valuestring, "http", 4) != 0) continue;
+        cJSON *jlabel = cJSON_GetObjectItemCaseSensitive(el, "label");
+        cJSON *jpl    = cJSON_GetObjectItemCaseSensitive(el, "playlist");
+        cJSON *jst    = cJSON_GetObjectItemCaseSensitive(el, "state");
+        cJSON *jmsg   = cJSON_GetObjectItemCaseSensitive(el, "msg");
+        int st = cJSON_IsNumber(jst) ? jst->valueint : 0;
+        if (st == 1) st = 0;
+        if (st < 0 || st > 3) st = 0;
+
+        DlJob *j = &jobs[njobs];
+        memset(j, 0, sizeof *j);
+        snprintf(j->url, sizeof j->url, "%s", jurl->valuestring);
+        snprintf(j->label, sizeof j->label, "%s",
+                 cJSON_IsString(jlabel) && jlabel->valuestring[0] ? jlabel->valuestring : jurl->valuestring);
+        j->playlist = cJSON_IsTrue(jpl) ? 1 : 0;
+        j->state = st;
+        if (st == 2) j->pct = 100;
+        if (cJSON_IsString(jmsg)) snprintf(j->msg, sizeof j->msg, "%s", jmsg->valuestring);
+        if (st == 0 && first_pending < 0) first_pending = njobs;
+        njobs++;
+    }
+    next_job = first_pending >= 0 ? first_pending : njobs;
+    cJSON_Delete(root);
+}
+
+static void *worker_main(void *arg);
 
 /* ---------------- init ---------------- */
 void dl_init(const char *app, const char *music_root) {
@@ -87,13 +168,28 @@ void dl_init(const char *app, const char *music_root) {
     char tmp[480];
     snprintf(tmp, sizeof tmp, "%s/cache", app); mkdir(tmp, 0755);
     mkdir(cache_dir, 0755);
+    mkdir(out_dir, 0755);
     chmod(ytdlp, 0755); chmod(ffmpeg_p, 0755); chmod(qjs_p, 0755);
     snprintf(tmp, sizeof tmp, "%s/ffprobe", bin_dir); chmod(tmp, 0755);
+
+    pthread_mutex_lock(&mu);
+    quitting = 0;
+    dl_queue_load_locked();
+    if (next_job < njobs && dl_available() && !worker_started) {
+        worker_started = 1;
+        pthread_create(&worker, NULL, worker_main, NULL);
+        pthread_detach(worker);
+    }
+    pthread_mutex_unlock(&mu);
 }
 
 void dl_shutdown(void) {
     pthread_mutex_lock(&mu);
     quitting = 1;
+    for (int i = 0; i < njobs; i++) {
+        if (jobs[i].state == 1) jobs[i].state = 0;
+    }
+    dl_queue_save_locked();
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);
     dl_proc_shutdown_all();
@@ -376,6 +472,7 @@ static void *worker_main(void *arg) {
                 job_fail(b.idx[k], why);
             }
         }
+        dl_queue_save_locked();
         pthread_mutex_unlock(&mu);
     }
     return NULL;
@@ -393,6 +490,13 @@ int dl_enqueue(const char *input, const char *label) {
         snprintf(url, sizeof url, "https://music.youtube.com/watch?v=%.11s", in);
     }
     pthread_mutex_lock(&mu);
+    /* Dedup active/queued URLs so links.txt import never duplicates persisted tasks. */
+    for (int i = 0; i < njobs; i++) {
+        if ((jobs[i].state == 0 || jobs[i].state == 1) && strcmp(jobs[i].url, url) == 0) {
+            pthread_mutex_unlock(&mu);
+            return 0;
+        }
+    }
     if (njobs >= DL_MAXJOB) {
         /* Evict oldest completed/failed job to prevent permanent queue lockup */
         int evict = -1;
@@ -404,12 +508,14 @@ int dl_enqueue(const char *input, const char *label) {
             memmove(&jobs[evict], &jobs[evict + 1], (size_t)(njobs - evict - 1) * sizeof(DlJob));
         }
         njobs--;
+        if (next_job > evict) next_job--;
     }
     DlJob *j = &jobs[njobs++];
     memset(j, 0, sizeof *j);
     snprintf(j->url, sizeof j->url, "%s", url);
     snprintf(j->label, sizeof j->label, "%s", label && label[0] ? label : url);
     j->playlist = strstr(url, "/playlist") || (strstr(url, "list=") && !strstr(url, "v="));
+    dl_queue_save_locked();
     if (!worker_started) { worker_started = 1; pthread_create(&worker, NULL, worker_main, NULL); pthread_detach(worker); }
     pthread_cond_signal(&cv);
     pthread_mutex_unlock(&mu);

@@ -334,6 +334,16 @@ host-tests:
 		libs/brick_ipc/src/cJSON.c \
 		-o $(OUT_DIR)/tests/test_kikoeru_api -lm -lpthread
 	@$(OUT_DIR)/tests/test_kikoeru_api
+	@echo "[HOST_CC] tests/test_dl_queue.c -> $(OUT_DIR)/tests/test_dl_queue"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/jellyfin/src -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \
+		tests/test_dl_queue.c \
+		apps/jellyfin/src/download.c \
+		apps/jellyfin/src/http.c \
+		apps/jellyfin/src/jellyfin.c \
+		libs/brick_ipc/src/*.c \
+		-o $(OUT_DIR)/tests/test_dl_queue -lm -lpthread
+	@$(OUT_DIR)/tests/test_dl_queue
 	@if [ -f "$(HOST_DEPS)/lib/libsoxr.a" ]; then \
 		echo "[HOST_CC] tests/test_oversample.c -> $(OUT_DIR)/tests/test_oversample"; \
 		if command -v $(HOST_CXX) >/dev/null 2>&1 && [ -f "$(HOST_DEPS)/lib/libr8brain.a" ]; then \

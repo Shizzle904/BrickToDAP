@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "download.h"
+#include "brick_json_file.h"
 #include "brick_platform.h"
 #include "http.h"
 #include "cJSON.h"
@@ -336,19 +337,140 @@ static int dl_progress_cb(uint64_t downloaded, uint64_t total, void *userdata) {
     return abort_it ? 1 : 0;
 }
 
+static void queue_json_path_locked(char *out, size_t sz) {
+    snprintf(out, sz, "%s/queue.json", g_dl_dir);
+}
+
+/* Persist active/queued (RUNNING stored as QUEUED) and up to 16 recent FAILED jobs.
+ * Never store session tokens, passwords, or authenticated URLs. */
+static void queue_save_locked(void) {
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+    cJSON_AddNumberToObject(root, "schema_version", 1);
+    cJSON_AddNumberToObject(root, "saved_at", (double)time(NULL));
+    cJSON *arr = cJSON_AddArrayToObject(root, "jobs");
+    if (!arr) {
+        cJSON_Delete(root);
+        return;
+    }
+    int failed_kept = 0;
+    for (int i = 0; i < g_job_cnt; i++) {
+        const DlJob *j = &g_jobs[i];
+        int save_state = -1;
+        if (j->state == DL_ST_QUEUED || j->state == DL_ST_RUNNING) {
+            save_state = (int)DL_ST_QUEUED;
+        } else if (j->state == DL_ST_FAILED && failed_kept < 16) {
+            save_state = (int)DL_ST_FAILED;
+            failed_kept++;
+        } else {
+            continue;
+        }
+        cJSON *o = cJSON_CreateObject();
+        if (!o) continue;
+        cJSON_AddStringToObject(o, "item_id", j->item.id);
+        cJSON_AddStringToObject(o, "name", j->item.name);
+        cJSON_AddStringToObject(o, "series_name", j->item.series_name);
+        cJSON_AddStringToObject(o, "type", j->item.type);
+        cJSON_AddStringToObject(o, "image_id", j->item.image_id);
+        cJSON_AddNumberToObject(o, "season_num", j->item.season_num);
+        cJSON_AddNumberToObject(o, "ep_num", j->item.episode_num);
+        cJSON_AddNumberToObject(o, "duration_sec", j->item.duration_sec);
+        cJSON_AddNumberToObject(o, "expected_bytes", (double)j->item.size_bytes);
+        cJSON_AddNumberToObject(o, "audio_idx", j->audio_idx);
+        cJSON_AddNumberToObject(o, "sub_idx", j->sub_idx);
+        cJSON_AddNumberToObject(o, "quality", j->quality);
+        cJSON_AddNumberToObject(o, "dl_mode", j->dl_mode);
+        cJSON_AddNumberToObject(o, "state", save_state);
+        cJSON_AddStringToObject(o, "error", j->error);
+        cJSON_AddItemToArray(arr, o);
+    }
+    char qpath[512];
+    queue_json_path_locked(qpath, sizeof(qpath));
+    (void)bi_json_file_save_atomic(qpath, root);
+    cJSON_Delete(root);
+}
+
+static void queue_load_locked(void) {
+    char qpath[512];
+    queue_json_path_locked(qpath, sizeof(qpath));
+    cJSON *root = NULL;
+    if (bi_json_file_load_checked(qpath, 512u * 1024u, &root, NULL) != 1 || !root) return;
+    cJSON *jver = cJSON_GetObjectItemCaseSensitive(root, "schema_version");
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "jobs");
+    if (!cJSON_IsNumber(jver) || jver->valueint != 1 || !cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        bi_json_file_quarantine(qpath, NULL);
+        return;
+    }
+    cJSON *el = NULL;
+    cJSON_ArrayForEach(el, arr) {
+        if (g_job_cnt >= MAX_DL_JOBS) break;
+        if (!cJSON_IsObject(el)) continue;
+        cJSON *jid = cJSON_GetObjectItemCaseSensitive(el, "item_id");
+        if (!cJSON_IsString(jid) || !is_valid_item_id(jid->valuestring)) continue;
+        cJSON *jst = cJSON_GetObjectItemCaseSensitive(el, "state");
+        int st = cJSON_IsNumber(jst) ? jst->valueint : (int)DL_ST_QUEUED;
+        if (st == (int)DL_ST_RUNNING) st = (int)DL_ST_QUEUED;
+        if (st != (int)DL_ST_QUEUED && st != (int)DL_ST_FAILED) continue;
+
+        int dup = 0;
+        for (int i = 0; i < g_job_cnt; i++) {
+            if (strcmp(g_jobs[i].item.id, jid->valuestring) == 0 &&
+                g_jobs[i].state == DL_ST_QUEUED && st == (int)DL_ST_QUEUED) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        DlJob *j = &g_jobs[g_job_cnt++];
+        memset(j, 0, sizeof(*j));
+        j->job_id = g_next_jid++;
+        j->state = (DlJobState)st;
+        snprintf(j->item.id, sizeof(j->item.id), "%s", jid->valuestring);
+
+        cJSON *v;
+        if (cJSON_IsString((v = cJSON_GetObjectItemCaseSensitive(el, "name"))))
+            snprintf(j->item.name, sizeof(j->item.name), "%s", v->valuestring);
+        if (cJSON_IsString((v = cJSON_GetObjectItemCaseSensitive(el, "series_name"))))
+            snprintf(j->item.series_name, sizeof(j->item.series_name), "%s", v->valuestring);
+        if (cJSON_IsString((v = cJSON_GetObjectItemCaseSensitive(el, "type"))))
+            snprintf(j->item.type, sizeof(j->item.type), "%s", v->valuestring);
+        if (cJSON_IsString((v = cJSON_GetObjectItemCaseSensitive(el, "image_id"))))
+            snprintf(j->item.image_id, sizeof(j->item.image_id), "%s", v->valuestring);
+        if (cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "season_num"))))
+            j->item.season_num = v->valueint;
+        if (cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "ep_num"))))
+            j->item.episode_num = v->valueint;
+        if (cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "duration_sec"))))
+            j->item.duration_sec = v->valuedouble;
+        if (cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "expected_bytes"))) && v->valuedouble > 0.0)
+            j->item.size_bytes = (uint64_t)v->valuedouble;
+        j->audio_idx = cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "audio_idx"))) ? v->valueint : -1;
+        j->sub_idx   = cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "sub_idx"))) ? v->valueint : -1;
+        j->quality   = cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "quality"))) ? v->valueint : JF_QUAL_480P;
+        j->dl_mode   = cJSON_IsNumber((v = cJSON_GetObjectItemCaseSensitive(el, "dl_mode"))) ? v->valueint : JF_DL_TRANSCODE;
+        if (cJSON_IsString((v = cJSON_GetObjectItemCaseSensitive(el, "error"))))
+            snprintf(j->error, sizeof(j->error), "%s", v->valuestring);
+    }
+    cJSON_Delete(root);
+}
+
 static void *worker_fn(void *arg) {
     (void)arg;
     for (;;) {
         int jidx = -1;
         pthread_mutex_lock(&mu);
         while (!stop_worker) {
-            for (int i = 0; i < g_job_cnt; i++) {
-                if (g_jobs[i].state == DL_ST_QUEUED) {
-                    jidx = i;
-                    g_jobs[i].state = DL_ST_RUNNING;
-                    g_jobs[i].error[0] = '\0';
-                    g_jobs[i].speed_bps = 0.0;
-                    break;
+            if (g_sess.token[0] && g_cfg.server[0]) {
+                for (int i = 0; i < g_job_cnt; i++) {
+                    if (g_jobs[i].state == DL_ST_QUEUED) {
+                        jidx = i;
+                        g_jobs[i].state = DL_ST_RUNNING;
+                        g_jobs[i].error[0] = '\0';
+                        g_jobs[i].speed_bps = 0.0;
+                        break;
+                    }
                 }
             }
             if (jidx >= 0) break;
@@ -391,6 +513,7 @@ static void *worker_fn(void *arg) {
                 g_jobs[cur_i].state = DL_ST_FAILED;
                 snprintf(g_jobs[cur_i].error, sizeof(g_jobs[cur_i].error), "无效媒体 ID");
                 g_jobs[cur_i].speed_bps = 0.0;
+                queue_save_locked();
             }
             pthread_mutex_unlock(&mu);
             continue;
@@ -473,6 +596,7 @@ static void *worker_fn(void *arg) {
                         g_jobs[cur_i].state = DL_ST_FAILED;
                         snprintf(g_jobs[cur_i].error, sizeof(g_jobs[cur_i].error), "SD卡空间不足");
                         g_jobs[cur_i].speed_bps = 0.0;
+                        queue_save_locked();
                     }
                     pthread_mutex_unlock(&mu);
                     continue;
@@ -528,6 +652,7 @@ static void *worker_fn(void *arg) {
                     g_jobs[cur_i].est_total_bytes = fsz;
                     g_jobs[cur_i].total_is_est = 0;
                     g_jobs[cur_i].speed_bps = 0.0;
+                    queue_save_locked();
                 }
                 scan_library_locked();
                 pthread_mutex_unlock(&mu);
@@ -536,7 +661,11 @@ static void *worker_fn(void *arg) {
                 pthread_mutex_lock(&mu);
                 cur_i = find_job_by_id_locked(jid);
                 if (cur_i >= 0) {
-                    if (g_jobs[cur_i].cancel_req) {
+                    if (stop_worker) {
+                        g_jobs[cur_i].state = DL_ST_QUEUED;
+                        g_jobs[cur_i].cancel_req = 0;
+                        g_jobs[cur_i].error[0] = '\0';
+                    } else if (g_jobs[cur_i].cancel_req) {
                         g_jobs[cur_i].state = DL_ST_CANCELLED;
                         snprintf(g_jobs[cur_i].error, sizeof(g_jobs[cur_i].error), "已取消");
                     } else {
@@ -544,6 +673,7 @@ static void *worker_fn(void *arg) {
                         snprintf(g_jobs[cur_i].error, sizeof(g_jobs[cur_i].error), "文件写入失败");
                     }
                     g_jobs[cur_i].speed_bps = 0.0;
+                    queue_save_locked();
                 }
                 pthread_mutex_unlock(&mu);
             }
@@ -552,7 +682,12 @@ static void *worker_fn(void *arg) {
             pthread_mutex_lock(&mu);
             cur_i = find_job_by_id_locked(jid);
             if (cur_i >= 0) {
-                if (rc == -2 || g_jobs[cur_i].cancel_req) {
+                if (stop_worker) {
+                    /* Graceful exit: restore job to QUEUED so next start resumes Direct .part */
+                    g_jobs[cur_i].state = DL_ST_QUEUED;
+                    g_jobs[cur_i].cancel_req = 0;
+                    g_jobs[cur_i].error[0] = '\0';
+                } else if (rc == -2 || g_jobs[cur_i].cancel_req) {
                     g_jobs[cur_i].state = DL_ST_CANCELLED;
                     snprintf(g_jobs[cur_i].error, sizeof(g_jobs[cur_i].error), "已取消");
                 } else {
@@ -561,6 +696,7 @@ static void *worker_fn(void *arg) {
                              herr[0] ? herr : "下载失败");
                 }
                 g_jobs[cur_i].speed_bps = 0.0;
+                queue_save_locked();
             }
             pthread_mutex_unlock(&mu);
         }
@@ -588,7 +724,12 @@ int dl_init(const JfConfig *cfg, const JfSession *sess, const char *download_dir
     if (sess) g_sess = *sess;
     if (download_dir && download_dir[0]) snprintf(g_dl_dir, sizeof(g_dl_dir), "%s", download_dir);
     ensure_dir_p(g_dl_dir);
-    if (!thr_up) remove_stale_transcodes_locked();
+    if (!thr_up) {
+        g_job_cnt = 0;
+        g_next_jid = 1;
+        remove_stale_transcodes_locked();
+        queue_load_locked();
+    }
     scan_library_locked();
     stop_worker = 0;
     int rc = 0;
@@ -611,12 +752,16 @@ void dl_shutdown(void) {
     thr_up = 0;
     pthread_mutex_unlock(&mu);
     if (up) pthread_join(worker_thr, NULL);
+    pthread_mutex_lock(&mu);
+    queue_save_locked();
+    pthread_mutex_unlock(&mu);
 }
 
 void dl_update_session(const JfConfig *cfg, const JfSession *sess) {
     pthread_mutex_lock(&mu);
     if (cfg) g_cfg = *cfg;
     if (sess) g_sess = *sess;
+    pthread_cond_broadcast(&cv_jobs);
     pthread_mutex_unlock(&mu);
 }
 
@@ -671,6 +816,7 @@ static int enqueue_locked(const JfItem *item, int audio_idx, int sub_idx, int qu
 int dl_enqueue_item(const JfItem *item, int audio_idx, int sub_idx, int quality, int dl_mode) {
     pthread_mutex_lock(&mu);
     int rc = enqueue_locked(item, audio_idx, sub_idx, quality, dl_mode);
+    if (rc > 0) queue_save_locked();
     pthread_mutex_unlock(&mu);
     return rc;
 }
@@ -685,6 +831,8 @@ int dl_enqueue_season(const JfItemList *episodes, int quality, int dl_mode, cons
         int sidx = jf_pick_default_sub(ep, pref_sub_lang);
         if (enqueue_locked(ep, aidx, sidx, quality, dl_mode) > 0) added++;
     }
+    /* Single atomic save for the whole batch to minimize FAT32 flash writes. */
+    if (added > 0) queue_save_locked();
     pthread_mutex_unlock(&mu);
     return added;
 }
@@ -696,6 +844,7 @@ int dl_cancel_job(int job_id) {
             if (g_jobs[i].state == DL_ST_QUEUED) {
                 g_jobs[i].state = DL_ST_CANCELLED;
                 snprintf(g_jobs[i].error, sizeof(g_jobs[i].error), "已取消");
+                queue_save_locked();
             } else if (g_jobs[i].state == DL_ST_RUNNING) {
                 g_jobs[i].cancel_req = 1;
             }
@@ -725,6 +874,7 @@ int dl_retry_job(int job_id) {
             g_jobs[i].cur_bytes = 0;
             g_jobs[i].speed_bps = 0.0;
             g_jobs[i].total_is_est = 0;
+            queue_save_locked();
             pthread_cond_signal(&cv_jobs);
             pthread_mutex_unlock(&mu);
             return 0;
@@ -744,6 +894,7 @@ void dl_clear_finished_jobs(void) {
         }
     }
     g_job_cnt = w;
+    queue_save_locked();
     pthread_mutex_unlock(&mu);
 }
 

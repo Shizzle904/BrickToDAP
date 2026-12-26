@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "download.h"
+#include "brick_json_file.h"
 #include "cJSON.h"
 #include "http.h"
 
@@ -45,6 +46,7 @@ typedef struct {
     int        has_tree;
     TrackTree  tree;
     int        target_node_idx;
+    char       target_rel_path[256];
     int        cancel_req;
     int        total_tracks;
     int        done_tracks;
@@ -508,8 +510,11 @@ static void meta_doc_merge_downloaded(int work_id, DlMetaDoc *doc, const DlMetaD
 {
     if (!doc || !old_doc) return;
     if (doc->work.title[0] == '\0') safe_copy(doc->work.title, sizeof(doc->work.title), old_doc->work.title);
+    if (doc->work.circle_id == 0) doc->work.circle_id = old_doc->work.circle_id;
     if (doc->work.circle[0] == '\0') safe_copy(doc->work.circle, sizeof(doc->work.circle), old_doc->work.circle);
     if (doc->work.vas[0] == '\0') safe_copy(doc->work.vas, sizeof(doc->work.vas), old_doc->work.vas);
+    if (doc->work.first_va_id[0] == '\0') safe_copy(doc->work.first_va_id, sizeof(doc->work.first_va_id), old_doc->work.first_va_id);
+    if (doc->work.first_va_name[0] == '\0') safe_copy(doc->work.first_va_name, sizeof(doc->work.first_va_name), old_doc->work.first_va_name);
     if (doc->work.release[0] == '\0') safe_copy(doc->work.release, sizeof(doc->work.release), old_doc->work.release);
     if (!doc->work.has_lyric) doc->work.has_lyric = old_doc->work.has_lyric;
     if (doc->work.total_duration <= 0.0) doc->work.total_duration = old_doc->work.total_duration;
@@ -635,25 +640,227 @@ static void upsert_work_cache(const DlWorkEntry *entry, int present)
     pthread_mutex_unlock(&g_dl_mu);
 }
 
+static int is_work_pending_in_queue(int work_id)
+{
+    int pending = 0;
+    pthread_mutex_lock(&g_dl_mu);
+    for (int i = 0; i < g_job_count; i++) {
+        if (g_jobs[i].work.id == work_id &&
+            (g_jobs[i].state == DL_ST_QUEUED || g_jobs[i].state == DL_ST_RUNNING)) {
+            pending = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_dl_mu);
+    return pending;
+}
+
+static void queue_json_path(char *out, size_t cap)
+{
+    snprintf(out, cap, "%s/queue.json", g_dl_root);
+}
+
+static void build_node_rel_path(const TrackTree *tree, int node_idx, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!tree || node_idx < 0 || node_idx >= tree->count) return;
+    int stack[16];
+    int depth = 0;
+    int cur = node_idx;
+    while (cur >= 0 && cur < tree->count && depth < 16) {
+        stack[depth++] = cur;
+        cur = tree->nodes[cur].parent_idx;
+    }
+    size_t pos = 0;
+    for (int i = depth - 1; i >= 0; i--) {
+        const char *seg = tree->nodes[stack[i]].title;
+        if (!seg || !seg[0]) continue;
+        if (pos > 0 && pos + 1 < cap) out[pos++] = '/';
+        size_t slen = strlen(seg);
+        if (pos + slen >= cap) slen = cap - pos - 1;
+        memcpy(out + pos, seg, slen);
+        pos += slen;
+        out[pos] = '\0';
+    }
+}
+
+static int find_node_by_rel_path(const TrackTree *tree, DlScope scope, const char *rel_path)
+{
+    if (!tree || !rel_path || !rel_path[0]) return -1;
+    TrackNodeType want_type = (scope == DL_SCOPE_SINGLE_TRACK) ? NODE_AUDIO : NODE_FOLDER;
+    char buf[256];
+    for (int i = 0; i < tree->count; i++) {
+        if (tree->nodes[i].type != want_type) continue;
+        build_node_rel_path(tree, i, buf, sizeof(buf));
+        if (strcmp(buf, rel_path) == 0) return i;
+    }
+    return -1;
+}
+
+static void queue_save_locked(void)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return;
+    cJSON_AddNumberToObject(root, "schema_version", 1);
+    cJSON_AddNumberToObject(root, "saved_at", (double)time(NULL));
+    cJSON *arr = cJSON_AddArrayToObject(root, "jobs");
+    if (!arr) {
+        cJSON_Delete(root);
+        return;
+    }
+    int failed_kept = 0;
+    /* Persist active/queued (RUNNING saved as QUEUED) and up to 16 most recent FAILED jobs.
+     * Never serialize auth tokens, passwords, or tokenized URLs. */
+    for (int i = 0; i < g_job_count; i++) {
+        const DlJob *j = &g_jobs[i];
+        int save_state = -1;
+        if (j->state == DL_ST_QUEUED || j->state == DL_ST_RUNNING) {
+            save_state = (int)DL_ST_QUEUED;
+        } else if (j->state == DL_ST_FAILED && failed_kept < 16) {
+            save_state = (int)DL_ST_FAILED;
+            failed_kept++;
+        } else {
+            continue;
+        }
+        cJSON *o = cJSON_CreateObject();
+        if (!o) continue;
+        cJSON_AddNumberToObject(o, "scope", (int)j->scope);
+        cJSON_AddNumberToObject(o, "state", save_state);
+        cJSON_AddNumberToObject(o, "work_id", j->work.id);
+        cJSON_AddStringToObject(o, "work_title", j->work.title);
+        cJSON_AddNumberToObject(o, "circle_id", j->work.circle_id);
+        cJSON_AddStringToObject(o, "circle", j->work.circle);
+        cJSON_AddStringToObject(o, "vas", j->work.vas);
+        cJSON_AddStringToObject(o, "first_va_id", j->work.first_va_id);
+        cJSON_AddStringToObject(o, "first_va_name", j->work.first_va_name);
+        cJSON_AddStringToObject(o, "release", j->work.release);
+        cJSON_AddNumberToObject(o, "has_lyric", j->work.has_lyric);
+        cJSON_AddNumberToObject(o, "total_duration", j->work.total_duration);
+        cJSON_AddStringToObject(o, "scope_label", j->scope_label);
+        cJSON_AddNumberToObject(o, "target_node_idx", j->target_node_idx);
+        cJSON_AddStringToObject(o, "target_rel_path", j->target_rel_path);
+        cJSON_AddNumberToObject(o, "total_tracks", j->total_tracks);
+        cJSON_AddNumberToObject(o, "done_tracks", j->done_tracks);
+        cJSON_AddNumberToObject(o, "failed_tracks", j->failed_tracks);
+        cJSON_AddStringToObject(o, "error", j->error);
+        cJSON_AddItemToArray(arr, o);
+    }
+    char qpath[DL_MAX_PATH];
+    queue_json_path(qpath, sizeof(qpath));
+    (void)bi_json_file_save_atomic(qpath, root);
+    cJSON_Delete(root);
+}
+
+static void queue_load_locked(void)
+{
+    char qpath[DL_MAX_PATH];
+    queue_json_path(qpath, sizeof(qpath));
+    cJSON *root = NULL;
+    if (bi_json_file_load_checked(qpath, 512u * 1024u, &root, NULL) != 1 || !root) {
+        return;
+    }
+    cJSON *jver = cJSON_GetObjectItemCaseSensitive(root, "schema_version");
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "jobs");
+    if (!cJSON_IsNumber(jver) || jver->valueint != 1 || !cJSON_IsArray(arr)) {
+        cJSON_Delete(root);
+        bi_json_file_quarantine(qpath, NULL);
+        return;
+    }
+    cJSON *el = NULL;
+    cJSON_ArrayForEach(el, arr) {
+        if (g_job_count >= DL_MAX_JOBS) break;
+        if (!cJSON_IsObject(el)) continue;
+        cJSON *jwid = cJSON_GetObjectItemCaseSensitive(el, "work_id");
+        cJSON *jsc  = cJSON_GetObjectItemCaseSensitive(el, "scope");
+        cJSON *jst  = cJSON_GetObjectItemCaseSensitive(el, "state");
+        if (!cJSON_IsNumber(jwid) || jwid->valueint <= 0) continue;
+        int scope = cJSON_IsNumber(jsc) ? jsc->valueint : (int)DL_SCOPE_WORK;
+        if (scope < (int)DL_SCOPE_WORK || scope > (int)DL_SCOPE_SINGLE_TRACK) continue;
+        int st = cJSON_IsNumber(jst) ? jst->valueint : (int)DL_ST_QUEUED;
+        if (st == (int)DL_ST_RUNNING) st = (int)DL_ST_QUEUED;
+        if (st != (int)DL_ST_QUEUED && st != (int)DL_ST_FAILED) continue;
+
+        cJSON *jidx = cJSON_GetObjectItemCaseSensitive(el, "target_node_idx");
+        int tidx = cJSON_IsNumber(jidx) ? jidx->valueint : -1;
+        /* Dedup active restored entries */
+        int dup = 0;
+        for (int i = 0; i < g_job_count; i++) {
+            if (g_jobs[i].work.id == jwid->valueint &&
+                g_jobs[i].state == DL_ST_QUEUED && st == (int)DL_ST_QUEUED &&
+                (g_jobs[i].scope == DL_SCOPE_WORK ||
+                 ((int)g_jobs[i].scope == scope && g_jobs[i].target_node_idx == tidx))) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        DlJob *j = &g_jobs[g_job_count++];
+        memset(j, 0, sizeof(*j));
+        j->job_id = g_next_job_id++;
+        j->scope = (DlScope)scope;
+        j->state = (DlJobState)st;
+        j->work.id = jwid->valueint;
+        j->target_node_idx = tidx;
+
+        cJSON *jt   = cJSON_GetObjectItemCaseSensitive(el, "work_title");
+        cJSON *jcid = cJSON_GetObjectItemCaseSensitive(el, "circle_id");
+        cJSON *jcir = cJSON_GetObjectItemCaseSensitive(el, "circle");
+        cJSON *jvas = cJSON_GetObjectItemCaseSensitive(el, "vas");
+        cJSON *jvid = cJSON_GetObjectItemCaseSensitive(el, "first_va_id");
+        cJSON *jvnm = cJSON_GetObjectItemCaseSensitive(el, "first_va_name");
+        cJSON *jrel = cJSON_GetObjectItemCaseSensitive(el, "release");
+        cJSON *jlyr = cJSON_GetObjectItemCaseSensitive(el, "has_lyric");
+        cJSON *jdur = cJSON_GetObjectItemCaseSensitive(el, "total_duration");
+        cJSON *jl   = cJSON_GetObjectItemCaseSensitive(el, "scope_label");
+        cJSON *jr   = cJSON_GetObjectItemCaseSensitive(el, "target_rel_path");
+        cJSON *je   = cJSON_GetObjectItemCaseSensitive(el, "error");
+        cJSON *jtot = cJSON_GetObjectItemCaseSensitive(el, "total_tracks");
+        cJSON *jdn  = cJSON_GetObjectItemCaseSensitive(el, "done_tracks");
+        cJSON *jfl  = cJSON_GetObjectItemCaseSensitive(el, "failed_tracks");
+        if (cJSON_IsString(jt)) safe_copy(j->work.title, sizeof(j->work.title), jt->valuestring);
+        if (cJSON_IsNumber(jcid)) j->work.circle_id = jcid->valueint;
+        if (cJSON_IsString(jcir)) safe_copy(j->work.circle, sizeof(j->work.circle), jcir->valuestring);
+        if (cJSON_IsString(jvas)) safe_copy(j->work.vas, sizeof(j->work.vas), jvas->valuestring);
+        if (cJSON_IsString(jvid)) safe_copy(j->work.first_va_id, sizeof(j->work.first_va_id), jvid->valuestring);
+        if (cJSON_IsString(jvnm)) safe_copy(j->work.first_va_name, sizeof(j->work.first_va_name), jvnm->valuestring);
+        if (cJSON_IsString(jrel)) safe_copy(j->work.release, sizeof(j->work.release), jrel->valuestring);
+        if (cJSON_IsNumber(jlyr)) j->work.has_lyric = jlyr->valueint ? 1 : 0;
+        if (cJSON_IsNumber(jdur) && jdur->valuedouble > 0.0) j->work.total_duration = jdur->valuedouble;
+        if (cJSON_IsString(jl)) safe_copy(j->scope_label, sizeof(j->scope_label), jl->valuestring);
+        else safe_copy(j->scope_label, sizeof(j->scope_label), "整部作品");
+        if (cJSON_IsString(jr)) safe_copy(j->target_rel_path, sizeof(j->target_rel_path), jr->valuestring);
+        if (cJSON_IsString(je)) safe_copy(j->error, sizeof(j->error), je->valuestring);
+        if (cJSON_IsNumber(jtot) && jtot->valueint >= 0) j->total_tracks = jtot->valueint;
+        if (cJSON_IsNumber(jdn) && jdn->valueint >= 0) j->done_tracks = jdn->valueint;
+        if (cJSON_IsNumber(jfl) && jfl->valueint >= 0) j->failed_tracks = jfl->valueint;
+    }
+    cJSON_Delete(root);
+}
+
 static void clean_stale_parts_in_work(int work_id)
 {
     char dirp[DL_MAX_PATH];
     DIR *d;
     struct dirent *ent;
+    int keep_parts = is_work_pending_in_queue(work_id);
 
-    snprintf(dirp, sizeof(dirp), "%s/RJ%d/tracks", g_dl_root, work_id);
-    d = opendir(dirp);
-    if (d) {
-        while ((ent = readdir(d)) != NULL) {
-            size_t len = strlen(ent->d_name);
-            if (len > 5 && strcmp(ent->d_name + len - 5, ".part") == 0) {
-                char fpath[DL_MAX_PATH];
-                if (snprintf(fpath, sizeof(fpath), "%s/%s", dirp, ent->d_name) < (int)sizeof(fpath)) {
-                    unlink(fpath);
+    if (!keep_parts) {
+        snprintf(dirp, sizeof(dirp), "%s/RJ%d/tracks", g_dl_root, work_id);
+        d = opendir(dirp);
+        if (d) {
+            while ((ent = readdir(d)) != NULL) {
+                size_t len = strlen(ent->d_name);
+                if (len > 5 && strcmp(ent->d_name + len - 5, ".part") == 0) {
+                    char fpath[DL_MAX_PATH];
+                    if (snprintf(fpath, sizeof(fpath), "%s/%s", dirp, ent->d_name) < (int)sizeof(fpath)) {
+                        unlink(fpath);
+                    }
                 }
             }
+            closedir(d);
         }
-        closedir(d);
     }
 
     work_dir_path(work_id, dirp, sizeof(dirp));
@@ -871,6 +1078,7 @@ static void run_single_job(int job_idx)
     local.work = g_jobs[job_idx].work;
     local.has_tree = g_jobs[job_idx].has_tree;
     local.target_node_idx = g_jobs[job_idx].target_node_idx;
+    safe_copy(local.target_rel_path, sizeof(local.target_rel_path), g_jobs[job_idx].target_rel_path);
     memset(&local.tree, 0, sizeof(local.tree));
     if (local.has_tree) {
         track_tree_clone(&g_jobs[job_idx].tree, &local.tree);
@@ -892,15 +1100,21 @@ static void run_single_job(int job_idx)
             g_jobs[job_idx].state = DL_ST_FAILED;
             safe_copy(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error),
                       cli.last_error[0] ? cli.last_error : "获取目录失败");
+            queue_save_locked();
             pthread_mutex_unlock(&g_dl_mu);
             kikoeru_track_tree_free(&local.tree);
             return;
+        }
+        if (local.scope != DL_SCOPE_WORK && local.target_rel_path[0]) {
+            int matched = find_node_by_rel_path(&local.tree, local.scope, local.target_rel_path);
+            if (matched >= 0) local.target_node_idx = matched;
         }
         pthread_mutex_lock(&g_dl_mu);
         if (!g_jobs[job_idx].has_tree) {
             track_tree_clone(&local.tree, &g_jobs[job_idx].tree);
             g_jobs[job_idx].has_tree = 1;
         }
+        g_jobs[job_idx].target_node_idx = local.target_node_idx;
         if (cli.token[0] != '\0') safe_copy(g_dl_cli.token, sizeof(g_dl_cli.token), cli.token);
         pthread_mutex_unlock(&g_dl_mu);
     }
@@ -1076,7 +1290,11 @@ static void run_single_job(int job_idx)
         }
 
         if (drc == -2) {
-            unlink(part_path);
+            int shutting_down = 0;
+            pthread_mutex_lock(&g_dl_mu);
+            shutting_down = g_dl_quit;
+            pthread_mutex_unlock(&g_dl_mu);
+            if (!shutting_down) unlink(part_path);
             cancelled = 1;
             break;
         }
@@ -1137,7 +1355,12 @@ static void run_single_job(int job_idx)
 
     pthread_mutex_lock(&g_dl_mu);
     g_jobs[job_idx].speed_bps = 0.0;
-    if (cancelled) {
+    if (cancelled && g_dl_quit) {
+        /* Graceful shutdown: keep job QUEUED and keep .part for resume on next launch */
+        g_jobs[job_idx].state = DL_ST_QUEUED;
+        g_jobs[job_idx].cancel_req = 0;
+        g_jobs[job_idx].error[0] = '\0';
+    } else if (cancelled) {
         g_jobs[job_idx].state = DL_ST_CANCELLED;
         snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "已取消");
     } else if (disk_full || g_jobs[job_idx].failed_tracks > 0) {
@@ -1148,6 +1371,7 @@ static void run_single_job(int job_idx)
         g_jobs[job_idx].state = DL_ST_DONE;
         g_jobs[job_idx].error[0] = '\0';
     }
+    queue_save_locked();
     g_dl_gen++;
     pthread_mutex_unlock(&g_dl_mu);
 
@@ -1209,6 +1433,9 @@ int dl_init(const KikoeruConfig *cfg, const char *download_dir)
     g_next_job_id = 1;
     g_active_job_idx = -1;
     g_dl_quit = 0;
+    mkdir_p(g_dl_root);
+    /* Load persisted queue BEFORE scanning works so active .part files are preserved for resume. */
+    queue_load_locked();
     pthread_mutex_unlock(&g_dl_mu);
 
     scan_all_works_internal(1);
@@ -1238,6 +1465,7 @@ void dl_shutdown(void)
     }
 
     pthread_mutex_lock(&g_dl_mu);
+    queue_save_locked();
     for (int i = 0; i < g_job_count; i++) {
         if (g_jobs[i].has_tree) {
             kikoeru_track_tree_free(&g_jobs[i].tree);
@@ -1349,14 +1577,17 @@ static int enqueue_common(const WorkItem *work, const TrackTree *tree,
                 }
             } else if (scope == DL_SCOPE_SINGLE_TRACK) {
                 j->total_tracks = 1;
+                build_node_rel_path(tree, target_node_idx, j->target_rel_path, sizeof(j->target_rel_path));
             } else if (scope == DL_SCOPE_FOLDER) {
                 j->total_tracks = count_subtree_total_audio(tree, target_node_idx);
+                build_node_rel_path(tree, target_node_idx, j->target_rel_path, sizeof(j->target_rel_path));
             }
         }
     }
 
     int jid = j->job_id;
     g_job_count++;
+    queue_save_locked();
     g_dl_gen++;
     pthread_cond_signal(&g_dl_cv);
     pthread_mutex_unlock(&g_dl_mu);
@@ -1398,6 +1629,7 @@ int dl_cancel_job(int job_id)
             if (g_jobs[i].state == DL_ST_QUEUED) {
                 g_jobs[i].state = DL_ST_CANCELLED;
                 snprintf(g_jobs[i].error, sizeof(g_jobs[i].error), "已取消");
+                queue_save_locked();
                 g_dl_gen++;
                 found = 0;
             } else if (g_jobs[i].state == DL_ST_RUNNING) {
@@ -1424,6 +1656,7 @@ int dl_retry_job(int job_id)
             g_jobs[i].cur_bytes = 0;
             g_jobs[i].cur_total_bytes = 0;
             g_jobs[i].speed_bps = 0.0;
+            queue_save_locked();
             g_dl_gen++;
             pthread_cond_signal(&g_dl_cv);
             rc = 0;
@@ -1438,6 +1671,7 @@ void dl_clear_finished_jobs(void)
 {
     pthread_mutex_lock(&g_dl_mu);
     prune_finished_jobs_locked();
+    queue_save_locked();
     g_dl_gen++;
     pthread_mutex_unlock(&g_dl_mu);
 }
