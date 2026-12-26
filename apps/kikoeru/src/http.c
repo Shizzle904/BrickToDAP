@@ -1622,10 +1622,8 @@ int http_download_file(const char *url, const char *bearer_token,
             rc = -1;
         }
 
-        /* On explicit cancel (-2), delete partial file; on network error (-1), keep .part for Range resume */
-        if (rc == -2) {
-            unlink(dst_path);
-        }
+        /* The partial file stays in every case: progress_cb also aborts when the app quits, and
+         * only the caller knows that apart from a cancel (download.c deletes it for a cancel). */
         return rc;
     }
 

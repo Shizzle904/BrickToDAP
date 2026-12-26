@@ -6,9 +6,14 @@
 #include "download.h"
 #include "brick_json_file.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -86,6 +91,140 @@ static int load_test_config(int argc, char **argv, KikoeruConfig *cfg)
     fprintf(stderr, "[CFG] No credentials provided via environment variables or config file.\n");
     print_usage(argv[0]);
     return 1;
+}
+
+/* A local HTTP server that sends part of a media file and then stalls, so a download can be
+ * stopped half way: by leaving the app (.part stays) or by cancelling it (.part goes). */
+#define FAKE_PART_BYTES 49152
+
+static void *fake_conn(void *arg)
+{
+    int fd = (int)(intptr_t)arg;
+    char req[2048];
+    ssize_t n = recv(fd, req, sizeof(req) - 1, 0);
+    if (n > 0) {
+        req[n] = '\0';
+        if (strncmp(req, "GET /media/", 11) == 0) {
+            static const char hdr[] = "HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\n";
+            static char body[FAKE_PART_BYTES];
+            if (send(fd, hdr, sizeof(hdr) - 1, MSG_NOSIGNAL) > 0 &&
+                send(fd, body, sizeof(body), MSG_NOSIGNAL) > 0) {
+                while (recv(fd, req, sizeof(req), 0) > 0) { }   /* until the client gives up */
+            }
+        } else {
+            static const char nf[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            (void)send(fd, nf, sizeof(nf) - 1, MSG_NOSIGNAL);
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
+static void *fake_accept(void *arg)
+{
+    int ls = (int)(intptr_t)arg;
+    for (;;) {
+        int fd = accept(ls, NULL, NULL);
+        if (fd < 0) return NULL;
+        pthread_t th;
+        if (pthread_create(&th, NULL, fake_conn, (void *)(intptr_t)fd) != 0) close(fd);
+        else pthread_detach(th);
+    }
+}
+
+static long file_size_of(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (long)st.st_size : -1;
+}
+
+/* Starts a one-track download and waits until data is in the .part file. */
+static int start_stalled_download(const KikoeruConfig *cfg, const char *dir,
+                                  const TrackTree *tree, const char *part, int *job_id)
+{
+    WorkItem work;
+    memset(&work, 0, sizeof(work));
+    work.id = 20001;
+    snprintf(work.title, sizeof(work.title), "Demo");
+    if (dl_init(cfg, dir) != 0) return -1;
+    if (dl_enqueue_track(&work, tree, 0) < 0) return -1;
+    DlJobSnap snap[2];
+    if (dl_get_jobs(snap, 2) < 1) return -1;
+    *job_id = snap[0].job_id;
+    for (int i = 0; i < 500 && file_size_of(part) <= 0; i++) usleep(10000);
+    return file_size_of(part) > 0 ? 0 : -1;
+}
+
+static int test_part_on_quit_and_cancel(void)
+{
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    socklen_t slen = sizeof(sa);
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (ls < 0 || bind(ls, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(ls, 8) != 0 ||
+        getsockname(ls, (struct sockaddr *)&sa, &slen) != 0) return -1;
+    pthread_t srv;
+    if (pthread_create(&srv, NULL, fake_accept, (void *)(intptr_t)ls) != 0) return -1;
+    pthread_detach(srv);
+
+    char dir[] = "/tmp/test_kiko_part_XXXXXX";
+    if (!mkdtemp(dir)) return -1;
+    char part[320];
+    snprintf(part, sizeof(part), "%s/RJ20001/tracks/t_1.flac.part", dir);
+
+    KikoeruConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.server, sizeof(cfg.server), "http://127.0.0.1:%d", (int)ntohs(sa.sin_port));
+    snprintf(cfg.download_dir, sizeof(cfg.download_dir), "%s", dir);
+
+    static TrackNode node;
+    node.type = NODE_AUDIO;
+    node.track_index = 1;
+    node.parent_idx = -1;
+    node.first_child = -1;
+    snprintf(node.title, sizeof(node.title), "one.flac");
+    snprintf(node.stream_url, sizeof(node.stream_url), "%s/media/one.flac", cfg.server);
+    TrackTree tree;
+    memset(&tree, 0, sizeof(tree));
+    tree.nodes = &node;
+    tree.count = 1;
+
+    int job = 0, rc = -1;
+    if (start_stalled_download(&cfg, dir, &tree, part, &job) != 0) {
+        fprintf(stderr, "[FAIL] part test: download did not start\n");
+    } else {
+        dl_shutdown();                              /* leaving the app */
+        if (file_size_of(part) != FAKE_PART_BYTES) {
+            fprintf(stderr, "[FAIL] quitting left .part size %ld, want %d\n",
+                    file_size_of(part), FAKE_PART_BYTES);
+        } else {
+            /* Next launch: the .part of the still-queued job survives the start-up scan. */
+            char qjson[320];
+            snprintf(qjson, sizeof(qjson), "%s/queue.json", dir);
+            int reopened = dl_init(&cfg, dir);
+            long kept = file_size_of(part);
+            dl_shutdown();
+            /* Fresh queue for the cancel case. */
+            unlink(qjson);
+            unlink(part);
+            if (reopened != 0 || kept != FAKE_PART_BYTES) {
+                fprintf(stderr, "[FAIL] restart left .part size %ld, want %d\n", kept, FAKE_PART_BYTES);
+            } else if (start_stalled_download(&cfg, dir, &tree, part, &job) != 0) {
+                fprintf(stderr, "[FAIL] part test: second download did not start\n");
+            } else {
+                (void)dl_cancel_job(job);
+                for (int i = 0; i < 500 && file_size_of(part) >= 0; i++) usleep(10000);
+                if (file_size_of(part) >= 0)
+                    fprintf(stderr, "[FAIL] cancel kept .part (size=%ld)\n", file_size_of(part));
+                else
+                    rc = 0;
+            }
+        }
+    }
+    dl_shutdown();
+    return rc;
 }
 
 static int run_offline_unit_tests(void)
@@ -200,6 +339,8 @@ static int run_offline_unit_tests(void)
             return 1;
         }
     }
+
+    if (test_part_on_quit_and_cancel() != 0) return 1;
 
     printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue)\n");
     return 0;

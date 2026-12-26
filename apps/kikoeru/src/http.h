@@ -21,7 +21,8 @@ typedef int (*HttpProgressFn)(uint64_t downloaded, uint64_t total, void *userdat
  * Supports redirects (301/302/307/308), Bearer auth, Content-Length (uint64_t),
  * chunked transfer encoding, and EOF-framed bodies.
  * Returns 0 on HTTP 200 & complete write; -2 if aborted by progress_cb;
- * -1 on network/HTTP/IO error (populating err_out and http_status_out). */
+ * -1 on network/HTTP/IO error (populating err_out and http_status_out).
+ * dst_path is left in place on failure and abort; deleting it is the caller's decision. */
 int  http_download_file(const char *url, const char *bearer_token,
                         const char *dst_path,
                         HttpProgressFn progress_cb, void *userdata,
