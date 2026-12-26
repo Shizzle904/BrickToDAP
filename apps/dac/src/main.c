@@ -173,10 +173,14 @@ static void meters_off(int y0, int y1, int h) {
 static void draw_keys(int x, int y) {
     int n;
     const RemoteHelp *h = remote_help((RemoteLayout)s_cfg.keys, &n);
+    int rows = (n + 1) / 2;
+    int step = rows > 5 ? 31 : 37;
+    int lh = rows > 5 ? 30 : 36;
+    int y0 = rows > 5 ? y - 4 : y;
     for (int i = 0; i < n; i++) {
-        int cx = x + i / 5 * 254, cy = y + i % 5 * 37;
-        bu_draw_text_vcenter(BU_FONT_XS, h[i].btn, cx, cy, 36, 80, BU_ALIGN_LEFT, bu_theme_color(BU_COL_ACCENT));
-        bu_draw_text_vcenter(BU_FONT_XS, bu_tr(h[i].zh, h[i].en), cx + 84, cy, 36, 168, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT));
+        int cx = x + i / rows * 254, cy = y0 + i % rows * step;
+        bu_draw_text_vcenter(BU_FONT_XS, h[i].btn, cx, cy, lh, 80, BU_ALIGN_LEFT, bu_theme_color(BU_COL_ACCENT));
+        bu_draw_text_vcenter(BU_FONT_XS, bu_tr(h[i].zh, h[i].en), cx + 84, cy, lh, 168, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT));
     }
 }
 
@@ -268,12 +272,16 @@ static void draw_remote(void) {
     bu_draw_text(BU_FONT_S, s_cfg.keys == REMOTE_KEYBOARD ? bu_tr("键盘布局 · 在菜单里切换", "Keyboard layout; change it in the menu")
                                                           : bu_tr("媒体布局 · 在菜单里切换", "Media layout; change it in the menu"),
                  48, 150, 928, BU_ALIGN_LEFT, sub);
+    int rows = (n + 1) / 2;
+    int step = rows > 5 ? 82 : 96;
+    int ch = rows > 5 ? 68 : 80;
+    int y0 = rows > 5 ? 198 : 204;
     for (int i = 0; i < n; i++) {
-        int x = i < (n + 1) / 2 ? 48 : 524, y = 204 + i % ((n + 1) / 2) * 96;
-        bu_fill_round_rect(x, y, 452, 80, 14, bu_theme_color(BU_COL_CARD));
-        bu_draw_round_outline(x, y, 452, 80, 14, 1, bu_theme_color(BU_COL_CARD_BORDER));
-        bu_draw_text_vcenter(BU_FONT_M, h[i].btn, x + 24, y, 80, 130, BU_ALIGN_LEFT, accent);
-        bu_draw_text_vcenter(BU_FONT_M, bu_tr(h[i].zh, h[i].en), x + 160, y, 80, 272, BU_ALIGN_LEFT, text);
+        int x = i < rows ? 48 : 524, y = y0 + i % rows * step;
+        bu_fill_round_rect(x, y, 452, ch, 14, bu_theme_color(BU_COL_CARD));
+        bu_draw_round_outline(x, y, 452, ch, 14, 1, bu_theme_color(BU_COL_CARD_BORDER));
+        bu_draw_text_vcenter(BU_FONT_M, h[i].btn, x + 24, y, ch, 130, BU_ALIGN_LEFT, accent);
+        bu_draw_text_vcenter(BU_FONT_M, bu_tr(h[i].zh, h[i].en), x + 160, y, ch, 272, BU_ALIGN_LEFT, text);
     }
 }
 
