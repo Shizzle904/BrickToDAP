@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.5-ff8a65" />
+  <img alt="version" src="https://img.shields.io/badge/version-v0.1.6-ff8a65" />
   <img alt="platform" src="https://img.shields.io/badge/TrimUI%20Brick-Stock%20OS%201.1.0%20%7C%201.1.1-37474f" />
   <img alt="abi" src="https://img.shields.io/badge/aarch64-GLIBC%20%E2%89%A4%202.27-546e7a" />
   <img alt="lang" src="https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-78909c" />
@@ -94,8 +94,8 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 #### 2. 影音应用
 
-- **Sonata**（本地音乐）：FFmpeg 进程内解码，USB DAC 直通 `S32_LE` 至 384 kHz，原生 DSD64 / 128 / 256，SoC 实时超采样（11 种算法），10 段 EQ，胆味模拟（电子管 H2），同步歌词，标签编辑，USB 传歌（MTP）。
-- **Kikoeru**（局域网音声，对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 个页签浏览、离线下载与断点续播、双语字幕、睡眠定时、暗夜床头模式。
+- **Sonata**（本地音乐）：FFmpeg 进程内解码，USB DAC 直通 `S32_LE` 至 384 kHz，原生 DSD64 / 128 / 256，SoC 实时超采样（11 种算法），10 段 EQ，胆味模拟（电子管 H2），同步歌词，标签编辑，USB 传歌（MTP），整轨 CUE 分轨（FLAC / WAV 等可播放的格式，不含 APE / WV）。
+- **Kikoeru**（局域网音声，对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 个页签浏览、离线下载（重启后自动继续）与断点续播、双语字幕、睡眠定时、暗夜床头模式。
 - **Jellyfin**：Quick Connect 或账号登录、服务端转码串流（含字幕烧录）、离线缓存、RetroArch GLSL 画面滤镜。
 - **DAC 模式**（开发中，尚未完成真机验收）：用底部 USB-C 接口连接电脑，掌机就是一块 USB 声卡（44.1–384 kHz，16 / 24 / 32 位）；声音经过均衡器、电子管、Crossfeed 和超采样后，从扬声器、耳机或顶部接口的 USB DAC 播放。使用期间底部接口的 adb 与 USB 传歌不可用，退出后恢复。开启长滤波器超采样会带来约 0.4–0.8 秒延迟，看视频时请关闭。另有「DAC + 控制」和「仅控制」模式：掌机按键当作电脑的媒体键或键盘，电脑无需装驱动。采样率和位深默认「自动」，由电脑选择；也可以在菜单里固定。输入或顶部接口的 USB DAC 高于 192 kHz 时，电平表换成提醒文字，画面静止，以免干扰声音。
 - **蓝牙接收**：手机经蓝牙把声音送到掌机，经音效处理后播放，按键可控制播放和切歌；退出后恢复为连接耳机。支持 SBC / AAC / aptX / aptX HD。部分播放器（如 YouTube Music）取不到曲目信息。
@@ -117,9 +117,9 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 
 ### 📦 安装（原版系统覆盖包）
 
-适用：TrimUI Brick 原厂系统。固件 `1.1.0` 已完整验证安装与恢复；固件 `1.1.1` 已确认能识别覆盖包、原厂「应用」里出现安装入口。
+适用：TrimUI Brick 原厂系统。固件 `1.1.0` 和 `1.1.1` 都已在真机上验证安装与恢复（`1.1.1` 用的是 v0.1.5 安装包）。
 
-1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.5_StockOverlay.zip`，可用同名 `.sha256` 校验。
+1. **下载**：在 [Releases](../../releases) 页下载 `BrickToDAP_v0.1.6_StockOverlay.zip`，可用同名 `.sha256` 校验。
 2. **解压到 TF 卡根目录**：得到 `System/`、`Apps/` 和 `README_BrickToDAP.txt`，与卡上已有文件夹合并。
 3. **运行安装器**：插卡开机，在原厂界面「应用」中运行 **「安装 BrickToDAP」**。
    - 指示灯琥珀色 = 正在安装；绿色 = 成功，约 2 秒后自动重启进入 BrickToDAP；
@@ -131,7 +131,7 @@ BrickToDAP 以「原版系统覆盖包」的形式安装：不刷机、不改分
 - 临时一次：开机时按住 `L2 + R2`。
 - 彻底恢复：桌面「全部应用」→ **「恢复原厂桌面」**，重启后即为原厂界面；BrickToDAP 文件仍留在卡上，可随时重新安装。
 
-**升级**：把新版覆盖包解压覆盖即可（安装器可重复运行，不会覆盖已备份的原厂 `MainUI.stock`）。桌面主题、卡片、各应用设置与服务器配置保留。从 v0.1.1 或更早版本升级时，请再运行一次「安装 BrickToDAP」（开机启动脚本有更新）。想取回 Sonata 的默认键位或主题配置，删掉 `buttons.ini` 或 `themes.ini` 再打开 Sonata。
+**升级**：把新版覆盖包解压覆盖即可（安装器可重复运行，不会覆盖已备份的原厂 `MainUI.stock`）。桌面主题、卡片、各应用设置与服务器配置保留。从 v0.1.1 或更早版本升级时，请再运行一次「安装 BrickToDAP」（开机启动脚本有更新）。从 v0.1.5 升级时，如果改过 DAC 模式的设置，请在它的菜单里把采样率和位深改成「自动」；用过蓝牙手柄的，请在电脑上删除配对后重新配对。想取回 Sonata 的默认键位或主题配置，删掉 `buttons.ini` 或 `themes.ini` 再打开 Sonata。
 
 <details>
 <summary>🔍 <strong>安装器做了什么</strong></summary>
@@ -215,7 +215,7 @@ reboot
 <details>
 <summary><strong>卡上其他内容正常，只是没有「安装 BrickToDAP」</strong></summary>
 
-检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.5_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
+检查覆盖包是否解压到了卡的**根目录**。Windows「全部解压」默认会多套一层 `BrickToDAP_v0.1.6_StockOverlay/` 文件夹，正确的结果是根目录下直接出现 `System/`、`Apps/`，且 `Apps/BrickToDAPSetup/` 存在。
 
 </details>
 
@@ -268,19 +268,28 @@ docker run --rm -v "$PWD:/work" \
 | `tests/` | 宿主机 C99 单元测试 |
 | `LICENSES/` | 许可证全文 |
 
-### ⚠️ 已知问题（v0.1.5）
+### ⚠️ 已知问题（v0.1.6）
 
-- 安装器没有屏幕进度，只用指示灯和 `install.log` 反馈。
+- 安装器没有屏幕进度，只用指示灯和 `install.log` 反馈。在固件 1.1.1 上测试时没有看到指示灯变色，请以自动重启和 `install.log` 为准。
 - 覆盖包本身不带 SSH：固件 1.1.1 原厂自带，固件 1.1.0 需另装 BrickTools。
 - 残留旧 GPT 表头的 SD 卡不会被原厂系统挂载，见「排错」。
+- USB 传歌期间写入先放在内存里。请先在掌机上关闭「USB 传歌」，再拔线、取卡或关机，否则刚拷入的文件可能不完整。
+- 下载队列：失败记录最多保留 16 条，超出时留下的是最早的；Jellyfin 的队列不记录服务器地址，换服务器前请先清空队列。
 - Jellyfin 只跟随全局配色，还没有像 Sonata、Kikoeru 那样的布局主题。
-- Sonata 以 ≥352.8 kHz 的 24/32-bit PCM 输出到 USB DAC 时（如 44.1/48 kHz 源做 ×8 超采样），播放页动画渲染期间可能出现轻微断流或咔哒声。息屏或停在曲库页时不出现。建议改用 DSD 输出，或选 ×4 及以下倍率（≤192 kHz）。详见 [`apps/sonata/CHANGELOG.md`](apps/sonata/CHANGELOG.md)。
-- DSD256 搭配 SoXR 滤波曾持续断音。修复后亮屏短测没有断音，但熄屏、长时间播放和其他 USB DAC 还没有测完；遇到断音请换其他滤波。
+- Sonata 以 ≥352.8 kHz 的 24/32-bit PCM 输出到 USB DAC 时（如 44.1/48 kHz 源做 ×8 超采样），播放页动画渲染期间可能出现轻微断流或咔哒声。建议改用 DSD 输出，或选 ×4 及以下倍率（≤192 kHz）。详见 [`apps/sonata/CHANGELOG.md`](apps/sonata/CHANGELOG.md)。
+- DSD256 搭配 SoXR 滤波：亮屏和熄屏测试中，开播头几秒有少量断音计数，之后没有再增加。只用一个 USB DAC 测过。
 - 蓝牙音量记忆只用一副耳机（WF-1000XM4）测过。没测到：在耳机上调音量、第二副耳机、与 USB DAC 切换、重启后自动重连、软件音量模式。
-- 没有充分实测：DAC 模式里的 IR 卷积、Kikoeru 里的新风格和 IR 卷积、自适应降频的长时间播放、充电时的长时间深度休眠。
+- DAC 控制模式：`F1` 默认是亮度键，按下只调亮度。想让它发给电脑，请先在「系统设置」里把 `F1` 改成别的动作。
+- 没有上机测过：Jellyfin 与 Sonata 的下载、Kikoeru 在重启掌机或断网后的续传、蓝牙接收对特殊曲名和多个播放器的处理及反向控制、手柄重新配对后的摇杆和扳机、DAC 控制模式的 `F1` / `F2`、本版安装包的安装流程。
+- 没有充分实测：DAC 模式里的 IR 卷积、Kikoeru 里的新风格和 IR 卷积、自适应降频的长时间播放、充电时的长时间深度休眠、其他型号的 USB DAC。
 
 ### 📝 版本记录
 
+- **v0.1.6**（2026-12-26）：
+  - 新增：Sonata 支持整轨 CUE 分轨；Kikoeru、Jellyfin、Sonata 的下载队列在重启应用后保留并自动继续；DAC 模式在电脑断开或小尾巴拔出时给出提醒，控制模式可以使用 `F1` / `F2`（`F1` 要先在系统设置里改掉默认的亮度动作）。
+  - 变更：DAC 模式首次使用时，采样率和位深默认「自动」。
+  - 修复：蓝牙接收时，含引号或括号的曲名被截断；手机上有多个播放器时可能取不到曲目信息；蓝牙手柄的摇杆和扳机范围描述有误；Kikoeru 退出时会删掉下到一半的文件；Sonata 播放只有一侧有声音的歌曲时，电平表可能不动。
+  - 提速：有线 USB 传歌实测约 13 MB/s（原来约 2 MB/s）；自适应降频按新的实测值降低多数组合的频率。
 - **v0.1.5**（2026-12-25）：
   - 新增：音效面板的风格页（磁带、黑胶、12 位采样机）、IR 卷积、耳机 Crossfeed；DAC 模式、蓝牙接收与蓝牙手柄三个应用；应用打开和退出的过渡动画；充电上限（默认关）；自适应降频（默认关）；曲库排序；无封面专辑自动生成封面；按耳机记忆蓝牙音量。
   - 变更：`MENU + START` 改为打开音效面板，悬浮控制中心改用 `MENU + SELECT`；息屏省电默认改为均衡档。
@@ -323,10 +332,10 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 ### ✨ Features
 
 - **Desktop**: five layouts (Turntable, CD Case, Cassette, Magazine, Petal) × eight palettes, now-playing bar with spinning cover, five editable home cards, quick menu, configurable `FN` / `F1` / `F2` keys.
-- **Sonata**: in-process FFmpeg decoding, USB DAC passthrough up to 384 kHz `S32_LE`, native DSD64 / 128 / 256, SoC oversampling (11 algorithms), 10-band EQ, a tube (H2) coloration stage, synced lyrics, tag editing and MTP transfer.
+- **Sonata**: in-process FFmpeg decoding, USB DAC passthrough up to 384 kHz `S32_LE`, native DSD64 / 128 / 256, SoC oversampling (11 algorithms), 10-band EQ, a tube (H2) coloration stage, synced lyrics, tag editing, MTP transfer, and CUE sheets for single-file albums (formats Sonata can play; not APE / WV).
 - **Kikoeru** (for [kikoeru-express](https://github.com/Number178/kikoeru-express)): browsing, offline downloads with resume, bilingual subtitles, sleep timer, night mode.
 - **Jellyfin**: Quick Connect or password login, server-side transcoded streaming with burned-in subtitles, offline cache, RetroArch GLSL filters.
-- **DAC mode** (in development, not yet accepted on hardware): connect a computer to the bottom USB-C port and the handheld becomes a USB sound card (44.1-384 kHz, 16 / 24 / 32-bit), played through EQ, tube, crossfeed and oversampling to the speaker, headphones or a USB DAC on the top port. adb and USB music transfer are unavailable meanwhile. Long oversampling filters add 0.4-0.8 s of delay; turn them off for video. Two more modes, "DAC + control" and "Control only", turn the buttons into media keys or a keyboard for the computer; no driver needed. The sample rate and bit depth can be fixed, or set to "Auto" to let the computer pick. Above 192 kHz, at the input or at a USB DAC, a note replaces the meters and the picture stands still, so that drawing cannot disturb the sound.
+- **DAC mode** (in development, not yet accepted on hardware): connect a computer to the bottom USB-C port and the handheld becomes a USB sound card (44.1-384 kHz, 16 / 24 / 32-bit), played through EQ, tube, crossfeed and oversampling to the speaker, headphones or a USB DAC on the top port. adb and USB music transfer are unavailable meanwhile. Long oversampling filters add 0.4-0.8 s of delay; turn them off for video. Two more modes, "DAC + control" and "Control only", turn the buttons into media keys or a keyboard for the computer; no driver needed. The sample rate and bit depth default to "Auto", so the computer picks; you can also fix them in the menu. Above 192 kHz, at the input or at a USB DAC, a note replaces the meters and the picture stands still, so that drawing cannot disturb the sound.
 - **Bluetooth receiver**: a phone plays through the handheld and its sound effects; the buttons control playback. SBC / AAC / aptX / aptX HD. Some players, such as YouTube Music, give no track information.
 - **Bluetooth gamepad**: the handheld as a wireless gamepad, keyboard or media remote, no driver needed. Tested on Windows only; it does not present itself as a standard-layout controller yet, so some pages and games show the axes differently.
 - **Sound panel (`MENU + START`)** in Sonata and Kikoeru: one colouring style at a time (tube, tape, vinyl, 12-bit sampler), EQ, headphone crossfeed, oversampling, and an impulse-response convolver. Put WAV files (16 / 24 / 32-bit integer or 32-bit float, up to about 1.5 s) in `System/bricktodap/ir/`. DSD passthrough and streams above 192 kHz are left alone.
@@ -335,9 +344,9 @@ This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBr
 
 ### 📦 Installation (stock OS overlay)
 
-Target: TrimUI Brick stock firmware. Install and restore are fully verified on `1.1.0`; on `1.1.1` the overlay is recognized and the installer entry appears in Apps.
+Target: TrimUI Brick stock firmware. Install and restore are verified on hardware with `1.1.0` and `1.1.1` (the latter with the v0.1.5 package).
 
-1. **Download** `BrickToDAP_v0.1.5_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
+1. **Download** `BrickToDAP_v0.1.6_StockOverlay.zip` from [Releases](../../releases); check it against the matching `.sha256`.
 2. **Extract to the SD card root**. You get `System/`, `Apps/` and `README_BrickToDAP.txt`; merge them with existing folders.
 3. **Run the installer**: boot the stock UI and run **"Install BrickToDAP"** from Apps.
    - Amber LED = installing; green = done, the device reboots into BrickToDAP after about 2 s.
@@ -346,7 +355,7 @@ Target: TrimUI Brick stock firmware. Install and restore are fully verified on `
 
 **Back to the stock UI**: hold `L2 + R2` at power-on for one boot, or use All Apps → **"Restore Stock UI"** and reboot.
 
-**Upgrading**: extract the new overlay on top. Your desktop theme, home cards, app settings and server configs are kept. Coming from v0.1.1 or earlier, run the installer once more (the boot wrapper changed).
+**Upgrading**: extract the new overlay on top. Your desktop theme, home cards, app settings and server configs are kept. Coming from v0.1.1 or earlier, run the installer once more (the boot wrapper changed). Coming from v0.1.5: if you ever changed a DAC mode setting, set its sample rate and bit depth to "Auto"; if you used the Bluetooth gamepad, remove the pairing on the computer and pair again.
 
 ### 🎚️ Setting up the apps
 
@@ -381,18 +390,27 @@ docker run --rm -v "$PWD:/work" \
 
 The first build downloads and compiles zlib, the FFmpeg decoder libraries, libsoxr and r8brain into `build/deps/`. Two sets of large binaries are not tracked and are only warned about if missing: a static arm64 `ffmpeg` at `build/assets/kikoeru/ffmpeg` (or `KIKOERU_FFMPEG`), and the official static arm64 `tailscale` / `tailscaled` in `daemons/tailscale/pkg/bin/`.
 
-### ⚠️ Known issues (v0.1.5)
+### ⚠️ Known issues (v0.1.6)
 
-- The installer has no on-screen progress; it reports through the LED and `install.log` only.
+- The installer has no on-screen progress; it reports through the LED and `install.log` only. In tests on firmware 1.1.1 no LED colour change was seen, so go by the automatic reboot and `install.log`.
 - SD cards with a stale GPT header are not mounted by the stock OS.
+- During USB music transfer, writes are held in memory first. Turn USB transfer off on the handheld before unplugging, removing the card or powering off, or the last files may be incomplete.
+- Download queues keep at most 16 failed entries, and the oldest ones stay. The Jellyfin queue does not record the server address: clear it before switching servers.
 - Jellyfin follows the global palette only; it has no layout themes yet.
 - When Sonata sends 24/32-bit PCM at 352.8 kHz or above to a USB DAC, you may hear small dropouts while the Now Playing page is animating. Use DSD output, or ×4 or lower.
-- DSD256 with a SoXR filter used to drop out constantly. After a fix, a short screen-on test had no dropouts, but screen-off playback, long sessions and other USB DACs are not fully tested. If you hear dropouts, pick another filter.
+- DSD256 with a SoXR filter: in screen-on and screen-off tests a few dropouts were counted in the first seconds of playback and none after that. Tested with one USB DAC only.
 - Bluetooth volume memory was tested with one headphone (WF-1000XM4) only. Not tested: changing the volume on the headphone, a second headphone, switching to and from a USB DAC, reconnecting after a reboot, software volume mode.
-- Not fully tested on hardware: the IR convolver in DAC mode; the new styles and the convolver in Kikoeru; long sessions with adaptive clocking; long deep sleep while charging.
+- DAC control mode: `F1` is the brightness key by default and is not sent to the computer. Give `F1` another action in Settings first.
+- Not tested on hardware: downloads in Jellyfin and Sonata; resuming Kikoeru downloads after a device reboot or a network loss; unusual track titles, several players and playback control with the Bluetooth receiver; gamepad sticks and triggers after pairing again; `F1` / `F2` in DAC control mode; installing this version's package.
+- Not fully tested on hardware: the IR convolver in DAC mode; the new styles and the convolver in Kikoeru; long sessions with adaptive clocking; long deep sleep while charging; other USB DAC models.
 
 ### 📝 Changelog
 
+- **v0.1.6** (2026-12-26):
+  - Added: CUE sheets for single-file albums in Sonata; download queues in Kikoeru, Jellyfin and Sonata survive a restart and continue by themselves; DAC mode tells you when the computer or a USB DAC is disconnected, and its control modes use `F1` / `F2` (`F1` needs another action in Settings first; its default is brightness).
+  - Changed: DAC mode starts with sample rate and bit depth on "Auto" when it has no saved settings.
+  - Fixed: with the Bluetooth receiver, titles with quotes or brackets were cut off, and track information could be missing with several players on the phone; the gamepad described its stick and trigger range wrongly; Kikoeru deleted a half-finished file on exit; Sonata's level meters could stay still when only one side has sound.
+  - Faster: wired USB music transfer measured about 13 MB/s (about 2 MB/s before); adaptive clocking uses lower clocks for most combinations, based on new measurements.
 - **v0.1.5** (2026-12-25):
   - Added: style page (tape, vinyl, 12-bit sampler), IR convolver and headphone crossfeed; three new apps: DAC mode, Bluetooth receiver and Bluetooth gamepad; app launch and exit transitions; charge limit (off by default); adaptive clocking (off by default); library sorting; generated covers for albums without one; Bluetooth volume remembered per headphone.
   - Changed: `MENU + START` now opens the sound panel and the control center moved to `MENU + SELECT`; the screen-off power saving default is now Balanced.

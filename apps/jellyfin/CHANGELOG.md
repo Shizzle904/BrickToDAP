@@ -2,6 +2,11 @@
 
 All notable changes to `JellyfinBrick` are documented in this file.
 
+## Monorepo v0.1.6 (2026-12-26)
+
+### Added
+- 下载队列写入 `queue.json`（不含账号和令牌），登录后自动继续；直接下载从断点续传，转码下载从头开始。失败记录最多保留 16 条；队列不记录服务器地址。Jellyfin 的下载还没有在掌机上测过。
+
 ## Monorepo v0.1.5 (2026-12-25)
 
 ### Added

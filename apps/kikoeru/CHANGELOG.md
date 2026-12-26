@@ -3,6 +3,14 @@
 All notable changes to **KikoeruBrick** are documented in this file.  
 This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 
+## Monorepo v0.1.6 (2026-12-26)
+
+### Added
+- 下载队列写入 `queue.json`（不含账号和令牌），重启应用后自动继续未完成的任务。失败记录最多保留 16 条。
+
+### Fixed
+- 退出应用时保留下到一半的 `.part`，下次从断点续传；主动取消仍会删除。
+
 ## Monorepo v0.1.5 (2026-12-25)
 
 ### Added
