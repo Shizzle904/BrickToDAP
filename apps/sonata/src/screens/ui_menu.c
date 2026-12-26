@@ -878,7 +878,9 @@ static void pick_press(int bt) {
         if (pick_sel == 0) {
             plname_open(tgt, scr);
         } else {
-            int r = pl_add_path(pick_sel - 1, g_songs[tgt].path);
+            char skey[560];
+            song_stable_key(&g_songs[tgt], skey, sizeof(skey));
+            int r = pl_add_path(pick_sel - 1, skey);
             char m[160];
             if (r > 0) {
                 pl_save();

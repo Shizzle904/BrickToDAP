@@ -190,7 +190,7 @@ extern char          q_pl_name[64], rs_pl_name[64];
 extern char          q_folder_dir[512], rs_folder_dir[512];
 extern int           rs_valid, rs_kind, rs_shuffle, rs_repeat;
 extern double        rs_pos;
-extern char          rs_path[512];
+extern char          rs_path[560];
 extern Uint32        last_input;
 extern int           usb_on, usb_dirty;
 extern int           g_usb_toggling;

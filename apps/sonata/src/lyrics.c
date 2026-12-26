@@ -367,6 +367,64 @@ int lyrics_load_for_song(const char *audio_path, Lyrics *out) {
     return -1;
 }
 
+static int try_load_lrc_path(const char *base_path, Lyrics *out) {
+    static const char *const EXTS[2] = { ".lrc", ".LRC" };
+    char lrc_path[640];
+    for (int i = 0; i < 2; i++) {
+        if (snprintf(lrc_path, sizeof(lrc_path), "%s%s", base_path, EXTS[i]) >= (int)sizeof(lrc_path)) continue;
+        char *txt = read_text_file(lrc_path);
+        if (txt) {
+            int rc = parse_lrc_text(txt, "LRC", out);
+            free(txt);
+            if (rc == 0) return 0;
+        }
+    }
+    return -1;
+}
+
+int lyrics_load_for_entry(const Song *song, Lyrics *out) {
+    lyrics_free(out);
+    if (!song || !song->path[0]) return -1;
+    if (!song_is_cue(song)) return lyrics_load_for_song(song->path, out);
+
+    /* CUE virtual track: match per-track sidecar .lrc in priority order without loading
+     * an unrelated full-disc .lrc that shares the image file stem. */
+    const char *sl = strrchr(song->path, '/');
+    char dir[512] = ".";
+    const char *fname = sl ? sl + 1 : song->path;
+    if (sl && sl > song->path) {
+        size_t dlen = (size_t)(sl - song->path);
+        if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1;
+        memcpy(dir, song->path, dlen);
+        dir[dlen] = '\0';
+    } else if (sl == song->path) {
+        snprintf(dir, sizeof(dir), "/");
+    }
+
+    char stem[256];
+    const char *dot = strrchr(fname, '.');
+    size_t stlen = dot ? (size_t)(dot - fname) : strlen(fname);
+    if (stlen >= sizeof(stem)) stlen = sizeof(stem) - 1;
+    memcpy(stem, fname, stlen);
+    stem[stlen] = '\0';
+
+    char cand[620];
+    if (song->title[0]) {
+        if (snprintf(cand, sizeof(cand), "%s/%02u - %s", dir, (unsigned)song->cue_track, song->title) < (int)sizeof(cand) &&
+            try_load_lrc_path(cand, out) == 0) return 0;
+        if (snprintf(cand, sizeof(cand), "%s/%02u. %s", dir, (unsigned)song->cue_track, song->title) < (int)sizeof(cand) &&
+            try_load_lrc_path(cand, out) == 0) return 0;
+        if (snprintf(cand, sizeof(cand), "%s/%s", dir, song->title) < (int)sizeof(cand) &&
+            try_load_lrc_path(cand, out) == 0) return 0;
+    }
+    if (stem[0] &&
+        snprintf(cand, sizeof(cand), "%s/%s - %02u", dir, stem, (unsigned)song->cue_track) < (int)sizeof(cand) &&
+        try_load_lrc_path(cand, out) == 0) {
+        return 0;
+    }
+    return -1;
+}
+
 int lyrics_find_index(const Lyrics *l, double t_sec) {
     if (!l || !l->lines || l->count <= 0) return -1;
     if (!l->synced) return 0;

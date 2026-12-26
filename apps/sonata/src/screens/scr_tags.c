@@ -5,7 +5,7 @@
 
 /* ---------- tag editor (MENU on Now Playing or song list) ---------- */
 static Tags tg;
-static int tag_sel, tag_edit, tag_song = -1, tag_err, tag_ret_scr = SCR_NOW;
+static int tag_sel, tag_edit, tag_song = -1, tag_err, tag_readonly, tag_ret_scr = SCR_NOW;
 static Kbd tagkb;
 static char tag_msg[200];
 
@@ -40,7 +40,20 @@ void tags_open_song(int song) {
     tag_edit = 0;
     tag_msg[0] = 0;
     tag_err = 0;
+    tag_readonly = 0;
     tag_ret_scr = (scr == SCR_TAGS) ? SCR_NOW : scr;
+    if (song_is_cue(&g_songs[tag_song])) {
+        memset(&tg, 0, sizeof tg);
+        snprintf(tg.title, sizeof tg.title, "%s", g_songs[tag_song].title);
+        snprintf(tg.artist, sizeof tg.artist, "%s", g_songs[tag_song].artist);
+        snprintf(tg.album, sizeof tg.album, "%s", g_songs[tag_song].album);
+        snprintf(tg.albumartist, sizeof tg.albumartist, "%s", g_songs[tag_song].albumartist);
+        snprintf(tg.track, sizeof tg.track, "%02u", (unsigned)g_songs[tag_song].cue_track);
+        snprintf(tag_msg, sizeof tag_msg, "%s", TR("CUE 分轨为只读，不支持直接改写整轨音频标签", "CUE tracks are read-only; cannot rewrite full-disc image tags"));
+        tag_readonly = 1;
+        scr = SCR_TAGS;
+        return;
+    }
     if (tags_read(g_songs[tag_song].path, &tg) != 0) {
         memset(&tg, 0, sizeof tg);
         snprintf(tag_msg, sizeof tag_msg, "%s", TR("无法读取此文件的标签", "Couldn't read the tags of this file"));
@@ -91,8 +104,10 @@ void draw_tags(void) {
         draw_text(F_M, tag_msg, W / 2, H - S(92), W - S(80), 1,
                   tag_err ? (SDL_Color){ 255, 110, 110, 255 } : ACCENT);
     }
-    draw_footer(TR("A 编辑   上下 选择   B 返回   (将直接修改原音频文件)",
-                   "A Edit   Up/Down Choose   B Back   (changes the song's file)"));
+    draw_footer(tag_readonly
+                    ? TR("上下 浏览   B 返回   (CUE 分轨只读)", "Up/Down Browse   B Back   (CUE track read-only)")
+                    : TR("A 编辑   上下 选择   B 返回   (将直接修改原音频文件)",
+                         "A Edit   Up/Down Choose   B Back   (changes the song's file)"));
     draw_title_header(TR("编辑歌曲标签", "Edit tags"), fname ? fname + 1 : "");
 }
 
@@ -137,7 +152,7 @@ void tags_save_finish(void) {
 }
 
 static void tags_save(void) {
-    if (g_tag_saving || tag_song < 0 || tag_song >= g_nsongs) return;
+    if (tag_readonly || g_tag_saving || tag_song < 0 || tag_song >= g_nsongs) return;
     g_tag_saving = 1;
     g_tag_save_rc = -1;
     g_tag_save_err[0] = '\0';
@@ -170,12 +185,20 @@ void tags_press(int bt) {
     case BT_B:    scr = tag_ret_scr; break;
     case BT_A:
         if (tag_sel < 7) {
+            if (tag_readonly) {
+                ui_toast(TR("CUE 分轨为只读，不可编辑", "CUE track is read-only"));
+                break;
+            }
             memset(&tagkb, 0, sizeof tagkb);
             snprintf(tagkb.text, sizeof tagkb.text, "%s", tag_field(tag_sel));
             tagkb.cur = (int)strlen(tagkb.text);
             tag_edit = 1;
             tag_msg[0] = 0;
         } else if (tag_sel == 7) {
+            if (tag_readonly) {
+                ui_toast(TR("CUE 分轨为只读，不可保存", "CUE track is read-only"));
+                break;
+            }
             tags_save();
         } else {
             scr = tag_ret_scr;

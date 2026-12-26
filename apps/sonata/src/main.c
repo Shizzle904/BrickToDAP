@@ -58,7 +58,7 @@ char          q_pl_name[64], rs_pl_name[64];
 char          q_folder_dir[512], rs_folder_dir[512];
 int           rs_valid = 0, rs_kind = 0, rs_shuffle = 0, rs_repeat = 0;
 double        rs_pos = 0.0;
-char          rs_path[512];
+char          rs_path[560];
 Uint32        last_input = 0;
 int           usb_on = 0, usb_dirty = 0;
 int           g_usb_toggling = 0;

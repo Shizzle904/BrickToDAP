@@ -178,7 +178,8 @@ int fav_toggle_song(int song) {
             pi = 0;
         }
     }
-    const char *path = g_songs[song].path;
+    char path[560];
+    song_stable_key(&g_songs[song], path, sizeof(path));
     for (int j = 0; j < pls[pi].n; j++) {
         if (!strcmp(pls[pi].p[j], path)) {
             pl_remove_at(pi, j);

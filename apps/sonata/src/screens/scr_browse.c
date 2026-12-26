@@ -743,7 +743,11 @@ void plname_press(int bt) {
     if (!name[0]) { ui_toast(TR("请先输入歌单名称", "Type a name first")); return; }
     int pi = pl_new(name);
     if (pi < 0) { ui_toast(TR("创建歌单失败", "Couldn't create the playlist")); scr = plname_ret; return; }
-    if (plname_song >= 0) pl_add_path(pi, g_songs[plname_song].path);
+    if (plname_song >= 0) {
+        char skey[560];
+        song_stable_key(&g_songs[plname_song], skey, sizeof(skey));
+        pl_add_path(pi, skey);
+    }
     pl_save();
     char m[160]; snprintf(m, sizeof m, plname_song >= 0 ? TR("已创建「%s」并加入当前歌曲", "Created \"%s\" and added the song") : TR("已创建「%s」", "Created \"%s\""), name); ui_toast(m);
     scr = plname_ret;

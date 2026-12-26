@@ -109,17 +109,51 @@ static int cmp_album_idx(const void *a, const void *b) {
 
 static int cmp_by_path(const void *a, const void *b) {
     int x = *(const int *)a, y = *(const int *)b;
-    return strcmp(g_songs[x].path, g_songs[y].path);
+    int c = strcmp(g_songs[x].path, g_songs[y].path);
+    if (c) return c;
+    return (int)g_songs[x].cue_track - (int)g_songs[y].cue_track;
 }
 
 static int cmp_path_key(const void *key, const void *elem) {
     return strcmp((const char *)key, g_songs[*(const int *)elem].path);
 }
 
+static int parse_cue_key(const char *key, char *base, size_t base_sz, uint16_t *out_track) {
+    const char *tag = strrchr(key, '#');
+    if (!tag || tag[1] != 'T' || !isdigit((unsigned char)tag[2])) return 0;
+    const char *d = tag + 2;
+    while (isdigit((unsigned char)*d)) d++;
+    if (*d != '\0') return 0;
+    long tno = strtol(tag + 2, NULL, 10);
+    if (tno < 1 || tno > 99) return 0;
+    size_t blen = (size_t)(tag - key);
+    if (blen == 0 || blen >= base_sz) return 0;
+    memcpy(base, key, blen);
+    base[blen] = '\0';
+    *out_track = (uint16_t)tno;
+    return 1;
+}
+
 int browse_find_song_by_path(const char *path) {
     if (!path || !path[0] || !g_by_path || g_nsongs <= 0) return -1;
-    const int *hit = bsearch(path, g_by_path, (size_t)g_nsongs, sizeof(int), cmp_path_key);
-    return hit ? *hit : -1;
+    char base[512];
+    uint16_t want_track = 0;
+    int is_cue_key = parse_cue_key(path, base, sizeof(base), &want_track);
+    const char *lookup = is_cue_key ? base : path;
+    const int *hit = bsearch(lookup, g_by_path, (size_t)g_nsongs, sizeof(int), cmp_path_key);
+    if (!hit) return -1;
+    int pos = (int)(hit - g_by_path);
+    while (pos > 0 && strcmp(g_songs[g_by_path[pos - 1]].path, lookup) == 0) pos--;
+    int first = g_by_path[pos];
+    for (int i = pos; i < g_nsongs && strcmp(g_songs[g_by_path[i]].path, lookup) == 0; i++) {
+        int idx = g_by_path[i];
+        if (is_cue_key) {
+            if (g_songs[idx].cue_track == want_track) return idx;
+        } else {
+            if (g_songs[idx].cue_track == 0) return idx;
+        }
+    }
+    return is_cue_key ? -1 : first;
 }
 
 static void build_artists(void) {

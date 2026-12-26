@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "engine_internal.h"
+#include "library/cue_parser.h"
 #include "library.h"
 #include "tube_h2.h"
 #include "crossfeed.h"
@@ -13,6 +14,7 @@
 #include "style_fx.h"
 #include "bi_sound.h"
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -522,12 +524,14 @@ static void format_codec_name(const AVCodec *codec, const AVFormatContext *fc, c
 }
 
 /* returns 1 = finished normally, 0 = aborted (new request/reopen), -1 = failed to open */
-static int decode_track(int gen, int pos, double seek, int exact,
+static int decode_track(int gen, int *io_pos, double seek, int exact,
                         AVPacket *pkt, AVFrame *fr,
                         uint8_t **buf, int *bufcap,
                         float **os_buf, int *os_cap) {
     char path[512];
+    int pos = *io_pos;
     int song;
+    Song cur_song;
     EngineAudioConfig local_cfg;
     int cur_rate, cur_hw_bits, prev_is_dop, prev_is_native_dsd;
     unsigned int cur_native_dsd_fmt;
@@ -540,7 +544,7 @@ static int decode_track(int gen, int pos, double seek, int exact,
     const AVCodec *codec = NULL;
     AVChannelLayout outl;
     int si, result = -1;
-    double dur;
+    double dur, file_dur = 0.0, start_s = 0.0, phys_seek = 0.0;
 
     pthread_mutex_lock(&g_eng.mu);
     if (pos >= g_eng.norder || g_eng.order[pos] >= g_nsongs ||
@@ -549,7 +553,8 @@ static int decode_track(int gen, int pos, double seek, int exact,
         return 0;
     }
     song = g_eng.order[pos];
-    snprintf(path, sizeof(path), "%s", g_songs[song].path);
+    cur_song = g_songs[song];
+    snprintf(path, sizeof(path), "%s", cur_song.path);
     local_cfg = g_eng.audio_cfg;
     cur_rate = g_eng.out_rate;
     cur_fmt = g_eng.out_format;
@@ -695,21 +700,27 @@ static int decode_track(int gen, int pos, double seek, int exact,
         goto end;
     }
 
-    dur = fc->duration > 0 ? fc->duration / (double)AV_TIME_BASE : 0;
+    file_dur = fc->duration > 0 ? fc->duration / (double)AV_TIME_BASE : 0.0;
+    start_s = song_is_cue(&cur_song) ? (double)cur_song.cue_start_ms / 1000.0 : 0.0;
+    phys_seek = start_s + (seek > 0.0 ? seek : 0.0);
+    dur = cue_track_duration(&cur_song, file_dur);
+
     SeekTrim sk;
     memset(&sk, 0, sizeof sk);
-    if (seek > 0) {
-        av_seek_frame(fc, -1, (int64_t)(seek * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+    if (phys_seek > 0.0) {
+        av_seek_frame(fc, -1, (int64_t)(phys_seek * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
         avcodec_flush_buffers(cc);
     }
-    if (exact) {
-        /* Declicked re-render: start exactly at `seek`, after the kept, faded-out old audio */
-        sk.pending = seek > 0;
-        sk.target = seek;
+    if (exact || (song_is_cue(&cur_song) && phys_seek > 0.0)) {
+        /* Exact sample start: re-render declick or CUE virtual track boundary */
+        sk.pending = phys_seek > 0.0;
+        sk.target = phys_seek;
         sk.tb = fc->streams[si]->time_base;
         sk.rate = swr_out_rate;
-        sk.fade_len = swr_out_rate * TUBE_FADE_IN_MS / 1000;
-        if (sk.fade_len < 1) sk.fade_len = 1;
+        if (exact) {
+            sk.fade_len = swr_out_rate * TUBE_FADE_IN_MS / 1000;
+            if (sk.fade_len < 1) sk.fade_len = 1;
+        }
     }
 
     Mark mk;
@@ -777,13 +788,91 @@ static int decode_track(int gen, int pos, double seek, int exact,
 
     if (!ring_push_mark(gen, &mk)) { result = 0; goto end; }
 
+    /* Sample-accurate end boundary for CUE virtual tracks (-1 = decode to EOF). */
+    int64_t track_emitted = 0;
+    int64_t track_limit = -1;
+    if (song_is_cue(&cur_song) && cur_song.cue_end_ms > cur_song.cue_start_ms) {
+        double rem_s = (double)cur_song.cue_end_ms / 1000.0 - phys_seek;
+        track_limit = rem_s > 0.0 ? (int64_t)llround(rem_s * (double)swr_out_rate) : 0;
+    }
+    int cue_ended = 0;
+
     result = 1;
-    while (result == 1 && av_read_frame(fc, pkt) >= 0) {
+    while (result == 1 && !cue_ended && av_read_frame(fc, pkt) >= 0) {
         if (pkt->stream_index == si && avcodec_send_packet(cc, pkt) >= 0) {
-            while (avcodec_receive_frame(cc, fr) >= 0) {
-                if (!emit(gen, swr, cc, fr, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) {
-                    result = 0;
-                    break;
+            while (result == 1 && !cue_ended && avcodec_receive_frame(cc, fr) >= 0) {
+                seek_trim_frame(&sk, fr);
+                int64_t delay = swr_get_delay(swr, cc->sample_rate);
+                int n_in = fr->nb_samples;
+                int need = (int)av_rescale_rnd(delay + n_in, swr_out_rate, cc->sample_rate, AV_ROUND_UP) + 64;
+                if (need > *bufcap) {
+                    uint8_t *nb = realloc(*buf, (size_t)need * (size_t)RING_BPF);
+                    if (!nb) { result = 0; av_frame_unref(fr); break; }
+                    *buf = nb;
+                    *bufcap = need;
+                }
+                uint8_t *o[1] = { *buf };
+                int n = swr_convert(swr, o, need, (const uint8_t **)fr->extended_data, n_in);
+                if (n > 0) {
+                    float *ptr = (float *)*buf;
+                    n = seek_trim_apply(&sk, ptr, n);
+                    while (n > 0 && result == 1 && !cue_ended) {
+                        int take = n;
+                        int hit_end = 0;
+                        if (track_limit >= 0 && track_emitted + n >= track_limit) {
+                            int64_t left = track_limit - track_emitted;
+                            take = left > 0 ? (int)left : 0;
+                            hit_end = 1;
+                        }
+                        if (take > 0) {
+                            int m = tube_track_render(&tt, ptr, take);
+                            style_track_render(ptr, m);
+                            xf_track_render(tt.live, tt.out_rate, ptr, m);
+                            m = ir_track_render(ptr, m);
+                            seek_fade_apply(&sk, ptr, m);
+                            if (!emit_pcm(gen, ptr, m, os, os_buf, os_cap, dop_pre_gain)) {
+                                result = 0;
+                                break;
+                            }
+                            track_emitted += take;
+                            ptr += (size_t)take * 2u;
+                            n -= take;
+                        }
+                        if (hit_end) {
+                            /* Zero-Reopen Gapless transition for adjacent tracks in the same physical file. */
+                            int switched = 0;
+                            pthread_mutex_lock(&g_eng.mu);
+                            if (gen == g_eng.generation && !g_eng.quit && !g_eng.audio_reopening) {
+                                int np = engine_next_pos_locked(*io_pos);
+                                if (np >= 0 && np < g_eng.norder && g_eng.order[np] < g_nsongs) {
+                                    const Song *nsg = &g_songs[g_eng.order[np]];
+                                    if (cue_can_gapless_continue(&cur_song, nsg, g_eng.repeat_mode, g_eng.sleep_stop_mode != 0)) {
+                                        *io_pos = np;
+                                        g_eng.dec_pos = np;
+                                        song = g_eng.order[np];
+                                        cur_song = *nsg;
+                                        switched = 1;
+                                    }
+                                }
+                            }
+                            pthread_mutex_unlock(&g_eng.mu);
+                            if (switched) {
+                                mk.song = song;
+                                mk.dur = cue_track_duration(&cur_song, file_dur);
+                                mk.offset = 0.0;
+                                if (!ring_push_mark(gen, &mk)) { result = 0; break; }
+                                track_emitted = 0;
+                                if (cur_song.cue_end_ms > cur_song.cue_start_ms) {
+                                    double next_dur_s = (double)(cur_song.cue_end_ms - cur_song.cue_start_ms) / 1000.0;
+                                    track_limit = (int64_t)llround(next_dur_s * (double)swr_out_rate);
+                                } else {
+                                    track_limit = -1;
+                                }
+                            } else {
+                                cue_ended = 1;
+                            }
+                        }
+                    }
                 }
                 av_frame_unref(fr);
             }
@@ -796,12 +885,14 @@ static int decode_track(int gen, int pos, double seek, int exact,
         }
     }
     if (result == 1) {
-        avcodec_send_packet(cc, NULL);
-        while (result == 1 && avcodec_receive_frame(cc, fr) >= 0) {
-            if (!emit(gen, swr, cc, fr, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) result = 0;
-            av_frame_unref(fr);
+        if (!cue_ended) {
+            avcodec_send_packet(cc, NULL);
+            while (result == 1 && avcodec_receive_frame(cc, fr) >= 0) {
+                if (!emit(gen, swr, cc, fr, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) result = 0;
+                av_frame_unref(fr);
+            }
+            if (result == 1 && !emit(gen, swr, cc, NULL, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) result = 0;
         }
-        if (result == 1 && !emit(gen, swr, cc, NULL, buf, bufcap, swr_out_rate, os, os_buf, os_cap, dop_pre_gain, &tt, &sk)) result = 0;
         if (result == 1 && !tube_track_flush(gen, &tt, os, os_buf, os_cap)) result = 0;
         if (result == 1 && !ir_track_flush(gen, os, os_buf, os_cap)) result = 0;
         if (result == 1 && os) {
@@ -866,7 +957,7 @@ void *decoder_main(void *arg) {
             g_eng.dec_pos = pos;
             pthread_mutex_unlock(&g_eng.mu);
 
-            int r = decode_track(gen, pos, seek, exact, pkt, fr, &buf, &bufcap, &os_buf, &os_cap);
+            int r = decode_track(gen, &pos, seek, exact, pkt, fr, &buf, &bufcap, &os_buf, &os_cap);
             seek = 0;
             exact = 0;
             if (r == 0) break;

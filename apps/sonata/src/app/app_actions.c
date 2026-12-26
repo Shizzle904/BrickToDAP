@@ -500,7 +500,7 @@ void lyrics_sync_for_song(int song) {
     g_lrc_manual_until = 0;
     g_lrc_offset = 0.0f;
     if (song >= 0 && song < g_nsongs) {
-        lyrics_load_for_song(g_songs[song].path, &g_lrc);
+        lyrics_load_for_entry(&g_songs[song], &g_lrc);
     }
 }
 

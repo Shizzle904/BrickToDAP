@@ -340,8 +340,10 @@ void resume_save(void) {
     FILE *f = fopen("resume.cfg.tmp", "w");
     if (!f) return;
     double pos = sn.dur > 0 && sn.elapsed > sn.dur - 3.0 ? 0.0 : sn.elapsed;      /* nearly finished: start that song over */
+    char key[560];
+    song_stable_key(&g_songs[sn.song], key, sizeof(key));
     fprintf(f, "kind=%d\nshuffle=%d\nrepeat=%d\npos=%.1f\npath=%s\nplaylist=%s\nfolder=%s\n",
-            q_kind ? q_kind : 1, sn.shuffle, sn.repeat, pos, g_songs[sn.song].path,
+            q_kind ? q_kind : 1, sn.shuffle, sn.repeat, pos, key,
             (q_kind == 4) ? q_pl_name : "",
             (q_kind == 5) ? q_folder_dir : "");
     bi_file_commit(f, "resume.cfg.tmp", "resume.cfg");
