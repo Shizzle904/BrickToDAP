@@ -297,6 +297,7 @@ static void process_cue_file(const char *cue_path) {
         const CueTrack *t = &sheet.tracks[i];
         char audio_path[512];
         if (cue_resolve_audio_path(cue_path, t->file, audio_path, sizeof(audio_path)) != 0) continue;
+        if (!ext_ok(audio_path)) continue;          /* no decoder for it (APE, WavPack, ...) */
         struct stat st;
         if (stat(audio_path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         /* Skip physical audio image already expanded by an earlier valid CUE sheet. */

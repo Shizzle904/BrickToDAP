@@ -604,7 +604,7 @@ static int find_in_dir_ci(const char *dir, const char *target_name, char *out, s
 
 static int find_by_stem_fallback(const char *dir, const char *stem, char *out, size_t out_sz) {
     static const char *const k_exts[] = {
-        "flac", "wav", "ape", "wv", "m4a", "mp3", "ogg", "opus", NULL
+        "flac", "wav", "m4a", "mp3", "ogg", "opus", NULL
     };
     if (!stem || !stem[0]) return -1;
     char cand[300];

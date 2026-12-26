@@ -304,12 +304,54 @@ static void test_lib_scan_integration(void) {
     unlink(img); unlink(dup_cue); unlink(first_bad); unlink(mp3); unlink(bad_img); unlink(bad_cue); unlink(cache); rmdir(dir);
 }
 
+/* Sonata has no APE / WavPack decoder: such images must not turn into unplayable CUE tracks. */
+static void test_unsupported_image(void) {
+    char dir[] = "/tmp/test_cue_ape_XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+
+    char ape[160], ape_cue[160], wv[160], wv_cue[160], both_ape[160], both_m4a[160], both_cue[160], cache[160];
+    snprintf(ape, sizeof(ape), "%s/Monkey.ape", dir);
+    snprintf(ape_cue, sizeof(ape_cue), "%s/Monkey.cue", dir);
+    snprintf(wv, sizeof(wv), "%s/Pack.wv", dir);
+    snprintf(wv_cue, sizeof(wv_cue), "%s/Pack.cue", dir);
+    snprintf(both_ape, sizeof(both_ape), "%s/Both.ape", dir);
+    snprintf(both_m4a, sizeof(both_m4a), "%s/Both.m4a", dir);
+    snprintf(both_cue, sizeof(both_cue), "%s/Both.cue", dir);
+    snprintf(cache, sizeof(cache), "%s/library.tsv", dir);
+
+#define TWO_TRACKS(file) "FILE \"" file "\" WAVE\n" \
+    "  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n" \
+    "  TRACK 02 AUDIO\n    INDEX 01 02:00:00\n"
+    write_text(ape, "apebytes");
+    write_text(ape_cue, TWO_TRACKS("Monkey.ape"));
+    write_text(wv, "wvbytes");
+    write_text(wv_cue, TWO_TRACKS("Pack.wav"));        /* stem fallback must not pick .wv */
+    write_text(both_ape, "apebytes");
+    write_text(both_m4a, "m4abytes");
+    write_text(both_cue, TWO_TRACKS("Both.wav"));      /* fallback skips .ape, takes .m4a */
+#undef TWO_TRACKS
+
+    /* Only the two tracks of Both.m4a; APE / WV stay invisible, as before CUE support. */
+    assert(lib_scan(dir, cache, NULL) == 2);
+    browse_free();
+    browse_build();
+    char k[560];
+    snprintf(k, sizeof(k), "%s#T02", both_m4a);
+    assert(browse_find_song_by_path(k) >= 0);
+
+    browse_free();
+    free(g_songs); g_songs = NULL; g_nsongs = 0;
+    unlink(ape); unlink(ape_cue); unlink(wv); unlink(wv_cue);
+    unlink(both_ape); unlink(both_m4a); unlink(both_cue); unlink(cache); rmdir(dir);
+}
+
 int main(void) {
     test_time_ms();
     test_parse_buffer();
     test_encodings();
     test_resolve_and_gapless();
     test_lib_scan_integration();
+    test_unsupported_image();
     puts("test_cue: OK");
     return 0;
 }
