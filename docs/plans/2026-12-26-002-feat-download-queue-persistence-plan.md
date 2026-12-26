@@ -1,7 +1,7 @@
 # Kikoeru / Jellyfin / Sonata 下载队列持久化与跨重启续传详细设计方案
 
 - **目标模块**：`apps/kikoeru`、`apps/jellyfin`、`apps/sonata`、`libs/brick_ipc`（复用 `bi_file_commit` / `cJSON`）
-- **基线版本**：Gitea `main`（`7222f11`，v0.1.5 之后；对应 [数据库审计报告.md](../数据库审计报告.md) 发现项 F-08）
+- **基线版本**：Gitea `main`（`7222f11`，v0.1.5 之后）
 - **硬件与存储约束**：TrimUI Brick（1 GB RAM、FAT32 SD 卡以 `sync` 挂载、断电敏感、`<= GLIBC_2.27`）
 - **安全红线**：队列持久化文件绝不保存任何密码、JWT、Jellyfin AccessToken 或会话密钥。
 
