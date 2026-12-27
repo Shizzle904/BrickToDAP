@@ -48,6 +48,7 @@ OsFilter      g_os_filter = OS_FLT_SOXR_LIN;
 OsMult        g_os_mult = OS_MULT_4X;
 OsDsdMode     g_os_dsd_mode = OS_DSD_MODE_NATIVE;
 int           g_os_headroom = OS_HR_TRUE_PEAK;
+int           g_os_avoid_352k = 0;
 int           g_bt_gain_mode = 0;
 UsbDacDetail  g_dac_detail;
 int           g_dac_detail_scroll = 0;

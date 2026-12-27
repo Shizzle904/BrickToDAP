@@ -18,7 +18,7 @@ typedef struct {
     int          connected;      /* a computer has configured the device */
     int          receiving;
     int          in_rate, in_bits;
-    int          out_ok, out_rate, out_bits;
+    int          out_ok, out_rate, out_bits, swr_rate;
     int          headphones;
     int          dac_present;    /* a USB DAC is on the top port, in use or not */
     BiAudioRoute route;          /* BI_ROUTE_USB or BI_ROUTE_BUILTIN */

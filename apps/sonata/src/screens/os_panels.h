@@ -17,6 +17,7 @@ void os_ui_step_engine(int dir);
 void os_ui_step_filter(int dir);
 void os_ui_recheck_tier(void);           /* re-open the warning for the combo in use */
 void os_ui_set_mult(OsMult m);
+void os_ui_set_avoid_352k(int on);
 void os_ui_set_headroom(OsHeadroomMode m);
 void os_ui_set_dsd_mode(OsDsdMode m);
 

@@ -63,8 +63,9 @@ void device_plan_audio(int src_rate, const EngineAudioConfig *cfg, OsPlan *out_p
     unsigned int eff_mask = cfg->hi_res_32bit ? cfg->dac_fmt_mask : ENGINE_DAC_FMT_S16;
     if (!allow_dsd) eff_mask &= (ENGINE_DAC_FMT_S16 | ENGINE_DAC_FMT_S24 | ENGINE_DAC_FMT_S32);
     int eff_dsd_osr = (allow_dsd && cfg->hi_res_32bit) ? cfg->max_native_dsd_osr : 0;
-    os_plan_target_v2(src_rate, req_out, cfg->oversample_filter,
+    os_plan_target_v3(src_rate, req_out, cfg->oversample_filter,
                       cfg->oversample_mult, cfg->oversample_dsd_mode,
+                      cfg->oversample_avoid_352k,
                       cfg->supported_rates, cfg->num_supported_rates,
                       eff_mask, eff_dsd_osr, cfg->sw_vol_fallback,
                       cfg->native_rate, DEFAULT_OUT_RATE, out_plan);
@@ -478,6 +479,7 @@ void engine_get_audio_info(EngineAudioInfo *out) {
     out->card_index = (g_eng.audio_cfg.out_route != ENGINE_ROUTE_DMIX && g_eng.audio_cfg.card_index >= 0)
                       ? g_eng.audio_cfg.card_index : 0;
     out->sample_rate = g_eng.out_rate;
+    out->swr_rate = g_eng.cur_valid ? g_eng.cur.swr_rate : 0;
     out->bit_depth = (g_eng.out_format == AUDIO_F32SYS || g_eng.out_format == AUDIO_S32SYS) ? 32 : 16;
     out->hw_bit_depth = g_eng.out_hw_bits > 0 ? g_eng.out_hw_bits : out->bit_depth;
     out->direct_hw = g_eng.out_direct_hw;

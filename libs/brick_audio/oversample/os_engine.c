@@ -251,10 +251,20 @@ const char *os_mult_label(OsMult mult, int zh) {
     }
 }
 
+const char *os_avoid_352k_label(int on, int zh) {
+    if (on) return zh ? "开 (参考组→384k · 风格组→4x)" : "On (->384k / Char 4x)";
+    return zh ? "关 (原生整数倍)" : "Off (Native Integer)";
+}
+
 const char *os_mult_notice(OsOutMode out_mode, OsMult mult, int zh) {
     /* GPU rendering disturbs the 8x stream; more CPU does not help */
     if (out_mode != OS_OUT_PCM || mult != OS_MULT_MAX) return NULL;
     return zh ? "⚠ 8x 在画面刷新时可能破音，听到杂音请改用 4x" : "⚠ 8x may crackle while the screen is drawing; use 4x if it does";
+}
+
+const char *os_mult_notice_ex(OsOutMode out_mode, OsMult mult, int avoid_352k, int zh) {
+    if (avoid_352k) return NULL;
+    return os_mult_notice(out_mode, mult, zh);
 }
 
 const char *os_headroom_label(OsHeadroomMode mode, int zh) {
@@ -413,8 +423,8 @@ static int pick_native_fallback(int src_rate, const int *rates, int n, int nativ
     return best;
 }
 
-void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
-                       OsMult mult, OsDsdMode dsd_mode,
+void os_plan_target_v3(int src_rate, OsOutMode out_mode, OsFilter filter,
+                       OsMult mult, OsDsdMode dsd_mode, int avoid_352k,
                        const int *dac_rates, int num_dac_rates,
                        unsigned int dac_fmt_mask, int max_native_dsd_osr,
                        int sw_vol_fallback,
@@ -494,9 +504,21 @@ void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
     int want_mult = (mult == OS_MULT_2X) ? 2 : (mult == OS_MULT_4X) ? 4 : 8;
     int base = (src_rate > 0) ? src_rate : 44100;
 
+    const OsFilterMeta *fm = os_filter_meta(filter);
     for (int k = want_mult; k >= 2; k >>= 1) {
         int cand = base * k;
         if (cand <= 384000 && rate_supported(dac_rates, num_dac_rates, cand)) {
+            if (avoid_352k && cand == 352800) {
+                if (fm->group == OS_FGRP_CHAR) continue; /* Character filters keep pure integer path at lower factor */
+                if (rate_supported(dac_rates, num_dac_rates, 384000)) {
+                    out_plan->target_rate = 384000;
+                    out_plan->swr_rate = 384000 / k;
+                    out_plan->factor = k;
+                    out_plan->eff_out = OS_OUT_PCM;
+                    out_plan->eff_filter = filter;
+                    return;
+                }
+            }
             out_plan->target_rate = cand;
             out_plan->swr_rate = base;
             out_plan->factor = k;
@@ -528,6 +550,18 @@ void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
     out_plan->factor = 1;
     out_plan->eff_out = OS_OUT_OFF;
     out_plan->eff_filter = filter;
+}
+
+void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
+                       OsMult mult, OsDsdMode dsd_mode,
+                       const int *dac_rates, int num_dac_rates,
+                       unsigned int dac_fmt_mask, int max_native_dsd_osr,
+                       int sw_vol_fallback,
+                       int native_rate, int default_rate,
+                       OsPlan *out_plan) {
+    os_plan_target_v3(src_rate, out_mode, filter, mult, dsd_mode, 0,
+                      dac_rates, num_dac_rates, dac_fmt_mask, max_native_dsd_osr,
+                      sw_vol_fallback, native_rate, default_rate, out_plan);
 }
 
 /* ---- Two-Stage Oversampling Instance Lifecycle ---- */

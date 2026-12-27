@@ -156,10 +156,11 @@ static int *field(BiSoundCfg *c, int id) {
     case SND_XF_ON:       return &c->xf_on;
     case SND_XF_FCUT:     return &c->xf_fcut;
     case SND_XF_FEED:     return &c->xf_feed;
-    case SND_OS_OUT:      return &c->os_out;
-    case SND_OS_FILTER:   return &c->os_filter;
-    case SND_OS_MULT:     return &c->os_mult;
-    case SND_OS_HEADROOM: return &c->os_headroom;
+    case SND_OS_OUT:        return &c->os_out;
+    case SND_OS_FILTER:     return &c->os_filter;
+    case SND_OS_MULT:       return &c->os_mult;
+    case SND_OS_AVOID_352K: return &c->os_avoid_352k;
+    case SND_OS_HEADROOM:   return &c->os_headroom;
     default:              return NULL;
     }
 }
@@ -182,8 +183,9 @@ static void add(BuChainView *v, int id, const char *label, int dim) {
     case SND_XF_FEED:     snprintf(r->value, sizeof(r->value), "%d.%d dB", val / 10, val % 10); return;
     case SND_OS_OUT:      t = val ? bu_tr("PCM 超采样", "PCM oversampling") : bu_tr("关", "Off"); break;
     case SND_OS_FILTER:   t = zh() ? os_filter_meta((OsFilter)val)->name_zh : os_filter_meta((OsFilter)val)->name_en; break;
-    case SND_OS_MULT:     t = os_mult_label((OsMult)val, zh()); break;
-    case SND_OS_HEADROOM: t = os_headroom_label((OsHeadroomMode)val, zh()); break;
+    case SND_OS_MULT:       t = os_mult_label((OsMult)val, zh()); break;
+    case SND_OS_AVOID_352K: t = os_avoid_352k_label(val, zh()); break;
+    case SND_OS_HEADROOM:   t = os_headroom_label((OsHeadroomMode)val, zh()); break;
     case SND_EQ_ON:       eq_state(&on, eq); t = on ? bu_tr("开", "On") : bu_tr("关", "Off"); break;
     case SND_EQ_PRESET:   eq_state(&on, eq); eq_name(eq, r->value, sizeof(r->value)); return;
     case R_ROUTE: {
@@ -234,11 +236,15 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         add(v, SND_OS_OUT, bu_tr("超采样", "Oversampling"), 0);
         add(v, SND_OS_FILTER, bu_tr("滤波器", "Filter"), !s_eff.os_out);
         add(v, SND_OS_MULT, bu_tr("目标倍率", "Multiplier"), !s_eff.os_out);
+        add(v, SND_OS_AVOID_352K, bu_tr("避开 352.8k 破音", "Avoid 352.8k Crackle"), !s_eff.os_out);
         add(v, SND_OS_HEADROOM, bu_tr("ISP 防削波裕量", "ISP Headroom"), !s_eff.os_out);
         if (row == 1) {
             const OsFilterMeta *m = os_filter_meta((OsFilter)s_eff.os_filter);
             title = zh() ? m->spec_zh : m->spec_en;
             help = zh() ? m->desc_zh : m->desc_en;
+        } else if (row == 3) {
+            help = bu_tr("开启后仅在命中 352.8k 时介入：参考组改走 48k/96k/192k→384k，风格组锁整数 4x(176.4k)，其余配置保持原版高精度。",
+                         "Only acts when 352.8k would be chosen: reference filters move to 48k/96k/192k->384k; character filters cap at integer 4x (176.4k).");
         } else {
             help = bu_tr("这里只用 PCM 超采样；全局设成 DSD 时按 PCM 处理。长滤波器会增加延迟，看视频时建议关闭。",
                          "Only PCM oversampling is used here. Long filters add delay: turn this off for video.");
@@ -343,7 +349,7 @@ static void step(void *u, int id, int dir, int big) {
     default:              n = 2; break;              /* on/off; for the engine: off, PCM */
     }
     if (n) *f = (*f + dir + n) % n;
-    if (id == SND_OS_MULT && *f == OS_MULT_MAX) { high_ask(HIGH_OUT, use_max_mult); return; }
+    if (id == SND_OS_MULT && *f == OS_MULT_MAX && !c.os_avoid_352k) { high_ask(HIGH_OUT, use_max_mult); return; }
     if (id == SND_TUBE_TONE) memcpy(c.tube_v, s_sys.tube_v, sizeof(c.tube_v));
     snd_ovr_pin(&s_ovr, (SndItem)id, &c);
     edited();

@@ -747,6 +747,7 @@ static int decode_track(int gen, int *io_pos, double seek, int exact,
     mk.os_out_mode = os ? plan.eff_out : OS_OUT_OFF;
     mk.os_filter = os ? plan.eff_filter : OS_FLT_SOXR_LIN;
     mk.os_factor = os ? plan.factor : 1;
+    mk.swr_rate = swr_out_rate;
     mk.is_dop = (os && plan.is_dop) ? 1 : 0;
     mk.is_native_dsd = (os && plan.is_native_dsd) ? 1 : 0;
     mk.native_dsd_fmt = mk.is_native_dsd ? plan.native_dsd_fmt : 0u;

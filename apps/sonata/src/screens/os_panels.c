@@ -248,7 +248,7 @@ static void apply_oversample_combo_now(OsOutMode out_mode, OsFilter filter) {
         os_combo_badge(g_os_out_mode, g_os_filter, cb, sizeof(cb));
         snprintf(msg, sizeof(msg), TR("超采样已切换: %s", "Oversampling: %s"), cb);
     }
-    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, g_ui_lang == LANG_ZH);
+    const char *notice = os_mult_notice_ex(g_os_out_mode, g_os_mult, g_os_avoid_352k, g_ui_lang == LANG_ZH);
     ui_toast(notice ? notice : msg);
 }
 
@@ -471,8 +471,18 @@ static void apply_os_mult(OsMult next) {
     if (g_os_out_mode == OS_OUT_PCM) apply_usb_audio_route(0);
     snprintf(msg, sizeof(msg), TR("PCM 超采样倍率: %s", "PCM Multiplier: %s"),
              os_mult_label(g_os_mult, g_ui_lang == LANG_ZH));
-    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, g_ui_lang == LANG_ZH);
+    const char *notice = os_mult_notice_ex(g_os_out_mode, g_os_mult, g_os_avoid_352k, g_ui_lang == LANG_ZH);
     ui_toast(notice ? notice : msg);
+}
+
+static void apply_os_avoid_352k(int on) {
+    char msg[160];
+    g_os_avoid_352k = on ? 1 : 0;
+    settings_save();
+    if (g_os_out_mode == OS_OUT_PCM) apply_usb_audio_route(0);
+    snprintf(msg, sizeof(msg), TR("避开 352.8k 破音: %s", "Avoid 352.8k Crackle: %s"),
+             os_avoid_352k_label(g_os_avoid_352k, g_ui_lang == LANG_ZH));
+    ui_toast(msg);
 }
 
 static void apply_os_headroom(OsHeadroomMode next) {
@@ -500,6 +510,7 @@ void os_ui_open_filter_picker(void) { picker_open_prefilter(); }
 int  os_ui_modal_open(void)         { return g_os_picker_open || g_os_warn_open; }
 void os_ui_reset(void)              { g_os_picker_open = 0; g_os_warn_open = 0; }
 void os_ui_set_mult(OsMult m)               { apply_os_mult(m); }
+void os_ui_set_avoid_352k(int on)           { apply_os_avoid_352k(on); }
 void os_ui_set_headroom(OsHeadroomMode m)   { apply_os_headroom(m); }
 void os_ui_set_dsd_mode(OsDsdMode m)        { apply_os_dsd_mode(m); }
 void os_ui_set_engine(OsOutMode mode)       { if (mode != g_os_out_mode) trigger_combo_change(mode, g_os_filter); }
@@ -635,14 +646,16 @@ void os_ui_describe(char *l1, size_t l1_n, char *l3, size_t l3_n, int *warn) {
                      ainfo.src_codec[0] ? ainfo.src_codec : "PCM", sr_in, cb_live, sr_out,
                      ainfo.hw_bit_depth, ainfo.direct_hw ? " hw" : "");
         } else if (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1) {
-            int cross_44_48 = ((ainfo.out_route == ENGINE_ROUTE_BUILTIN_DIRECT || ainfo.out_route == ENGINE_ROUTE_BT) &&
-                               ainfo.src_sample_rate > 0 && (ainfo.src_sample_rate % 44100) == 0 &&
-                               (ainfo.sample_rate % 48000) == 0);
-            if (cross_44_48) {
-                snprintf(l1, l1_n, TR("实时链路 (%s): %s %s \xE2\x86\x92 48k\xC3\x97%d \xE2\x86\x92 %s (%s · %d-bit)",
-                                            "Live (%s): %s %s \xE2\x86\x92 48k\xC3\x97%d \xE2\x86\x92 %s (%s · %d-bit)"),
-                         dev_tag, ainfo.src_codec[0] ? ainfo.src_codec : "PCM", sr_in,
-                         ainfo.os_factor, sr_out, cb_live, ainfo.hw_bit_depth);
+            int cross_rate = (ainfo.swr_rate > 0 && ainfo.src_sample_rate > 0 &&
+                              ainfo.swr_rate != ainfo.src_sample_rate && ainfo.sample_rate != ainfo.swr_rate);
+            if (cross_rate) {
+                char chain_sr[64], swr_s[24];
+                os_format_rate_chain(ainfo.src_sample_rate, ainfo.swr_rate, ainfo.sample_rate, chain_sr, sizeof(chain_sr));
+                os_format_rate_khz(ainfo.swr_rate, swr_s, sizeof(swr_s));
+                snprintf(l1, l1_n, TR("实时链路 (%s): %s %s (%s\xC3\x97%d %s · %d-bit)",
+                                            "Live (%s): %s %s (%s\xC3\x97%d %s · %d-bit)"),
+                         dev_tag, ainfo.src_codec[0] ? ainfo.src_codec : "PCM", chain_sr,
+                         swr_s, ainfo.os_factor, cb_live, ainfo.hw_bit_depth);
             } else {
                 snprintf(l1, l1_n, TR("实时链路 (%s): %s %s  \xE2\x86\x92  %s (%dx %s · %d-bit)",
                                             "Live (%s): %s %s  \xE2\x86\x92  %s (%dx %s · %d-bit)"),

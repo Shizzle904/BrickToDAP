@@ -45,6 +45,7 @@ typedef struct {
     OsOutMode    oversample_out_mode;
     OsFilter     oversample_filter;
     OsMult       oversample_mult;
+    int          oversample_avoid_352k; /* 1 = redirect 352.8k: REF->384k, CHAR->integer 4x */
     OsDsdMode    oversample_dsd_mode; /* OS_DSD_MODE_NATIVE (default) / OS_DSD_MODE_DOP */
     int          oversample_headroom; /* OsHeadroomMode: 0=off, 1=static -1.5dB, 2=dynamic True-Peak */
 } EngineAudioConfig;
@@ -54,6 +55,7 @@ typedef struct {
     int    using_usb;
     int    card_index;
     int    sample_rate;
+    int    swr_rate;       /* Intermediate base rate fed to oversampler (Hz) */
     int    bit_depth;      /* SDL transport bit depth (16 or 32) */
     int    hw_bit_depth;   /* Effective DAC hardware bit depth (16, 24, or 32) */
     int    direct_hw;      /* 1 = opened hw:N,0 directly (bypassing ALSA plug) */

@@ -229,8 +229,8 @@ static int output_open(void) {
 
     /* DSD output needs its own transport; here those settings mean PCM oversampling. */
     OsOutMode mode = s_snd.os_out == OS_OUT_OFF ? OS_OUT_OFF : OS_OUT_PCM;
-    os_plan_target_v2(s_in_rate, mode, (OsFilter)s_snd.os_filter, (OsMult)s_snd.os_mult, OS_DSD_MODE_NATIVE,
-                      rates, n, 0, 0, 0, 1, 48000, &s_plan);
+    os_plan_target_v3(s_in_rate, mode, (OsFilter)s_snd.os_filter, (OsMult)s_snd.os_mult, OS_DSD_MODE_NATIVE,
+                      s_snd.os_avoid_352k, rates, n, 0, 0, 0, 1, 48000, &s_plan);
     if (s_plan.factor <= 1 && s_plan.target_rate < s_in_rate) {     /* no such rate here: the next one up, or the highest */
         int r = rates[n - 1];
         for (int i = n - 1; i >= 0 && rates[i] >= s_in_rate; i--) r = rates[i];
@@ -393,7 +393,7 @@ static int out_write(const float *f, int frames, int muted) {
             g.st.dropouts++;
             pthread_mutex_unlock(&g.mu);
             drift_restart(&s_drift);
-            s_target = s_level = 0;
+            s_level = 0;            /* keep s_target: s_os is not reset, so its steady queue depth stays valid */
             s_stale = 1;
         }
         if (w < 0 && snd_pcm_recover(s_out, (int)w, 1) < 0) return -1;
@@ -470,6 +470,7 @@ static void publish(int receiving) {
     g.st.receiving = receiving;
     g.st.out_ok = s_out != NULL;
     g.st.out_rate = s_out ? s_out_rate : 0;
+    g.st.swr_rate = s_out ? s_plan.swr_rate : 0;
     g.st.out_bits = s_out_bits;
     if (!receiving) g.vu[0] = g.vu[1] = 0.f;
     pthread_mutex_unlock(&g.mu);
@@ -565,7 +566,7 @@ static void *audio_thread(void *arg) {
         if (new_snd) {
             sound_apply(0);
             if (old.os_out != s_snd.os_out || old.os_filter != s_snd.os_filter || old.os_mult != s_snd.os_mult ||
-                old.os_headroom != s_snd.os_headroom) reload = 1;
+                old.os_avoid_352k != s_snd.os_avoid_352k || old.os_headroom != s_snd.os_headroom) reload = 1;
         }
 
         long long t = now_ms();
@@ -647,7 +648,8 @@ static void *audio_thread(void *arg) {
             if (t - last_data < 20 && out_ms() > s_target_ms / 2) continue;
             /* The stream stopped: keep the output alive on silence, at the level it had. */
             n = 0;
-            while (n == 0) {
+            int guard = 0;
+            while (n == 0 && ++guard <= 128) {
                 if (snd_pcm_state(s_out) == SND_PCM_STATE_RUNNING) {
                     double q = out_ms() + held_ms();
                     if (s_target == 0) s_target = q;    /* just (re)started: measured later it would be too low */

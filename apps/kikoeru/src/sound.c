@@ -49,6 +49,7 @@ int sound_refresh(void) {
     snd_ovr_effective(&g_ovr, &g_sys, &e);
     e.os_filter = (int)os_normalize_filter_for_out((OsFilter)e.os_filter, (OsOutMode)e.os_out);
     int os_changed = e.os_out != g_eff.os_out || e.os_filter != g_eff.os_filter || e.os_mult != g_eff.os_mult ||
+                     e.os_avoid_352k != g_eff.os_avoid_352k ||
                      e.os_dsd != g_eff.os_dsd || e.os_headroom != g_eff.os_headroom;
     g_eff = e;
 

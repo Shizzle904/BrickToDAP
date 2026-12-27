@@ -171,6 +171,7 @@ static char            g_dim_eq_saved_id[64] = "";
 static OsOutMode       g_os_out_mode = OS_OUT_OFF;
 static OsFilter        g_os_filter = OS_FLT_SOXR_LIN;
 static OsMult          g_os_mult = OS_MULT_MAX;
+static int             g_os_avoid_352k = 0;
 static OsDsdMode       g_os_dsd_mode = OS_DSD_MODE_NATIVE;
 static int             g_os_headroom = OS_HR_TRUE_PEAK;
 static int             g_dop_saved_eq = -1;
@@ -230,6 +231,7 @@ static void sound_sync(void) {
     g_os_out_mode = (OsOutMode)e->os_out;
     g_os_filter = (OsFilter)e->os_filter;
     g_os_mult = (OsMult)e->os_mult;
+    g_os_avoid_352k = e->os_avoid_352k;
     g_os_dsd_mode = (OsDsdMode)e->os_dsd;
     g_os_headroom = e->os_headroom;
     AudioLinkState ust;
@@ -287,6 +289,7 @@ static void apply_usb_audio_route(int force_pause) {
         ecfg.oversample_out_mode = g_os_out_mode;
         ecfg.oversample_filter = g_os_filter;
         ecfg.oversample_mult = g_os_mult;
+        ecfg.oversample_avoid_352k = g_os_avoid_352k;
         ecfg.oversample_dsd_mode = g_os_dsd_mode;
         ecfg.oversample_headroom = g_os_headroom;
 
@@ -337,6 +340,7 @@ static void apply_usb_audio_route(int force_pause) {
             ecfg.oversample_out_mode = g_os_out_mode;
             ecfg.oversample_filter = g_os_filter;
             ecfg.oversample_mult = g_os_mult;
+            ecfg.oversample_avoid_352k = g_os_avoid_352k;
             ecfg.oversample_dsd_mode = OS_DSD_MODE_NATIVE;
             ecfg.oversample_headroom = g_os_headroom;
         }
@@ -4900,12 +4904,16 @@ static void draw_now_topbar(const PlatformStatus *st, const EngineSnap *sn) {
             snprintf(bt_lbl, sizeof(bt_lbl), "%s", ainfo.bt_codec[0] ? ainfo.bt_codec : "BT");
             hx += draw_badge(hx, badge_y, bt_lbl, COL_PURP_BG, COL_PURP) + 8;
         } else if (ainfo.out_route != ENGINE_ROUTE_DMIX && ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1 && hx < 540) {
-            char os_b[48];
-            int cross_44_48 = (ainfo.out_route == ENGINE_ROUTE_BUILTIN_DIRECT &&
-                               ainfo.src_sample_rate > 0 && (ainfo.src_sample_rate % 44100) == 0 &&
-                               (ainfo.sample_rate % 48000) == 0);
-            if (cross_44_48) snprintf(os_b, sizeof(os_b), "48k\xC3\x97%d %s", ainfo.os_factor, os_filter_meta(ainfo.os_filter)->short_badge);
-            else snprintf(os_b, sizeof(os_b), "%dx %s", ainfo.os_factor, os_filter_meta(ainfo.os_filter)->short_badge);
+            char os_b[64];
+            int cross_rate = (ainfo.swr_rate > 0 && ainfo.src_sample_rate > 0 &&
+                              ainfo.swr_rate != ainfo.src_sample_rate && ainfo.sample_rate != ainfo.swr_rate);
+            if (cross_rate) {
+                char sr_s[24];
+                os_format_rate_khz(ainfo.swr_rate, sr_s, sizeof(sr_s));
+                snprintf(os_b, sizeof(os_b), "%s\xC3\x97%d %s", sr_s, ainfo.os_factor, os_filter_meta(ainfo.os_filter)->short_badge);
+            } else {
+                snprintf(os_b, sizeof(os_b), "%dx %s", ainfo.os_factor, os_filter_meta(ainfo.os_filter)->short_badge);
+            }
             hx += draw_badge(hx, badge_y, os_b, COL_BADGE, COL_ACCENT) + 8;
         } else if (ainfo.out_route == ENGINE_ROUTE_BUILTIN_DIRECT && hx < 560) {
             hx += draw_badge(hx, badge_y, ainfo.hw_bit_depth == 24 ? TR("内置 24-bit", "Built-in 24b") : TR("内置直通", "Built-in"), COL_BLUE_BG, COL_BLUE) + 8;
@@ -5044,9 +5052,19 @@ static void draw_now(const PlatformStatus *st, const EngineSnap *sn) {
                 os_combo_badge(ainfo.os_out_mode, ainfo.os_filter, cb, sizeof(cb));
                 snprintf(chain_s, sizeof(chain_s), "%s · DoP %s · %s", route_s, cb, out_sr);
             } else if (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1) {
-                snprintf(chain_s, sizeof(chain_s), "%s · %d-bit · %s (%dx %s)",
-                         route_s, ainfo.hw_bit_depth, out_sr, ainfo.os_factor,
-                         os_filter_meta(ainfo.os_filter)->short_badge);
+                int cross_rate = (ainfo.swr_rate > 0 && ainfo.src_sample_rate > 0 &&
+                                  ainfo.swr_rate != ainfo.src_sample_rate && ainfo.sample_rate != ainfo.swr_rate);
+                if (cross_rate) {
+                    char chain_sr[64];
+                    os_format_rate_chain(ainfo.src_sample_rate, ainfo.swr_rate, ainfo.sample_rate, chain_sr, sizeof(chain_sr));
+                    snprintf(chain_s, sizeof(chain_s), "%s · %d-bit · %s (%dx %s)",
+                             route_s, ainfo.hw_bit_depth, chain_sr, ainfo.os_factor,
+                             os_filter_meta(ainfo.os_filter)->short_badge);
+                } else {
+                    snprintf(chain_s, sizeof(chain_s), "%s · %d-bit · %s (%dx %s)",
+                             route_s, ainfo.hw_bit_depth, out_sr, ainfo.os_factor,
+                             os_filter_meta(ainfo.os_filter)->short_badge);
+                }
             } else {
                 snprintf(chain_s, sizeof(chain_s), "%s · %d-bit · %s · 1x 原生",
                          route_s, ainfo.hw_bit_depth, out_sr);

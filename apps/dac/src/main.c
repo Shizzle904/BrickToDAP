@@ -164,7 +164,15 @@ static void meters_off(int y0, int y1, int h) {
     snprintf(b, sizeof(b), bu_tr("%s kHz / %d 位", "%s kHz / %d-bit"), in, s_st.in_bits);
     bu_draw_text_vcenter(BU_FONT_XS, bu_tr("当前格式", "Current format"), 63, c1 - 74, 30, 486, BU_ALIGN_CENTER, dim);
     bu_draw_text_vcenter(BU_FONT_XL, b, 63, c1 - 40, 56, 486, BU_ALIGN_CENTER, title);
-    if (s_st.out_ok) snprintf(b, sizeof(b), bu_tr("输出 %s kHz", "Output %s kHz"), out);
+    if (s_st.out_ok) {
+        if ((s_st.swr_rate > 0 && s_st.swr_rate != s_st.in_rate) || s_st.out_rate != s_st.in_rate) {
+            char chain[64];
+            os_format_rate_chain(s_st.in_rate, s_st.swr_rate, s_st.out_rate, chain, sizeof(chain));
+            snprintf(b, sizeof(b), bu_tr("输出 %s", "Output %s"), chain);
+        } else {
+            snprintf(b, sizeof(b), bu_tr("输出 %s kHz", "Output %s kHz"), out);
+        }
+    }
     else snprintf(b, sizeof(b), "%s", bu_tr("没有在播放", "Nothing playing"));
     bu_draw_text_vcenter(BU_FONT_S, b, 63, c1 + 24, 34, 486, BU_ALIGN_CENTER, ink);
 }
@@ -244,9 +252,8 @@ static void draw_playing(void) {
     effect_row(358, bu_tr("电子管", "Tube"), snd->tube_on ? panel_tube_name(snd->tube_preset) : "");
     snprintf(b, sizeof(b), "%d Hz", snd->xf_fcut);
     effect_row(398, "Crossfeed", snd->xf_on ? b : "");
-    char r[16];
-    rate_text(s_st.out_rate, r, sizeof(r));
-    if (s_st.out_ok && s_st.out_rate > s_st.in_rate) snprintf(b, sizeof(b), "%s kHz", r);
+    if (s_st.out_ok && ((s_st.swr_rate > 0 && s_st.swr_rate != s_st.in_rate) || s_st.out_rate != s_st.in_rate))
+        os_format_rate_chain(s_st.in_rate, s_st.swr_rate, s_st.out_rate, b, sizeof(b));
     else snprintf(b, sizeof(b), "%s", bu_tr("开", "On"));
     effect_row(438, bu_tr("超采样", "Oversampling"), snd->os_out ? b : "");
 

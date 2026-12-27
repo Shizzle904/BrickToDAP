@@ -581,6 +581,7 @@ void apply_usb_audio_route(int force_pause) {
         cfg.oversample_out_mode = g_os_out_mode;
         cfg.oversample_filter = g_os_filter;
         cfg.oversample_mult = g_os_mult;
+        cfg.oversample_avoid_352k = g_os_avoid_352k;
         cfg.oversample_dsd_mode = g_os_dsd_mode;
         cfg.oversample_headroom = g_os_headroom;
         cfg.dac_fmt_mask = ust.dac_fmt_mask;
@@ -601,6 +602,7 @@ void apply_usb_audio_route(int force_pause) {
         cfg.oversample_out_mode = g_os_out_mode;
         cfg.oversample_filter = g_os_filter;
         cfg.oversample_mult = g_os_mult;
+        cfg.oversample_avoid_352k = g_os_avoid_352k;
         cfg.oversample_dsd_mode = OS_DSD_MODE_NATIVE;
         cfg.oversample_headroom = g_os_headroom;
         cfg.bt_hw_bits = (ust.bt_bit_depth >= 24) ? 24 : 16;
@@ -623,6 +625,7 @@ void apply_usb_audio_route(int force_pause) {
         cfg.oversample_out_mode = g_os_out_mode;
         cfg.oversample_filter = g_os_filter;
         cfg.oversample_mult = g_os_mult;
+        cfg.oversample_avoid_352k = g_os_avoid_352k;
         cfg.oversample_dsd_mode = OS_DSD_MODE_NATIVE;
         cfg.oversample_headroom = g_os_headroom;
         cfg.dac_fmt_mask = ust.builtin_fmt_mask ? ust.builtin_fmt_mask : (ENGINE_DAC_FMT_S16 | ENGINE_DAC_FMT_S24);

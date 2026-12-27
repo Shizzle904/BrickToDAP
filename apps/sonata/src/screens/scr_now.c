@@ -200,12 +200,12 @@ static void draw_vu_bars_a(int cx, int cy, float vu_l, float vu_r, int active, i
 /* The classic page redraws in full, so its L/R bars run at ~15 fps rather than the skins' 30 */
 #define VU_CLASSIC_MS 66
 
-/* >= 352.8 kHz PCM to a USB DAC loses data while the GPU renders (see CHANGELOG known issues):
+/* 352.8 kHz PCM to a USB DAC loses data while the GPU renders (384 kHz tested clean at 60 fps):
  * keep the classic page at its once-a-second refresh there. */
 static int usb_hires_pcm_active(void) {
     EngineAudioInfo ai;
     engine_get_audio_info(&ai);
-    return ai.playing_valid && ai.out_route == ENGINE_ROUTE_USB && ai.sample_rate >= 352800 &&
+    return ai.playing_valid && ai.out_route == ENGINE_ROUTE_USB && ai.sample_rate == 352800 &&
            !ai.os_is_dop && !ai.os_is_native_dsd;
 }
 
@@ -387,8 +387,13 @@ void draw_now(void) {
         /* Row Group 1: Output Chain (Device + Format/Rate + Oversampling/Direct — auto-wraps cleanly) */
         if (ainfo.playing_valid) {
             int px = tx;
-            char sr_s[24], fmt_pill[64], os_pill[64];
-            fmt_rate_khz(ainfo.sample_rate, sr_s, sizeof(sr_s));
+            char sr_s[64], fmt_pill[96], os_pill[64];
+            int cross_rate = (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1 &&
+                              !ainfo.os_is_native_dsd && !ainfo.os_is_dop &&
+                              ainfo.swr_rate > 0 && ainfo.src_sample_rate > 0 &&
+                              ainfo.swr_rate != ainfo.src_sample_rate && ainfo.sample_rate != ainfo.swr_rate);
+            if (cross_rate) os_format_rate_chain(ainfo.src_sample_rate, ainfo.swr_rate, ainfo.sample_rate, sr_s, sizeof(sr_s));
+            else fmt_rate_khz(ainfo.sample_rate, sr_s, sizeof(sr_s));
             fmt_pill[0] = '\0';
             os_pill[0] = '\0';
 
@@ -424,7 +429,13 @@ void draw_now(void) {
                     snprintf(fmt_pill, sizeof(fmt_pill), "%s \xC2\xB7 %s", bd_s, sr_s);
                     if (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1) {
                         const OsFilterMeta *fm = os_filter_meta(ainfo.os_filter);
-                        snprintf(os_pill, sizeof(os_pill), "%dx %s", ainfo.os_factor, fm->short_badge);
+                        if (cross_rate) {
+                            char swr_s[24];
+                            os_format_rate_khz(ainfo.swr_rate, swr_s, sizeof(swr_s));
+                            snprintf(os_pill, sizeof(os_pill), "%s\xC3\x97%d %s", swr_s, ainfo.os_factor, fm->short_badge);
+                        } else {
+                            snprintf(os_pill, sizeof(os_pill), "%dx %s", ainfo.os_factor, fm->short_badge);
+                        }
                     } else {
                         snprintf(os_pill, sizeof(os_pill), "%s", TR("1x 原生直通", "1x Bit-Exact"));
                     }
@@ -453,9 +464,10 @@ void draw_now(void) {
                 snprintf(fmt_pill, sizeof(fmt_pill), "%s \xC2\xB7 %s", bd_s, sr_s);
                 if (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1) {
                     const OsFilterMeta *fm = os_filter_meta(ainfo.os_filter);
-                    int cross_44_48 = (ainfo.src_sample_rate > 0 && (ainfo.src_sample_rate % 44100) == 0 && (ainfo.sample_rate % 48000) == 0);
-                    if (cross_44_48) {
-                        snprintf(os_pill, sizeof(os_pill), "48k\xC3\x97%d %s", ainfo.os_factor, fm->short_badge);
+                    if (cross_rate) {
+                        char swr_s[24];
+                        os_format_rate_khz(ainfo.swr_rate, swr_s, sizeof(swr_s));
+                        snprintf(os_pill, sizeof(os_pill), "%s\xC3\x97%d %s", swr_s, ainfo.os_factor, fm->short_badge);
                     } else {
                         snprintf(os_pill, sizeof(os_pill), "%dx %s", ainfo.os_factor, fm->short_badge);
                     }

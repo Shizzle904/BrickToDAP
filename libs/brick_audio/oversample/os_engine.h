@@ -20,6 +20,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -153,8 +154,43 @@ const OsOutMeta    *os_out_meta(OsOutMode mode);
 const OsFilterMeta *os_filter_meta(OsFilter filter);
 const char         *os_filter_group_label(OsFilterGroup grp, int zh);
 const char         *os_mult_label(OsMult mult, int zh);
+const char         *os_avoid_352k_label(int on, int zh);
 /* Warning to show when this setting is chosen or in use, or NULL */
 const char *os_mult_notice(OsOutMode out_mode, OsMult mult, int zh);
+const char *os_mult_notice_ex(OsOutMode out_mode, OsMult mult, int avoid_352k, int zh);
+
+/* Format sample rate concisely (e.g. 48000 -> "48k", 44100 -> "44.1k", 384000 -> "384k"). */
+static inline void os_format_rate_khz(int rate, char *buf, size_t sz) {
+    if (!buf || sz == 0) return;
+    if (rate <= 0) { buf[0] = '\0'; return; }
+    if ((rate % 1000) == 0) snprintf(buf, sz, "%dk", rate / 1000);
+    else snprintf(buf, sz, "%.1fk", (double)rate / 1000.0);
+}
+
+/* Format full frequency chain (e.g. "44.1k>48k>384k", "44.1k>176.4k", or "44.1k"). */
+static inline void os_format_rate_chain(int src_rate, int swr_rate, int out_rate, char *buf, size_t sz) {
+    char s_src[24] = "", s_swr[24] = "", s_out[24] = "";
+    if (!buf || sz == 0) return;
+    if (out_rate <= 0) { buf[0] = '\0'; return; }
+    os_format_rate_khz(out_rate, s_out, sizeof(s_out));
+    if (src_rate > 0 && swr_rate > 0) {
+        if (swr_rate != src_rate && out_rate != swr_rate) {
+            os_format_rate_khz(src_rate, s_src, sizeof(s_src));
+            os_format_rate_khz(swr_rate, s_swr, sizeof(s_swr));
+            snprintf(buf, sz, "%s>%s>%s", s_src, s_swr, s_out);
+        } else if (out_rate != src_rate) {
+            os_format_rate_khz(src_rate, s_src, sizeof(s_src));
+            snprintf(buf, sz, "%s>%s", s_src, s_out);
+        } else {
+            snprintf(buf, sz, "%s", s_out);
+        }
+    } else if (swr_rate > 0 && swr_rate != out_rate) {
+        os_format_rate_khz(swr_rate, s_swr, sizeof(s_swr));
+        snprintf(buf, sz, "%s>%s", s_swr, s_out);
+    } else {
+        snprintf(buf, sz, "%s", s_out);
+    }
+}
 const char         *os_headroom_label(OsHeadroomMode mode, int zh);
 const char         *os_dsd_mode_label(OsDsdMode mode, int zh);
 
@@ -179,7 +215,15 @@ void os_combo_badge(OsOutMode out_mode, OsFilter filter, char *buf, size_t sz);
 /* Lossless migration from legacy v1.2.0 OsAlgo integer (0..11) */
 void os_migrate_legacy_algo(int legacy_algo, OsOutMode *out_mode, OsFilter *out_filter);
 
-/* Target planner (v2 decoupled) */
+/* Target planner (v2 decoupled, and v3 with avoid_352k policy) */
+void os_plan_target_v3(int src_rate, OsOutMode out_mode, OsFilter filter,
+                       OsMult mult, OsDsdMode dsd_mode, int avoid_352k,
+                       const int *dac_rates, int num_dac_rates,
+                       unsigned int dac_fmt_mask, int max_native_dsd_osr,
+                       int sw_vol_fallback,
+                       int native_rate, int default_rate,
+                       OsPlan *out_plan);
+
 void os_plan_target_v2(int src_rate, OsOutMode out_mode, OsFilter filter,
                        OsMult mult, OsDsdMode dsd_mode,
                        const int *dac_rates, int num_dac_rates,

@@ -155,9 +155,13 @@ void draw_usb_audio(void) {
     const char *active_preset_nm = (active_route_mode == 2) ? ust.bt_active_preset_name
                                  : ((active_route_mode == 0) ? ust.active_preset_name : ust.builtin_active_preset_name);
     const char *eq_s = (ust.daemon_alive && active_eq_on) ? active_preset_nm : TR("已旁路", "Bypass");
-    char out_sr_s[24];
+    char out_sr_s[64];
     if ((ainfo.os_is_native_dsd || ainfo.os_is_dop) && ainfo.os_factor >= 64) {
         snprintf(out_sr_s, sizeof(out_sr_s), "%.2f MHz", (44.1 * (double)ainfo.os_factor) / 1000.0);
+    } else if (ainfo.os_out_mode != OS_OUT_OFF && ainfo.os_factor > 1 &&
+               ainfo.swr_rate > 0 && ainfo.src_sample_rate > 0 &&
+               ainfo.swr_rate != ainfo.src_sample_rate && ainfo.sample_rate != ainfo.swr_rate) {
+        os_format_rate_chain(ainfo.src_sample_rate, ainfo.swr_rate, ainfo.sample_rate, out_sr_s, sizeof(out_sr_s));
     } else {
         fmt_rate_khz(ainfo.sample_rate, out_sr_s, sizeof(out_sr_s));
     }

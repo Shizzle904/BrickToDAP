@@ -80,20 +80,26 @@ static void test_overrides(void) {
         assert(got.tube_on == 1 && got.style == 0);
 
         set.style_level = 2; set.style_opt1 = 1; set.style_opt2 = 2;
-        set.ir_on = 1; set.ir_mix = 35;
+        set.ir_on = 1; set.ir_mix = 35; set.os_avoid_352k = 1;
         snprintf(set.ir_file, sizeof(set.ir_file), "%s", "Example Room 48k.wav");
         snd_ovr_init(&s);
         snd_ovr_pin(&s, SND_STYLE_SET, &set);
         snd_ovr_pin(&s, SND_IR_ON, &set);
         snd_ovr_pin(&s, SND_IR_MIX, &set);
         snd_ovr_pin(&s, SND_IR_FILE, &set);
+        snd_ovr_pin(&s, SND_OS_AVOID_352K, &set);
         assert(snd_ovr_format(&s, text, sizeof(text)) > 0);
+        assert(strstr(text, "ovr_os_avoid_352k=1") != NULL);
         snd_ovr_init(&again);
         parse_all(&again, text);
         bi_sound_defaults(&base);
+        assert(base.os_avoid_352k == 0);
         snd_ovr_effective(&again, &base, &got);
         assert(got.style_level == 2 && got.style_opt1 == 1 && got.style_opt2 == 2);
-        assert(got.ir_on == 1 && got.ir_mix == 35 && !strcmp(got.ir_file, "Example Room 48k.wav"));
+        assert(got.ir_on == 1 && got.ir_mix == 35 && got.os_avoid_352k == 1 && !strcmp(got.ir_file, "Example Room 48k.wav"));
+        snd_ovr_clear(&again, SND_OS_AVOID_352K);
+        snd_ovr_effective(&again, &base, &got);
+        assert(got.os_avoid_352k == 0);
         assert(snd_ovr_parse_line(&again, "ovr_ir_file=sub/x.wav\n") == 1 && !strcmp(again.v.ir_file, "Example Room 48k.wav"));
     }
 }
@@ -105,7 +111,7 @@ static void test_sound_file(const char *dir) {
     snprintf(path, sizeof(path), "%s/sound.cfg", dir);
     bi_sound_defaults(&a);
     assert(bi_sound_load_file(path, &b) == -1 && memcmp(&a, &b, sizeof(a)) == 0);
-    a.tube_on = 1; a.xf_feed = 60; a.tube_v[2] = -30; a.bt_loud = 2;
+    a.tube_on = 1; a.xf_feed = 60; a.tube_v[2] = -30; a.bt_loud = 2; a.os_avoid_352k = 1;
     assert(bi_sound_save(&a) == 0 && bi_sound_load(&b) == 0 && memcmp(&a, &b, sizeof(a)) == 0);
     long long s1 = bi_sound_stamp();
     assert(s1 != 0 && bi_sound_save(&a) == 0 && bi_sound_stamp() == s1);   /* unchanged = not rewritten */

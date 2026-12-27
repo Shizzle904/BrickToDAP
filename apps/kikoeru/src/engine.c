@@ -71,6 +71,7 @@ typedef struct {
     OsOutMode    os_out_mode;
     OsFilter     os_filter;
     int          os_factor;
+    int          swr_rate;
 } Mark;
 
 static uint8_t *ring_buf = NULL;
@@ -463,8 +464,9 @@ static void plan_audio(int src_rate, const EngineAudioConfig *cfg, OsPlan *out_p
     unsigned int eff_mask = cfg->hi_res_32bit ? cfg->dac_fmt_mask : ENGINE_DAC_FMT_S16;
     if (!allow_dsd) eff_mask &= (ENGINE_DAC_FMT_S16 | ENGINE_DAC_FMT_S24 | ENGINE_DAC_FMT_S32);
     int eff_dsd_osr = (allow_dsd && cfg->hi_res_32bit) ? cfg->max_native_dsd_osr : 0;
-    os_plan_target_v2(src_rate, req_out, cfg->oversample_filter,
+    os_plan_target_v3(src_rate, req_out, cfg->oversample_filter,
                       cfg->oversample_mult, cfg->oversample_dsd_mode,
+                      cfg->oversample_avoid_352k,
                       cfg->supported_rates, cfg->num_supported_rates,
                       eff_mask, eff_dsd_osr, cfg->sw_vol_fallback,
                       cfg->native_rate, DEFAULT_OUT_RATE, out_plan);
@@ -1552,7 +1554,7 @@ static int ring_write(int gen, const uint8_t *s, int frames) {
 
 static int push_mark(int gen, int track_idx, const EngineTrack *tr, double offset,
                      int is_dop, int is_native_dsd, unsigned int native_dsd_fmt,
-                     OsOutMode os_out_mode, OsFilter os_filter, int os_factor) {
+                     OsOutMode os_out_mode, OsFilter os_filter, int os_factor, int swr_rate) {
     pthread_mutex_lock(&mu);
     while (nmarks >= MAXMARK && gen == generation && !quit && !audio_reopening) {
         wait_space(200);
@@ -1573,6 +1575,7 @@ static int push_mark(int gen, int track_idx, const EngineTrack *tr, double offse
     marks[nmarks].os_out_mode = os_out_mode;
     marks[nmarks].os_filter = os_filter;
     marks[nmarks].os_factor = os_factor;
+    marks[nmarks].swr_rate = swr_rate;
     nmarks++;
     pthread_mutex_unlock(&mu);
     return 1;
@@ -2013,7 +2016,8 @@ static int decode_track(int gen, int idx, double seek) {
                                os ? plan.native_dsd_fmt : 0u,
                                os ? plan.eff_out : OS_OUT_OFF,
                                os ? plan.eff_filter : OS_FLT_SOXR_LIN,
-                               os ? plan.factor : 1)) {
+                               os ? plan.factor : 1,
+                               ff_rate)) {
                     aborted = 1;
                     break;
                 }
@@ -2398,6 +2402,7 @@ void engine_get_audio_info(EngineAudioInfo *out) {
                        audio_cfg.out_route != ENGINE_ROUTE_BT &&
                        audio_cfg.card_index >= 0) ? audio_cfg.card_index : 0;
     out->sample_rate = out_rate;
+    out->swr_rate = cur_valid ? cur.swr_rate : 0;
     out->bit_depth = (out_format == AUDIO_F32SYS || out_format == AUDIO_S32SYS) ? 32 : 16;
     out->hw_bit_depth = out_hw_bits;
     out->direct_hw = out_direct_hw;

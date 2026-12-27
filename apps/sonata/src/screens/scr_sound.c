@@ -32,7 +32,7 @@ enum {
     R_XF_HEAD, R_XF_FCUT, R_XF_FEED,
     R_ST_LEVEL, R_ST_OPT1, R_ST_OPT2,
     R_EQ_HEAD, R_IR_HEAD, R_IR_FILE, R_IR_MIX,
-    R_OS_ENGINE, R_OS_FILTER, R_OS_MULT, R_OS_HEADROOM, R_OS_TIER,
+    R_OS_ENGINE, R_OS_FILTER, R_OS_MULT, R_OS_AVOID_352K, R_OS_HEADROOM, R_OS_TIER,
     R_RG, R_BT_LOUD,
     R_EQ_TARGET, R_EQ_ON, R_EQ_PRESET, R_EQ_EDITOR,
     R_ROUTE, R_DAC_INFO, R_USB_SETUP, R_RELOAD
@@ -472,6 +472,9 @@ static void build_os(BuChainView *v, int row) {
         r = add_row(v, R_OS_MULT, TR("目标倍率", "PCM Multiplier"));
         SET(r, "%s", off ? TR("原生 1x", "Native 1x") : os_mult_label(g_os_mult, zh));
         r->dim = off;
+        r = add_row(v, R_OS_AVOID_352K, TR("避开 352.8k 破音", "Avoid 352.8k Crackle"));
+        SET(r, "%s", off ? TR("关 (原生)", "Off (Native)") : os_avoid_352k_label(g_os_avoid_352k, zh));
+        r->dim = off;
         r = add_row(v, R_OS_HEADROOM, TR("ISP 防削波裕量", "ISP Headroom"));
         SET(r, "%s", os_headroom_label((OsHeadroomMode)g_os_headroom, zh));
         r->dim = off;
@@ -490,16 +493,21 @@ static void build_os(BuChainView *v, int row) {
     int warn = 0;
     os_ui_describe(live, sizeof(live), note, sizeof(note), &warn);
     const char *spec, *desc;
+    int cur_id = (row >= 0 && row < v->row_count) ? v->rows[row].id : -1;
     if (row == 0 || off) {
         spec = zh ? om->spec_zh : om->spec_en;
         desc = zh ? om->desc_zh : om->desc_en;
+    } else if (cur_id == R_OS_AVOID_352K) {
+        spec = TR("策略：仅拦截 352.8k · 其余配置 100% 原版精度", "Policy: Only intercepts 352.8k; all other setups stay bit-original");
+        desc = TR("开启后：参考组 44.1k/88.2k/176.4k 改走 48k/96k/192k→384k，风格组锁整数 4x(176.4k)；关闭恢复原版整数倍。",
+                  "When on: reference filters go via 48k/96k/192k->384k; character filters cap at integer 4x (176.4k).");
     } else {
         spec = zh ? fm->spec_zh : fm->spec_en;
         desc = zh ? fm->desc_zh : fm->desc_en;
     }
     snprintf(v->help_title, sizeof(v->help_title), "%s", spec);
     /* Caveats come first so a long description can never push them out of the box. */
-    const char *notice = os_mult_notice(g_os_out_mode, g_os_mult, zh);
+    const char *notice = os_mult_notice_ex(g_os_out_mode, g_os_mult, g_os_avoid_352k, zh);
     if (notice)    snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", notice, live, desc);
     else if (warn) snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", note, live, desc);
     else           snprintf(v->help, sizeof(v->help), "%s\n%s\n%s", desc, live, note);
@@ -764,6 +772,10 @@ static void sound_step(void *user, int id, int dir, int big) {
         }
         break;
     }
+    case R_OS_AVOID_352K:
+        if (!os_out_meta(g_os_out_mode)->is_dsd && g_os_out_mode != OS_OUT_OFF)
+            os_ui_set_avoid_352k(!g_os_avoid_352k);
+        break;
     case R_OS_HEADROOM:
         if (os_out_meta(g_os_out_mode)->is_dsd)
             ui_toast(TR("DSD 模式固定使用 SACD -6 dB 调制裕量", "DSD uses fixed SACD -6 dB headroom"));
@@ -876,6 +888,10 @@ static void sound_activate(void *user, int id) {
         }
         break;
     }
+    case R_OS_AVOID_352K:
+        if (!os_out_meta(g_os_out_mode)->is_dsd && g_os_out_mode != OS_OUT_OFF)
+            os_ui_set_avoid_352k(!g_os_avoid_352k);
+        break;
     case R_OS_HEADROOM: {
         if (os_out_meta(g_os_out_mode)->is_dsd) { sound_step(NULL, id, 1, 0); break; }
         const char *opts[OS_HR_COUNT];

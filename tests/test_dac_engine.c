@@ -2,6 +2,7 @@
  * and an output that underruns like a real one. Takes about 14 s. */
 #define _GNU_SOURCE
 #include "engine.h"
+#include "os_engine.h"
 #include <alsa/asoundlib.h>
 #include <assert.h>
 #include <errno.h>
@@ -171,8 +172,8 @@ static void run(double s) { usleep((unsigned)(s * 1e6)); engine_status(&st); }
 static void fresh(void) { peak = 0; jump = 0; }
 
 /* One oversampling filter at the highest rate: steady clock correction, no dropouts, clean tone. */
-static int filter_test(BiSoundCfg *c, int filter) {
-    c->os_out = 1; c->os_mult = 2; c->os_filter = filter;
+static int filter_test(BiSoundCfg *c, int filter, int avoid_352k) {
+    c->os_out = 1; c->os_mult = 2; c->os_avoid_352k = avoid_352k; c->os_filter = filter;
     usb_dac();
     engine_set_sound(c);
     assert(engine_start(DAC_MODE_SOUND, 44100, 24) == 0);
@@ -184,9 +185,17 @@ static int filter_test(BiSoundCfg *c, int filter) {
     fresh();
     double lo = 1e9, hi = -1e9;
     for (int i = 0; i < 100; i++) { run(0.03); if (st.ppm < lo) lo = st.ppm; if (st.ppm > hi) hi = st.ppm; }
-    printf("  filter %2d: out %d Hz, queued %.1f ms, %.0f..%.0f ppm, dropouts %u, peak %.3f jump %.4f\n", filter, st.out_rate,
-           st.queued_ms, lo, hi, st.dropouts, peak, jump);
-    assert(st.out_rate == 352800 && d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
+    printf("  filter %2d (avoid=%d): swr %d out %d Hz, queued %.1f ms, %.0f..%.0f ppm, dropouts %u, peak %.3f jump %.4f\n",
+           filter, avoid_352k, st.swr_rate, st.out_rate, st.queued_ms, lo, hi, st.dropouts, peak, jump);
+    if (avoid_352k) {
+        if (os_filter_meta((OsFilter)filter)->group == OS_FGRP_CHAR)
+            assert(st.out_rate == 176400 && st.swr_rate == 44100);
+        else
+            assert(st.out_rate == 384000 && st.swr_rate == 48000);
+    } else {
+        assert(st.out_rate == 352800 && st.swr_rate == 44100);
+    }
+    assert(d == 0 && st.dropouts == 0 && hi - lo < 250 && fabs(lo) < 900 && fabs(hi) < 900);
     /* paused, with a stall in the middle, and playing again */
     pc_play(0);
     run(1.5);
@@ -210,7 +219,8 @@ int main(int argc, char **argv) {
     c.tube_on = c.xf_on = c.os_out = 0;
     engine_set_sound(&c);
     engine_set_metering(1);
-    if (argc > 1 && argv[1][0] == 'f') return filter_test(&c, atoi(argv[1] + 1));   /* f0 .. f10 */
+    if (argc > 1 && argv[1][0] == 'f') return filter_test(&c, atoi(argv[1] + 1), 0);   /* f0 .. f10 */
+    if (argc > 1 && argv[1][0] == 'a') return filter_test(&c, atoi(argv[1] + 1), 1);   /* a0 .. a10 */
     assert(engine_start(DAC_MODE_SOUND, 96000, 24) == 0);
     run(0.5);
     assert(st.usb == DAC_USB_READY && !st.receiving && usb_opens == 1);

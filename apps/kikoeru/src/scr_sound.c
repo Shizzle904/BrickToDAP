@@ -28,7 +28,7 @@ enum {
     R_XF_HEAD, R_XF_FCUT, R_XF_FEED,
     R_ST_LEVEL, R_ST_OPT1, R_ST_OPT2,
     R_EQ_HEAD, R_IR_HEAD, R_IR_FILE, R_IR_MIX,
-    R_OS_OUT, R_OS_FILTER, R_OS_MULT, R_OS_DSD, R_OS_HEADROOM,
+    R_OS_OUT, R_OS_FILTER, R_OS_MULT, R_OS_AVOID_352K, R_OS_DSD, R_OS_HEADROOM,
     R_EQ_ON, R_EQ_PRESET, R_EQ_NIGHT, R_EQ_EDITOR,
     R_ROUTE, R_BT_LOUD, R_HIRES, R_NATIVE, R_HOTPLUG, R_DAC, R_RELOAD, R_RESTORE
 };
@@ -70,7 +70,8 @@ static int row_item(int id) {
     case R_XF_FEED:     return SND_XF_FEED;
     case R_OS_OUT:      return SND_OS_OUT;
     case R_OS_FILTER:   return SND_OS_FILTER;
-    case R_OS_MULT:     return SND_OS_MULT;
+    case R_OS_MULT:       return SND_OS_MULT;
+    case R_OS_AVOID_352K: return SND_OS_AVOID_352K;
     case R_OS_DSD:      return SND_OS_DSD;
     case R_OS_HEADROOM: return SND_OS_HEADROOM;
     case R_BT_LOUD:     return SND_BT_LOUD;
@@ -198,7 +199,8 @@ static void row_text(int id, const BiSoundCfg *c, int eq_on, const char *eq_id, 
         snprintf(out, n, "%s", zh ? fm->name_zh : fm->name_en);
         break;
     }
-    case R_OS_MULT:     snprintf(out, n, "%s", os_mult_label((OsMult)c->os_mult, zh)); break;
+    case R_OS_MULT:       snprintf(out, n, "%s", os_mult_label((OsMult)c->os_mult, zh)); break;
+    case R_OS_AVOID_352K: snprintf(out, n, "%s", os_avoid_352k_label(c->os_avoid_352k, zh)); break;
     case R_OS_DSD:      snprintf(out, n, "%s", os_dsd_mode_label((OsDsdMode)c->os_dsd, zh)); break;
     case R_OS_HEADROOM: snprintf(out, n, "%s", os_headroom_label((OsHeadroomMode)c->os_headroom, zh)); break;
     case R_BT_LOUD:     snprintf(out, n, "%s", bt_loud_name(c->bt_loud)); break;
@@ -391,18 +393,24 @@ static void build_stage(int stage, int row, BuChainView *v) {
                 snprintf(r->value, sizeof(r->value), TR("原生 DSD%d (必选)", "Native DSD%d (required)"), om->dsd_osr);
         } else {
             add_item(v, R_OS_MULT, TR("目标倍率", "PCM Multiplier"), off || bt);
+            add_item(v, R_OS_AVOID_352K, TR("避开 352.8k 破音", "Avoid 352.8k Crackle"), off || bt);
             add_item(v, R_OS_HEADROOM, TR("ISP 防削波裕量", "ISP Headroom"), off || bt);
         }
         int by_out = row == 0 || off;
-        const char *notice = bt ? NULL : os_mult_notice(out, (OsMult)e->os_mult, zh);
+        int cur_id = (row >= 0 && row < v->row_count) ? v->rows[row].id : -1;
+        const char *notice = bt ? NULL : os_mult_notice_ex(out, (OsMult)e->os_mult, e->os_avoid_352k, zh);
         help(v, by_out ? (zh ? om->spec_zh : om->spec_en) : (zh ? fm->spec_zh : fm->spec_en), "");
+        const char *body = (cur_id == R_OS_AVOID_352K)
+                         ? TR("开启后仅在命中 352.8k 时介入：参考组改走 48k/96k/192k→384k，风格组锁整数 4x(176.4k)，其余配置保持原版高精度。",
+                              "Only acts when 352.8k would be chosen: reference filters move to 48k/96k/192k->384k; character filters cap at integer 4x (176.4k).")
+                         : (by_out ? (zh ? om->desc_zh : om->desc_en) : (zh ? fm->desc_zh : fm->desc_en));
         snprintf(v->help, sizeof(v->help), "%s%s%s%s", notice ? notice : "", notice ? "\n" : "",
                  bt ? TR("蓝牙输出时不做超采样。\n", "Not used on Bluetooth output.\n")
                     : scr_hw_os_underpowered(out, (OsFilter)e->os_filter)
                           ? TR("⚠ 当前 CPU 或息屏省电档位偏低，可能掉帧，可在菜单的电源页调整。\n",
                                "Warning: the CPU or screen-off tier is low for this; see Power in the menu.\n")
                           : "",
-                 by_out ? (zh ? om->desc_zh : om->desc_en) : (zh ? fm->desc_zh : fm->desc_en));
+                 body);
         break;
     }
     default: {
@@ -562,14 +570,15 @@ static int set_simple(int id, int val) {
     case R_XF_HEAD:     c.xf_on = val; break;
     case R_XF_FCUT:     c.xf_fcut = xf_clamp_fcut(val); break;
     case R_XF_FEED:     c.xf_feed = xf_clamp_feed(val); break;
-    case R_OS_MULT:     c.os_mult = val; break;
-    case R_OS_DSD:      c.os_dsd = val; break;
-    case R_OS_HEADROOM: c.os_headroom = val; break;
-    case R_BT_LOUD:     c.bt_loud = val; break;
-    default:            return 0;
+    case R_OS_MULT:       c.os_mult = val; break;
+    case R_OS_AVOID_352K: c.os_avoid_352k = val; break;
+    case R_OS_DSD:        c.os_dsd = val; break;
+    case R_OS_HEADROOM:   c.os_headroom = val; break;
+    case R_BT_LOUD:       c.bt_loud = val; break;
+    default:              return 0;
     }
     pin((SndItem)row_item(id), &c);
-    const char *notice = id == R_OS_MULT ? os_mult_notice((OsOutMode)c.os_out, (OsMult)val, ui_lang_is_zh()) : NULL;
+    const char *notice = id == R_OS_MULT ? os_mult_notice_ex((OsOutMode)c.os_out, (OsMult)val, c.os_avoid_352k, ui_lang_is_zh()) : NULL;
     if (notice) g_h.toast(notice);
     return 1;
 }
@@ -585,7 +594,8 @@ static int row_choices(int id, int *cur) {
     case R_TUBE_PRESET: *cur = e->tube_preset; return BI_SOUND_TUBE_CUSTOM + 1;
     case R_TUBE_MATCH:  *cur = e->tube_match;  return 2;
     case R_XF_HEAD:     *cur = e->xf_on;       return 2;
-    case R_OS_MULT:     *cur = e->os_mult;     return OS_MULT_COUNT;
+    case R_OS_MULT:       *cur = e->os_mult;       return OS_MULT_COUNT;
+    case R_OS_AVOID_352K: *cur = e->os_avoid_352k; return 2;
     case R_OS_DSD:      *cur = e->os_dsd;      return OS_DSD_MODE_COUNT;
     case R_OS_HEADROOM: *cur = e->os_headroom; return OS_HR_COUNT;
     case R_BT_LOUD:     *cur = e->bt_loud;     return 4;
@@ -722,7 +732,7 @@ static void open_list(int id) {
         if (cur < 0) cur = 0;
     } else if (n) {
         for (int i = 0; i < n; i++) {
-            c.tube_preset = c.tube_match = c.xf_on = c.os_mult = c.os_dsd = c.os_headroom = c.bt_loud = i;
+            c.tube_preset = c.tube_match = c.xf_on = c.os_mult = c.os_avoid_352k = c.os_dsd = c.os_headroom = c.bt_loud = i;
             row_text(id, &c, 0, "", text[i], sizeof(text[i]));
         }
     } else if (id == R_EQ_PRESET) {

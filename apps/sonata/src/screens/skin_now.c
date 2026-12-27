@@ -60,8 +60,13 @@ static void now_collect(NowInfo *ni, int song) {
     UsbLinkState ust;
     usbaudio_link_get_state(&ust);
     if (ai.playing_valid) {
-        char sr[24];
-        fmt_khz(ai.sample_rate, sr, sizeof(sr));
+        char sr[64];
+        int cross_rate = (ai.os_out_mode != OS_OUT_OFF && ai.os_factor > 1 &&
+                          !ai.os_is_native_dsd && !ai.os_is_dop &&
+                          ai.swr_rate > 0 && ai.src_sample_rate > 0 &&
+                          ai.swr_rate != ai.src_sample_rate && ai.sample_rate != ai.swr_rate);
+        if (cross_rate) os_format_rate_chain(ai.src_sample_rate, ai.swr_rate, ai.sample_rate, sr, sizeof(sr));
+        else fmt_khz(ai.sample_rate, sr, sizeof(sr));
         const char *bd = ai.is_float ? "32-bit Float"
                        : (ai.hw_bit_depth == 32 ? "32-bit" : (ai.hw_bit_depth == 24 ? "24-bit" : "16-bit"));
         int n = 0;
@@ -72,9 +77,15 @@ static void now_collect(NowInfo *ni, int song) {
                 snprintf(ni->chip[n++], 72, "%s %s \xC2\xB7 %s", ai.os_is_dop ? "DoP" : "Native", om->short_badge, sr);
             } else {
                 snprintf(ni->chip[n++], 72, "%s \xC2\xB7 %s", bd, sr);
-                if (ai.os_out_mode != OS_OUT_OFF && ai.os_factor > 1)
-                    snprintf(ni->chip[n++], 72, "%dx %s", ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
-                else snprintf(ni->chip[n++], 72, "%s", TR("1x 原生直通", "1x Bit-Exact"));
+                if (ai.os_out_mode != OS_OUT_OFF && ai.os_factor > 1) {
+                    if (cross_rate) {
+                        char swr_s[24];
+                        os_format_rate_khz(ai.swr_rate, swr_s, sizeof(swr_s));
+                        snprintf(ni->chip[n++], 72, "%s\xC3\x97%d %s", swr_s, ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
+                    } else {
+                        snprintf(ni->chip[n++], 72, "%dx %s", ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
+                    }
+                } else snprintf(ni->chip[n++], 72, "%s", TR("1x 原生直通", "1x Bit-Exact"));
             }
         } else if (ai.out_route == ENGINE_ROUTE_BT) {
             snprintf(ni->chip[n++], 72, "BT %.16s", ai.bt_codec[0] ? ai.bt_codec : "A2DP");
@@ -82,8 +93,15 @@ static void now_collect(NowInfo *ni, int song) {
         } else if (ai.out_route == ENGINE_ROUTE_BUILTIN_DIRECT) {
             snprintf(ni->chip[n++], 72, "%s", ust.hp_plugged ? TR("内置 3.5mm 直通", "3.5mm Direct") : TR("内置扬声器直通", "Speaker Direct"));
             snprintf(ni->chip[n++], 72, "%s \xC2\xB7 %s", ai.hw_bit_depth == 24 ? "24-bit" : "16-bit", sr);
-            if (ai.os_out_mode != OS_OUT_OFF && ai.os_factor > 1)
-                snprintf(ni->chip[n++], 72, "%dx %s", ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
+            if (ai.os_out_mode != OS_OUT_OFF && ai.os_factor > 1) {
+                if (cross_rate) {
+                    char swr_s[24];
+                    os_format_rate_khz(ai.swr_rate, swr_s, sizeof(swr_s));
+                    snprintf(ni->chip[n++], 72, "%s\xC3\x97%d %s", swr_s, ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
+                } else {
+                    snprintf(ni->chip[n++], 72, "%dx %s", ai.os_factor, os_filter_meta(ai.os_filter)->short_badge);
+                }
+            }
         } else {
             snprintf(ni->chip[n++], 72, "%s", TR("系统混音", "System Mix"));
             snprintf(ni->chip[n++], 72, "16-bit \xC2\xB7 %s", sr);

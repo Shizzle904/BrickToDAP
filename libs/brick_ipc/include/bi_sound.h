@@ -20,7 +20,7 @@ typedef struct {
     int tube_on, tube_preset, tube_match;
     int tube_v[BI_SOUND_TUBE_PARAMS]; /* voice dB x100, even % x100, knee dB x10, soft %, output dB x10 */
     int xf_on, xf_fcut, xf_feed;      /* Hz, dB x10 */
-    int os_out, os_filter, os_mult, os_dsd, os_headroom;   /* os_engine.h enum values */
+    int os_out, os_filter, os_mult, os_avoid_352k, os_dsd, os_headroom;   /* os_engine.h enum values */
     int bt_loud;                      /* 0 off .. 3 */
     int style, style_level, style_opt1, style_opt2;   /* style_fx.h: tape, vinyl, sampler */
     int ir_on, ir_mix;                /* convolver: on, filtered share in % */

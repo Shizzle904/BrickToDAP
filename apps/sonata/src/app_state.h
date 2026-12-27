@@ -178,6 +178,7 @@ extern UsbLinkConfig g_usb_cfg;
 extern OsOutMode     g_os_out_mode;
 extern OsFilter      g_os_filter;
 extern OsMult        g_os_mult;
+extern int           g_os_avoid_352k;
 extern OsDsdMode     g_os_dsd_mode;
 extern int           g_os_headroom;
 extern int           g_bt_gain_mode;

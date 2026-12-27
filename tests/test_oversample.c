@@ -221,6 +221,77 @@ static int test_builtin_rates(void) {
     return bad;
 }
 
+/* Scheme 3: avoid_352k switch (off=native, on: REF->384k, CHAR->integer lower factor) + rate chain formatting. */
+static int test_avoid_352k_and_chain(void) {
+    static const int dac_all[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
+    static const int dac_no384[] = { 44100, 48000, 88200, 96000, 176400, 192000, 352800 };
+    int bad = 0;
+    OsPlan p;
+    char buf[64];
+
+    /* avoid_352k == 0: 100% original behavior */
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOXR_LIN, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 0,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 8 || p.target_rate != 352800) bad = 1;
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_NOS_ZOH, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 0,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 8 || p.target_rate != 352800) bad = 1;
+
+    /* avoid_352k == 1 + REF group */
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOXR_LIN, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 48000 || p.factor != 8 || p.target_rate != 384000) bad = 1;
+    os_plan_target_v3(88200, OS_OUT_PCM, OS_FLT_R8B_LIN, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 96000 || p.factor != 4 || p.target_rate != 384000) bad = 1;
+    os_plan_target_v3(176400, OS_OUT_PCM, OS_FLT_SINC_131K, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 192000 || p.factor != 2 || p.target_rate != 384000) bad = 1;
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOXR_LIN, OS_MULT_4X, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 4 || p.target_rate != 176400) bad = 1;
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOXR_LIN, OS_MULT_2X, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 2 || p.target_rate != 88200) bad = 1;
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOXR_LIN, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_no384, 7, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 8 || p.target_rate != 352800) bad = 1;
+
+    /* avoid_352k == 1 + CHAR group */
+    os_plan_target_v3(44100, OS_OUT_PCM, OS_FLT_SOFT_HF, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 44100 || p.factor != 4 || p.target_rate != 176400 || p.eff_out != OS_OUT_PCM) bad = 1;
+    os_plan_target_v3(88200, OS_OUT_PCM, OS_FLT_NOS_ZOH, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 88200 || p.factor != 2 || p.target_rate != 176400 || p.eff_out != OS_OUT_PCM) bad = 1;
+    os_plan_target_v3(176400, OS_OUT_PCM, OS_FLT_WADIA_SPLINE, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 176400 || p.factor != 1 || p.target_rate != 176400 || p.eff_out != OS_OUT_OFF) bad = 1;
+
+    /* Off & DoP unaffected */
+    os_plan_target_v3(352800, OS_OUT_OFF, OS_FLT_SOXR_LIN, OS_MULT_MAX, OS_DSD_MODE_NATIVE, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (p.swr_rate != 352800 || p.factor != 1 || p.target_rate != 352800 || p.eff_out != OS_OUT_OFF) bad = 1;
+    os_plan_target_v3(44100, OS_OUT_DSD128_CLANS, OS_FLT_DSD_DIRECT, OS_MULT_MAX, OS_DSD_MODE_DOP, 1,
+                      dac_all, 8, OS_DAC_FMT_S32, 0, 0, 1, 48000, &p);
+    if (!p.is_dop || p.target_rate != 352800 || p.swr_rate != 44100) bad = 1;
+
+    /* Rate chain formatting & notice suppression */
+    os_format_rate_chain(44100, 48000, 384000, buf, sizeof(buf));
+    if (strcmp(buf, "44.1k>48k>384k") != 0) bad = 1;
+    os_format_rate_chain(88200, 96000, 384000, buf, sizeof(buf));
+    if (strcmp(buf, "88.2k>96k>384k") != 0) bad = 1;
+    os_format_rate_chain(44100, 44100, 176400, buf, sizeof(buf));
+    if (strcmp(buf, "44.1k>176.4k") != 0) bad = 1;
+    os_format_rate_chain(48000, 48000, 48000, buf, sizeof(buf));
+    if (strcmp(buf, "48k") != 0) bad = 1;
+    if (os_mult_notice_ex(OS_OUT_PCM, OS_MULT_MAX, 1, 1) != NULL) bad = 1;
+    if (os_mult_notice_ex(OS_OUT_PCM, OS_MULT_MAX, 0, 1) == NULL) bad = 1;
+
+    printf("avoid 352.8k & chain: %s\n", bad ? "FAIL" : "ok");
+    return bad;
+}
+
 int main(int argc, char **argv) {
     int dur_sec = (argc > 1) ? atoi(argv[1]) : 2;
     if (dur_sec < 2) dur_sec = 2;
@@ -243,7 +314,7 @@ int main(int argc, char **argv) {
     }
 
     static const int CHUNKS[3] = { 1152, 4096, 4608 };
-    int failures = 0; failures += test_builtin_rates();
+    int failures = 0; failures += test_builtin_rates(); failures += test_avoid_352k_and_chain();
 
     for (int f = 0; f < OS_FLT_COUNT; f++) {
         const OsFilterMeta *fm = os_filter_meta((OsFilter)f);

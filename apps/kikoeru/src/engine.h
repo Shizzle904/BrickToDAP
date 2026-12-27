@@ -59,6 +59,7 @@ typedef struct {
     OsOutMode    oversample_out_mode; /* Decoupled Stage-2 output engine */
     OsFilter     oversample_filter;   /* Decoupled Stage-1 pre-filter */
     OsMult       oversample_mult;     /* Target PCM multiplier (2x / 4x / Max) */
+    int          oversample_avoid_352k; /* 1 = redirect 352.8k: REF->384k, CHAR->integer 4x */
     OsDsdMode    oversample_dsd_mode; /* OS_DSD_MODE_NATIVE (default) / OS_DSD_MODE_DOP */
     int          oversample_headroom; /* OsHeadroomMode: 0=off, 1=static -1.5dB, 2=dynamic True-Peak */
 } EngineAudioConfig;
@@ -70,6 +71,7 @@ typedef struct {
     char   bt_codec[32];
     int    card_index;
     int    sample_rate;         /* Active output sample rate (Hz) */
+    int    swr_rate;            /* Intermediate base rate fed to oversampler (Hz) */
     int    bit_depth;           /* Active SDL output bit depth: 16 or 32 */
     int    hw_bit_depth;        /* Verified kernel hw_params bit depth: 16, 24, or 32 */
     int    direct_hw;           /* 1 = direct hw:N,0, 0 = plughw/default */
