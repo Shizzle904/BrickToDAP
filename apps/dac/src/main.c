@@ -27,12 +27,13 @@ static const int k_rates[] = { 0, 44100, 48000, 88200, 96000, 176400, 192000, 35
 static const int k_bits[] = { 0, 16, 24, 32 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-static DacCfg    s_cfg = { DAC_MODE_SOUND, 0, 0, REMOTE_MEDIA };   /* 0 = the computer picks */
+static DacCfg    s_cfg = { DAC_MODE_SOUND, 0, 0, REMOTE_MEDIA, REMOTE_FN_GLOBAL, REMOTE_FN_GLOBAL };   /* 0 = the computer picks */
 static DacStatus s_st;
 static float     s_needle[2];            /* 0 = left stop, 1 = right stop */
 static BtSinkInfo s_bt;
 static int       s_lost;                 /* a computer was connected and went away */
 static int       s_bt_app;               /* started as the Bluetooth receiver app */
+static BtSinkCfg s_bt_cfg;
 
 static int bt_mode(void) { return s_cfg.mode == DAC_MODE_BT; }
 static int has_keys(void) { return s_cfg.mode == DAC_MODE_BOTH || s_cfg.mode == DAC_MODE_KEYS; }
@@ -178,17 +179,30 @@ static void meters_off(int y0, int y1, int h) {
 }
 
 /* What every button does, under the meters: in this mode they all belong to the computer. */
+static void fn_help_text(char *out, size_t sz) {
+    int is_zh = bu_lang_get() == BU_LANG_ZH;
+    if (s_cfg.f1 == REMOTE_FN_GLOBAL && s_cfg.f2 == REMOTE_FN_GLOBAL)
+        snprintf(out, sz, "%s", bu_tr("跟随全局", "Global"));
+    else
+        snprintf(out, sz, "%s / %s", remote_fn_short((RemoteFnKey)s_cfg.f1, is_zh), remote_fn_short((RemoteFnKey)s_cfg.f2, is_zh));
+}
+
 static void draw_keys(int x, int y) {
     int n;
     const RemoteHelp *h = remote_help((RemoteLayout)s_cfg.keys, &n);
-    int rows = (n + 1) / 2;
+    char fn_txt[48];
+    fn_help_text(fn_txt, sizeof(fn_txt));
+    int total = n + 1;
+    int rows = (total + 1) / 2;
     int step = rows > 5 ? 31 : 37;
     int lh = rows > 5 ? 30 : 36;
     int y0 = rows > 5 ? y - 4 : y;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < total; i++) {
         int cx = x + i / rows * 254, cy = y0 + i % rows * step;
-        bu_draw_text_vcenter(BU_FONT_XS, h[i].btn, cx, cy, lh, 80, BU_ALIGN_LEFT, bu_theme_color(BU_COL_ACCENT));
-        bu_draw_text_vcenter(BU_FONT_XS, bu_tr(h[i].zh, h[i].en), cx + 84, cy, lh, 168, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT));
+        const char *btn = i < n ? h[i].btn : "F1 F2";
+        const char *lbl = i < n ? bu_tr(h[i].zh, h[i].en) : fn_txt;
+        bu_draw_text_vcenter(BU_FONT_XS, btn, cx, cy, lh, 80, BU_ALIGN_LEFT, bu_theme_color(BU_COL_ACCENT));
+        bu_draw_text_vcenter(BU_FONT_XS, lbl, cx + 84, cy, lh, 168, BU_ALIGN_LEFT, bu_theme_color(BU_COL_TEXT));
     }
 }
 
@@ -279,26 +293,33 @@ static void draw_remote(void) {
     bu_draw_text(BU_FONT_S, s_cfg.keys == REMOTE_KEYBOARD ? bu_tr("键盘布局 · 在菜单里切换", "Keyboard layout; change it in the menu")
                                                           : bu_tr("媒体布局 · 在菜单里切换", "Media layout; change it in the menu"),
                  48, 150, 928, BU_ALIGN_LEFT, sub);
-    int rows = (n + 1) / 2;
+    char fn_txt[48];
+    fn_help_text(fn_txt, sizeof(fn_txt));
+    int total = n + 1;
+    int rows = (total + 1) / 2;
     int step = rows > 5 ? 82 : 96;
     int ch = rows > 5 ? 68 : 80;
     int y0 = rows > 5 ? 198 : 204;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < total; i++) {
         int x = i < rows ? 48 : 524, y = y0 + i % rows * step;
+        const char *btn = i < n ? h[i].btn : "F1 F2";
+        const char *lbl = i < n ? bu_tr(h[i].zh, h[i].en) : fn_txt;
         bu_fill_round_rect(x, y, 452, ch, 14, bu_theme_color(BU_COL_CARD));
         bu_draw_round_outline(x, y, 452, ch, 14, 1, bu_theme_color(BU_COL_CARD_BORDER));
-        bu_draw_text_vcenter(BU_FONT_M, h[i].btn, x + 24, y, ch, 130, BU_ALIGN_LEFT, accent);
-        bu_draw_text_vcenter(BU_FONT_M, bu_tr(h[i].zh, h[i].en), x + 160, y, ch, 272, BU_ALIGN_LEFT, text);
+        bu_draw_text_vcenter(BU_FONT_M, btn, x + 24, y, ch, 130, BU_ALIGN_LEFT, accent);
+        bu_draw_text_vcenter(BU_FONT_M, lbl, x + 160, y, ch, 272, BU_ALIGN_LEFT, text);
     }
 }
 
 static void draw_waiting_bt(void) {
     BuColor accent = bu_theme_color(BU_COL_ACCENT), text = bu_theme_color(BU_COL_TEXT), sub = bu_theme_color(BU_COL_TEXT_SUB);
     int failed = s_st.usb == DAC_USB_FAILED;
+    int reconn = !failed && s_st.usb == DAC_USB_READY && s_bt.reconnecting;
     bu_draw_text(BU_FONT_XL, failed ? bu_tr("蓝牙接收没有启动", "Receiver did not start")
                              : s_st.usb == DAC_USB_STARTING ? bu_tr("正在切换蓝牙…", "Switching Bluetooth...")
-                                                            : bu_tr("等待手机连接", "Waiting for a phone"),
-                 96, 150, 832, BU_ALIGN_LEFT, text);
+                             : reconn ? bu_tr("正在自动回连…", "Auto-reconnecting...")
+                                      : bu_tr("等待手机连接", "Waiting for a phone"),
+                 96, 142, 832, BU_ALIGN_LEFT, text);
     if (failed) {
         char b[200];
         snprintf(b, sizeof(b), bu_tr("请确认「蓝牙」组件已安装、蓝牙可以打开（代码 %d）。按 A 重试。",
@@ -306,11 +327,27 @@ static void draw_waiting_bt(void) {
         bu_draw_text_wrap(BU_FONT_M, b, 96, 240, 832, 240, BU_ALIGN_LEFT, sub);
         return;
     }
+    if (reconn) {
+        char note[160];
+        if (s_bt.reconn_peer[0])
+            snprintf(note, sizeof(note), bu_tr("正在回连上次设备：%s（也可直接从手机连接）",
+                                               "Reconnecting to %s (or connect from phone)"), s_bt.reconn_peer);
+        else
+            snprintf(note, sizeof(note), "%s", bu_tr("正在回连上一台已配对设备…", "Reconnecting to last paired device..."));
+        bu_draw_text(BU_FONT_M, note, 96, 212, 832, BU_ALIGN_LEFT, accent);
+    } else if (s_st.usb == DAC_USB_READY && btsink_has_last_device()) {
+        bu_draw_text(BU_FONT_M, s_bt_cfg.auto_reconnect
+                                    ? bu_tr("已开启自动回连 · 按 A 可再次尝试回连上次设备", "Auto-reconnect is on · Press A to retry")
+                                    : bu_tr("自动回连已关闭 · 可在菜单开启或按 A 手动回连", "Auto-reconnect is off · Enable in menu or press A"),
+                     96, 212, 832, BU_ALIGN_LEFT, sub);
+    }
     const char *const step[3] = { bu_tr("在手机上打开蓝牙设置", "Open Bluetooth settings on the phone"),
-                                  bu_tr("选择「BrickToDAP」配对或连接", "Pair or connect \"BrickToDAP\""),
+                                  s_bt_cfg.auto_reconnect && btsink_has_last_device()
+                                      ? bu_tr("自动回连上次设备，或选择「BrickToDAP」", "Auto-reconnecting last device, or pick \"BrickToDAP\"")
+                                      : bu_tr("选择「BrickToDAP」配对或连接", "Pair or connect \"BrickToDAP\""),
                                   bu_tr("开始播放，声音会经过音效再输出", "Play; the sound goes through the sound chain") };
     for (int i = 0; i < 3; i++) {
-        int y = 260 + i * 80;
+        int y = 286 + i * 80;
         char n[2] = { (char)('1' + i), 0 };
         bu_draw_ring(118, y + 20, 22, 2, accent);
         bu_draw_text_vcenter(BU_FONT_S, n, 96, y - 2, 44, 44, BU_ALIGN_CENTER, accent);
@@ -388,7 +425,7 @@ static void draw_waiting(void) {
 
 /* ---------------- menu ---------------- */
 
-enum { M_MODE = 1, M_RATE, M_BITS, M_KEYS, M_MUTE, M_ROUTE, M_SOUND, M_EXIT };
+enum { M_MODE = 1, M_RATE, M_BITS, M_KEYS, M_F1, M_F2, M_BT_AUTO, M_MUTE, M_ROUTE, M_SOUND, M_EXIT };
 static BuMenu s_menu;
 static int    s_menu_rate;               /* the rate slot as last agreed to */
 
@@ -407,7 +444,15 @@ static void menu_open(void) {
         bu_menu_add_choice(&s_menu, M_RATE, 0, bu_tr("采样率", "Sample Rate"), rates, COUNT(rates), index_of(k_rates, COUNT(k_rates), s_cfg.rate));
         bu_menu_add_choice(&s_menu, M_BITS, 0, bu_tr("位深", "Bit Depth"), bits, COUNT(bits), index_of(k_bits, COUNT(k_bits), s_cfg.bits));
         const char *keys[] = { bu_tr("媒体", "Media"), bu_tr("键盘", "Keyboard") };
+        const char *fn_opts[REMOTE_FN_COUNT];
+        int is_zh = bu_lang_get() == BU_LANG_ZH;
+        for (int i = 0; i < REMOTE_FN_COUNT; i++) fn_opts[i] = remote_fn_name((RemoteFnKey)i, is_zh);
         bu_menu_add_choice(&s_menu, M_KEYS, 0, bu_tr("按键布局", "Buttons"), keys, REMOTE_LAYOUTS, s_cfg.keys);
+        bu_menu_add_choice(&s_menu, M_F1, 0, bu_tr("F1 按键", "F1 Key"), fn_opts, REMOTE_FN_COUNT, s_cfg.f1);
+        bu_menu_add_choice(&s_menu, M_F2, 0, bu_tr("F2 按键", "F2 Key"), fn_opts, REMOTE_FN_COUNT, s_cfg.f2);
+    } else {
+        const char *onoff[] = { bu_tr("关", "Off"), bu_tr("开", "On") };
+        bu_menu_add_choice(&s_menu, M_BT_AUTO, 0, bu_tr("自动回连", "Auto Reconnect"), onoff, 2, s_bt_cfg.auto_reconnect ? 1 : 0);
     }
     bu_menu_add_item(&s_menu, M_MUTE, 1, bu_tr("掌机静音", "Mute Handheld"), s_st.muted ? bu_tr("开", "On") : bu_tr("关", "Off"));
     bu_menu_add_item(&s_menu, M_ROUTE, 1, bu_tr("切换输出", "Switch Output"), "");
@@ -446,16 +491,26 @@ static int menu_input(const BpInputEvent *ev) {
         return 1;
     }
     /* The computer sees a reconnect for every change, so apply it once, when the menu closes. */
+    if (!s_menu.open && s_bt_app) {
+        int ar = bu_menu_get_item_choice(&s_menu, M_BT_AUTO) ? 1 : 0;
+        if (ar != s_bt_cfg.auto_reconnect) {
+            s_bt_cfg.auto_reconnect = ar;
+            btsink_set_auto_reconnect(ar);
+        }
+    }
     if (!s_menu.open && !s_bt_app) {
         int rate = k_rates[bu_menu_get_item_choice(&s_menu, M_RATE)], bits = k_bits[bu_menu_get_item_choice(&s_menu, M_BITS)];
         int mode = bu_menu_get_item_choice(&s_menu, M_MODE), keys = bu_menu_get_item_choice(&s_menu, M_KEYS);
-        DacCfg next = { mode, rate, bits, keys };
+        int f1 = bu_menu_get_item_choice(&s_menu, M_F1), f2 = bu_menu_get_item_choice(&s_menu, M_F2);
+        DacCfg next = { mode, rate, bits, keys, f1, f2 };
         if (memcmp(&next, &s_cfg, sizeof(next)) != 0) {
+            int fmt_changed = mode != s_cfg.mode || rate != s_cfg.rate || bits != s_cfg.bits;
             if (s_cfg.mode == DAC_MODE_KEYS && mode != DAC_MODE_KEYS) bi_player_preempt_others(BI_PLAYER_NONE);
             s_cfg = next;
             panel_save(&s_cfg);
             remote_release();
-            engine_set_format((DacMode)mode, rate, bits);
+            remote_set_fn((RemoteFnKey)s_cfg.f1, (RemoteFnKey)s_cfg.f2);
+            if (fmt_changed) engine_set_format((DacMode)mode, rate, bits);
         }
     }
     return 0;
@@ -522,6 +577,9 @@ int main(int argc, char **argv) {
     if (s_bt_app) s_cfg.mode = DAC_MODE_BT;
     else if (s_cfg.mode < 0 || s_cfg.mode >= DAC_MODE_BT) s_cfg.mode = DAC_MODE_SOUND;
     if (s_cfg.keys < 0 || s_cfg.keys >= REMOTE_LAYOUTS) s_cfg.keys = REMOTE_MEDIA;
+    if (s_cfg.f1 < 0 || s_cfg.f1 >= REMOTE_FN_COUNT) s_cfg.f1 = REMOTE_FN_GLOBAL;
+    if (s_cfg.f2 < 0 || s_cfg.f2 >= REMOTE_FN_COUNT) s_cfg.f2 = REMOTE_FN_GLOBAL;
+    remote_set_fn((RemoteFnKey)s_cfg.f1, (RemoteFnKey)s_cfg.f2);
     if (s_cfg.mode != DAC_MODE_KEYS) bi_player_preempt_others(BI_PLAYER_NONE);
     s_cfg.rate = k_rates[index_of(k_rates, COUNT(k_rates), s_cfg.rate)];
     s_cfg.bits = k_bits[index_of(k_bits, COUNT(k_bits), s_cfg.bits)];
@@ -533,8 +591,7 @@ int main(int argc, char **argv) {
     uint32_t last_sys = bp_now_ms(), last_poll = 0, repeat_at = 0;
     uint32_t linked_ms = bp_now_ms();
     int held_awake = 1;
-    BtSinkCfg bt_cfg;
-    btsink_config(&bt_cfg);
+    btsink_config(&s_bt_cfg);
     int held = -1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
 
     while (running && !g_quit) {
@@ -543,6 +600,12 @@ int main(int argc, char **argv) {
         int popup = panel_is_open() || s_menu.open || power.open || leave.open;
         int meters = visible && !popup && s_st.connected && s_cfg.mode != DAC_MODE_KEYS && !still();
         int remote = has_keys() && s_st.connected && !popup && !bp_is_screen_off();
+        unsigned int qk_sup = 0u;
+        if (remote) {
+            if (s_cfg.f1 != REMOTE_FN_GLOBAL) qk_sup |= BP_QK_SUPPRESS_F1;
+            if (s_cfg.f2 != REMOTE_FN_GLOBAL) qk_sup |= BP_QK_SUPPRESS_F2;
+        }
+        bp_input_set_qk_suppress(qk_sup);
         if (remote) remote_tick();
         else remote_release();
         engine_set_metering(meters && s_st.receiving);
@@ -583,7 +646,7 @@ int main(int argc, char **argv) {
         s_bt = bt;
         /* A receiver nobody is connected to must not keep the handheld up all night. */
         if (!bt_mode() || s_st.connected) linked_ms = now;
-        int awake = now - linked_ms < (uint32_t)bt_cfg.idle_min * 60000u;
+        int awake = now - linked_ms < (uint32_t)s_bt_cfg.idle_min * 60000u;
         if (awake != held_awake) {
             if (awake) bp_keep_awake_acquire("dac");
             else bp_keep_awake_release("dac");
@@ -649,6 +712,10 @@ int main(int argc, char **argv) {
                 else if (remote) continue;
                 else if (ev->btn == BP_BTN_Y) panel_next_route();
                 else if (ev->btn == BP_BTN_A && s_st.usb == DAC_USB_FAILED) { engine_stop(); engine_start((DacMode)s_cfg.mode, s_cfg.rate, s_cfg.bits); }
+                else if (ev->btn == BP_BTN_A && bt_mode() && !s_st.connected && s_st.usb == DAC_USB_READY && btsink_has_last_device()) {
+                    btsink_command(BTSINK_RECONNECT);
+                    bu_toast_show(bu_tr("正在回连上一台设备…", "Reconnecting last device..."), BU_TOAST_INFO, 2500);
+                }
                 else if (ev->btn == BP_BTN_A && bt_mode()) btsink_command(BTSINK_PLAY_PAUSE);
                 else if (ev->btn == BP_BTN_X && bt_mode()) engine_set_muted(!s_st.muted);
                 else if (ev->btn == BP_BTN_A) engine_set_muted(!s_st.muted);
@@ -695,6 +762,7 @@ int main(int argc, char **argv) {
         }
         else if (playing) h[nh++] = (BuHintItem){ "A", s_st.muted ? bu_tr("取消静音", "Unmute") : bu_tr("静音", "Mute") };
         else if (s_st.usb == DAC_USB_FAILED) h[nh++] = (BuHintItem){ "A", bu_tr("重试", "Retry") };
+        else if (bt_mode() && s_st.usb == DAC_USB_READY && btsink_has_last_device()) h[nh++] = (BuHintItem){ "A", bu_tr("回连上次设备", "Reconnect") };
         if (!control && s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "Y", bu_tr("切换输出", "Output") };
         if (s_cfg.mode != DAC_MODE_KEYS) h[nh++] = (BuHintItem){ "MENU+START", bu_tr("音效", "Sound") };
         if (!control) h[nh++] = (BuHintItem){ "MENU", bu_tr("菜单", "Menu") };
@@ -719,6 +787,7 @@ int main(int argc, char **argv) {
     if (!bp_is_screen_off()) farewell(bt_mode() ? bu_tr("正在切回耳机模式…", "Restoring Bluetooth...") : bu_tr("正在断开电脑…", "Disconnecting..."));
     bi_powertuner_audio_floor(0, 0);
     bi_powertuner_adapt(0, 0, 0);
+    bp_input_set_qk_suppress(0u);
     remote_release();
     engine_stop();
     panel_shutdown();

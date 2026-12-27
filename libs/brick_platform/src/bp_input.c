@@ -305,6 +305,15 @@ void bp_input_get_config(BpInputConfig *out) {
 
 static BpButton g_rep_btn = BP_BTN_COUNT;
 static uint32_t g_rep_next_ms = 0;
+static unsigned int g_qk_suppress = 0u;
+
+void bp_input_set_qk_suppress(unsigned int mask) {
+    g_qk_suppress = mask & (BP_QK_SUPPRESS_F1 | BP_QK_SUPPRESS_F2);
+    if ((g_rep_btn == BP_BTN_F1 && (g_qk_suppress & BP_QK_SUPPRESS_F1)) ||
+        (g_rep_btn == BP_BTN_F2 && (g_qk_suppress & BP_QK_SUPPRESS_F2))) {
+        g_rep_btn = BP_BTN_COUNT;
+    }
+}
 
 static void probe_aux_evdev_once(void);
 static int  read_fn_gpio(int *out_val);
@@ -356,6 +365,8 @@ int bp_quick_key_repeat(void) {
 
 int bp_quick_key_brightness(BpButton btn) {
     if (btn != BP_BTN_F1 && btn != BP_BTN_F2) return 0;
+    if (btn == BP_BTN_F1 && (g_qk_suppress & BP_QK_SUPPRESS_F1)) return 0;
+    if (btn == BP_BTN_F2 && (g_qk_suppress & BP_QK_SUPPRESS_F2)) return 0;
     BpInputConfig cfg;
     if (!g_cfg_inited) {
         (void)bp_input_config_load(NULL, &g_in_cfg);   /* leaves the defaults if there is no file */
@@ -472,6 +483,8 @@ void bp_js0_close(void) {
         g_js_fd = -1;
     }
     g_js_btn_mask = 0;
+    g_qk_suppress = 0u;
+    g_rep_btn = BP_BTN_COUNT;
     reset_menu_chord_state();
 }
 

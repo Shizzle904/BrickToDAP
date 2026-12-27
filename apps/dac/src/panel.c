@@ -66,6 +66,8 @@ void panel_init(DacCfg *cfg) {
             sscanf(line, "rate=%d", &cfg->rate);
             sscanf(line, "bits=%d", &cfg->bits);
             sscanf(line, "keys=%d", &cfg->keys);
+            sscanf(line, "f1=%d", &cfg->f1);
+            sscanf(line, "f2=%d", &cfg->f2);
         }
         fclose(f);
     }
@@ -80,7 +82,8 @@ void panel_init(DacCfg *cfg) {
 void panel_save(const DacCfg *c) {
     char b[1200], o[1024];
     if (snd_ovr_format(&s_ovr, o, sizeof(o)) < 0) o[0] = 0;
-    int n = snprintf(b, sizeof(b), "mode=%d\nrate=%d\nbits=%d\nkeys=%d\n%s", c->mode, c->rate, c->bits, c->keys, o);
+    int n = snprintf(b, sizeof(b), "mode=%d\nrate=%d\nbits=%d\nkeys=%d\nf1=%d\nf2=%d\n%s",
+                     c->mode, c->rate, c->bits, c->keys, c->f1, c->f2, o);
     bi_write_file_atomic(CFG_FILE, b, (size_t)n);
     s_dirty = 0;
 }
@@ -218,6 +221,7 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         v->stages[i].changed = i != ST_OUT && snd_ovr_any(&s_ovr, st[i].a, st[i].b);
     }
     const char *title = st[stage].n, *help = "";
+    char os_help[420] = "";
     switch (stage) {
     case ST_TUBE:
         add(v, SND_TUBE_ON, bu_tr("开关", "Tube Glow"), 0);
@@ -238,16 +242,37 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         add(v, SND_OS_MULT, bu_tr("目标倍率", "Multiplier"), !s_eff.os_out);
         add(v, SND_OS_AVOID_352K, bu_tr("避开 352.8k 破音", "Avoid 352.8k Crackle"), !s_eff.os_out);
         add(v, SND_OS_HEADROOM, bu_tr("ISP 防削波裕量", "ISP Headroom"), !s_eff.os_out);
-        if (row == 1) {
-            const OsFilterMeta *m = os_filter_meta((OsFilter)s_eff.os_filter);
-            title = zh() ? m->spec_zh : m->spec_en;
-            help = zh() ? m->desc_zh : m->desc_en;
-        } else if (row == 3) {
-            help = bu_tr("开启后仅在命中 352.8k 时介入：参考组改走 48k/96k/192k→384k，风格组锁整数 4x(176.4k)，其余配置保持原版高精度。",
-                         "Only acts when 352.8k would be chosen: reference filters move to 48k/96k/192k->384k; character filters cap at integer 4x (176.4k).");
-        } else {
-            help = bu_tr("这里只用 PCM 超采样；全局设成 DSD 时按 PCM 处理。长滤波器会增加延迟，看视频时建议关闭。",
-                         "Only PCM oversampling is used here. Long filters add delay: turn this off for video.");
+        {
+            DacStatus ds;
+            char chain[64] = "";
+            const char *base_help;
+            engine_status(&ds);
+            if (row == 1) {
+                const OsFilterMeta *m = os_filter_meta((OsFilter)s_eff.os_filter);
+                title = zh() ? m->spec_zh : m->spec_en;
+                base_help = zh() ? m->desc_zh : m->desc_en;
+            } else if (row == 3) {
+                base_help = bu_tr("开启后仅在命中 352.8k 时介入：参考组改走 48k/96k/192k→384k，风格组锁整数 4x(176.4k)，其余配置保持原版高精度。",
+                                  "Only acts when 352.8k would be chosen: reference filters move to 48k/96k/192k->384k; character filters cap at integer 4x (176.4k).");
+            } else {
+                base_help = bu_tr("这里只用 PCM 超采样；全局设成 DSD 时按 PCM 处理。长滤波器会增加延迟，看视频时建议关闭。",
+                                  "Only PCM oversampling is used here. Long filters add delay: turn this off for video.");
+            }
+            if (ds.out_ok) {
+                os_format_rate_chain(ds.in_rate, ds.swr_rate, ds.out_rate, chain, sizeof(chain));
+                if (ds.in_rate >= 384000) {
+                    snprintf(os_help, sizeof(os_help), bu_tr("当前链路：%s（输入已达 384k 上限，无法再倍频）\n%s",
+                                                             "Current: %s (input is at 384k ceiling)\n%s"), chain, base_help);
+                } else if (ds.in_rate >= 192000) {
+                    snprintf(os_help, sizeof(os_help), bu_tr("当前链路：%s（输入 192k 最高仅可 2x 至 384k）\n%s",
+                                                             "Current: %s (192k caps at 2x / 384k)\n%s"), chain, base_help);
+                } else {
+                    snprintf(os_help, sizeof(os_help), bu_tr("当前链路：%s\n%s", "Current: %s\n%s"), chain, base_help);
+                }
+                help = os_help;
+            } else {
+                help = base_help;
+            }
         }
         break;
     case ST_EQ:
@@ -310,6 +335,7 @@ static void use_max_mult(int yes) {
     c.os_mult = OS_MULT_MAX;
     snd_ovr_pin(&s_ovr, SND_OS_MULT, &c);
     edited();
+    panel_save(s_cfg);
 }
 
 static void step(void *u, int id, int dir, int big) {

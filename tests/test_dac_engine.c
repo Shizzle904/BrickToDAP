@@ -341,6 +341,25 @@ int main(int argc, char **argv) {
     int seen = 0;
     for (int i = 0; i < 30; i++) { run(0.02); seen |= st.usb == DAC_USB_READY && st.connected; }
     assert(!seen && st.usb == DAC_USB_READY);
+    usb_dac();
+    pc_format(48000, 4);
+    engine_set_format(DAC_MODE_SOUND, 0, 0);
+    c.os_out = 1; c.os_mult = 2; c.os_filter = 5; c.os_avoid_352k = 0;
+    engine_set_sound(&c);
+    pc_play(1);
+    run(0.8);
+    assert(st.out_ok && st.in_rate == 48000 && st.out_rate == 384000);
+    c.os_mult = 1; engine_set_sound(&c); run(0.4);
+    assert(st.out_ok && st.out_rate == 192000);
+    c.os_mult = 0; engine_set_sound(&c); run(0.4);
+    assert(st.out_ok && st.out_rate == 96000);
+    c.os_out = 0; engine_set_sound(&c); run(0.4);
+    assert(st.out_ok && st.out_rate == 48000);
+    pc_play(0); run(0.4);
+    c.os_out = 1; c.os_mult = 1; engine_set_sound(&c); run(0.4);
+    assert(st.out_ok && st.out_rate == 192000);      /* live reopen even while paused */
+    pc_play(1); run(0.4);
+    assert(st.out_ok && st.out_rate == 192000);
     usb_dac_set(0);                             /* the USB DAC goes too */
     run(0.7);
     assert(!st.dac_present && st.route == BI_ROUTE_BUILTIN);

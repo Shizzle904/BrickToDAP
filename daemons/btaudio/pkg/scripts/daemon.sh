@@ -13,6 +13,8 @@ ARGS_ENV="/tmp/btaudio_args.env"
 ROLEF="/tmp/btaudio_role"
 ROLE_SAVE="/tmp/btaudio_role.save"
 SINK_CONF="/mnt/SDCARD/System/bricktodap/btsink.conf"
+SINK_LAST_MACF="/mnt/SDCARD/System/bricktodap/btsink_last_mac"
+SINK_RECONN_FLAG="/tmp/btsink_reconnecting"
 
 BIN_HD="$APPDIR/bin/bluealsa-hd"
 BIN_CLI="$APPDIR/bin/bluealsa-cli"
@@ -605,6 +607,103 @@ sink_agent() {
     ) >/dev/null 2>&1 < /dev/null &
 }
 
+sink_auto_reconnect_enabled() {
+    [ -r "$SINK_CONF" ] || return 0
+    ar_val="$(sed -n 's/^auto_reconnect=//p' "$SINK_CONF" 2>/dev/null | head -n 1 | tr -d '\r\n ')"
+    [ "$ar_val" = "0" ] && return 1
+    return 0
+}
+
+connect_sink_mac_retry() {
+    cmac="$(printf '%s' "$1" | tr -d '\r\n ' | tr 'a-f' 'A-F')"
+    max_try="${2:-3}"
+    case "$cmac" in
+        [0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]) ;;
+        *) return 1 ;;
+    esac
+    dev_path="/org/bluez/hci0/dev_$(printf '%s' "$cmac" | tr ':' '_')"
+    peer_name="$(bluetoothctl info "$cmac" < /dev/null 2>/dev/null | sed -n 's/^[[:space:]]*Alias:[[:space:]]*//p' | head -n 1 | tr -d '\r')"
+    [ -n "$peer_name" ] || peer_name="$cmac"
+    trap 'rm -f "$SINK_RECONN_FLAG"' EXIT INT TERM
+    printf '%s\n' "$peer_name" > "$SINK_RECONN_FLAG"
+    t_i=1
+    while [ "$t_i" -le "$max_try" ]; do
+        [ -f "$ROLEF" ] || return 1
+        [ -n "$(get_connected_bt_macs)" ] && return 0
+        log_msg "Sink reconnect attempt $t_i/$max_try -> $cmac"
+        if command -v dbus-send >/dev/null 2>&1; then
+            out="$(dbus-send --system --print-reply --reply-timeout=8000 --dest=org.bluez \
+                "$dev_path" org.bluez.Device1.Connect < /dev/null 2>&1)"
+            rc=$?
+            if [ "$rc" -eq 0 ] || printf '%s' "$out" | grep -q 'AlreadyConnected'; then
+                log_msg "Sink reconnect succeeded -> $cmac"
+                return 0
+            fi
+            out2="$(dbus-send --system --print-reply --reply-timeout=8000 --dest=org.bluez \
+                "$dev_path" org.bluez.Device1.ConnectProfile \
+                "string:0000110a-0000-1000-8000-00805f9b34fb" < /dev/null 2>&1)"
+            rc2=$?
+            if [ "$rc2" -eq 0 ] || printf '%s' "$out2" | grep -q 'AlreadyConnected'; then
+                log_msg "Sink reconnect succeeded (A2DP Source profile) -> $cmac"
+                return 0
+            fi
+            err_line="$(printf '%s' "$out2" | tr '\r\n' ' ' | head -c 160)"
+            log_msg "Sink reconnect attempt $t_i failed ($cmac): $err_line"
+        else
+            out="$(bluetoothctl connect "$cmac" < /dev/null 2>&1)"
+            if printf '%s' "$out" | grep -q 'Connection successful'; then
+                log_msg "Sink reconnect succeeded (bluetoothctl) -> $cmac"
+                return 0
+            fi
+        fi
+        if [ "$t_i" -lt "$max_try" ]; then
+            if [ "$t_i" -eq 1 ]; then
+                sleep 0.8 2>/dev/null || sleep 1
+            else
+                sleep 1.5 2>/dev/null || sleep 1
+            fi
+        fi
+        [ -f "$ROLEF" ] || return 1
+        t_i=$((t_i + 1))
+    done
+    return 1
+}
+
+reconnect_sink_last() {
+    force="${1:-0}"
+    is_sink || return 0
+    if [ "$force" != "1" ] && ! sink_auto_reconnect_enabled; then
+        log_msg "Sink auto-reconnect disabled by btsink.conf"
+        return 0
+    fi
+    [ -r "$SINK_LAST_MACF" ] || { log_msg "Sink reconnect skipped: no $SINK_LAST_MACF"; return 0; }
+    mac="$(head -n 1 "$SINK_LAST_MACF" 2>/dev/null | tr -d '\r\n ' | tr 'a-f' 'A-F')"
+    case "$mac" in
+        [0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]) ;;
+        *) log_msg "Sink reconnect skipped: invalid MAC '$mac'"; return 0 ;;
+    esac
+    if [ -x "$RTDIR/bluealsa-cli" ]; then
+        w=0
+        while [ "$w" -lt 25 ]; do
+            LD_LIBRARY_PATH="$RTDIR/lib:/usr/lib:/usr/lib64" "$RTDIR/bluealsa-cli" status >/dev/null 2>&1 && break
+            w=$((w + 1))
+            sleep 0.1 2>/dev/null || sleep 1
+        done
+    else
+        sleep 1
+    fi
+    [ -f "$ROLEF" ] || return 0
+    [ -n "$(get_connected_bt_macs)" ] && return 0
+    if command -v bluetoothctl >/dev/null 2>&1; then
+        bluetoothctl paired-devices < /dev/null 2>/dev/null | tr 'a-f' 'A-F' | grep -q "$mac" || {
+            log_msg "Sink reconnect skipped: $mac is not paired"
+            return 0
+        }
+    fi
+    log_msg "Reconnecting last sink peer: $mac"
+    ( trap '' HUP; connect_sink_mac_retry "$mac" 3 >/dev/null 2>&1 < /dev/null & )
+}
+
 role_sink() {
     is_sink && return 0
     command -v bluetoothctl >/dev/null 2>&1 || return 3
@@ -628,6 +727,7 @@ role_sink() {
     for m in $prev; do bluetoothctl disconnect "$m" >/dev/null 2>&1 < /dev/null; done
     install_hook || { role_source; return 4; }
     sink_agent
+    reconnect_sink_last 0
     log_msg "Receiver role on"
     return 0
 }
@@ -651,7 +751,7 @@ role_source() {
     elif [ -n "$prev" ]; then
         reconnect_bt_macs "$prev"
     fi
-    rm -f "$ROLE_SAVE" "$ROLE_SAVE.macs"
+    rm -f "$ROLE_SAVE" "$ROLE_SAVE.macs" "$SINK_RECONN_FLAG"
     log_msg "Receiver role off"
     return 0
 }
@@ -741,6 +841,7 @@ case "$1" in
     bt_off)           bt_toggle off ;;
     has_connected)    [ -n "$(get_connected_bt_macs)" ] && exit 0 || exit 1 ;;
     reconnect)        reconnect_bt_macs "" ;;
+    sink_reconnect)   acquire_lock; reconnect_sink_last 1 ;;
     role)
         acquire_lock
         case "$2" in

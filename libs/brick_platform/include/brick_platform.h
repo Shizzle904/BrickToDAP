@@ -173,6 +173,9 @@ int  bp_js0_poll_fg(BpInputEvent *out, int max_ev);
  * or swallowed because the screen is dimmed / off or the keys are locked).
  * bp_js0_poll_fg() already does this, so its callers never see that press. */
 int  bp_quick_key_brightness(BpButton btn);
+#define BP_QK_SUPPRESS_F1 (1u << 0)
+#define BP_QK_SUPPRESS_F2 (1u << 1)
+void bp_input_set_qk_suppress(unsigned int mask);
 /* Holding the brightness key keeps stepping (no other F1/F2 action repeats). Does the step when
  * one is due and returns the ms until the next, or -1. bp_js0_poll_fg() and
  * bp_input_wait_timeout() already take care of it for their callers. */

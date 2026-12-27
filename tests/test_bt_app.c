@@ -22,7 +22,9 @@ void engine_set_muted(int on) { eng.muted = on; muted_calls++; }
 void engine_set_metering(int on) { (void)on; }
 void engine_vu(float *l, float *r) { *l = *r = 0.2f; }
 void engine_status(DacStatus *s) { *s = eng; }
-void btsink_config(BtSinkCfg *c) { c->buffer_ms = 200; c->idle_min = 10; }
+void btsink_config(BtSinkCfg *c) { c->buffer_ms = 200; c->idle_min = 10; c->auto_reconnect = 1; }
+void btsink_set_auto_reconnect(int on) { (void)on; }
+int  btsink_has_last_device(void) { return 0; }
 void btsink_info(BtSinkInfo *o) { *o = phone; }
 void btsink_command(BtSinkCmd c) { (void)c; cmds++; }
 void panel_init(DacCfg *c) { c->mode = saved_mode; }
@@ -40,6 +42,10 @@ int  os_adaptive_dac_khz(OsOutMode m, OsFilter f, int tube, int rate, int bt) { 
 void high_ask(int o, void (*a)(int)) { (void)o; (void)a; }
 int  high_asking(void) { return 0; }
 void high_draw(uint32_t t) { (void)t; }
+static unsigned int qk_suppress_mask;
+void remote_set_fn(RemoteFnKey f1, RemoteFnKey f2) { (void)f1; (void)f2; }
+const char *remote_fn_name(RemoteFnKey k, int zh) { (void)k; return zh ? "跟随全局" : "Follow global"; }
+const char *remote_fn_short(RemoteFnKey k, int zh) { (void)k; return zh ? "全局" : "Global"; }
 int  remote_input(RemoteLayout l, const BpInputEvent *ev) { (void)l; (void)ev; return 0; }
 void remote_release(void) {}
 void remote_tick(void) {}
@@ -57,6 +63,7 @@ void bp_keep_awake_release(const char *t) { (void)t; }
 int  bp_is_screen_off(void) { return 0; }
 int  bp_dim_is_active(void) { return 0; }
 int  bp_input_is_hold_active(void) { return 0; }
+void bp_input_set_qk_suppress(unsigned int mask) { qk_suppress_mask = mask; }
 void bp_poll_sys_status(BpSysStatus *o) { memset(o, 0, sizeof(*o)); }
 BpPowerKeyEvent bp_powerkey_poll(uint32_t t) { (void)t; return BP_PWRKEY_NONE; }
 
@@ -160,7 +167,17 @@ static void run(const char *arg, int mode_on_disk, const struct Key *s, int n) {
 }
 
 static void dump_waiting(void) { ui_dump("bt_waiting"); }
+static void start_reconnecting(void) {
+    phone.reconnecting = 1;
+    snprintf(phone.reconn_peer, sizeof(phone.reconn_peer), "Test Phone");
+}
+static void check_reconnecting(void) {
+    ui_dump("bt_reconnecting");
+    assert(ui_has("正在自动回连…") && ui_has("Test Phone"));
+}
 static void phone_plays(void) {
+    phone.reconnecting = 0;
+    phone.reconn_peer[0] = '\0';
     eng.connected = eng.receiving = eng.out_ok = 1;
     eng.in_rate = eng.out_rate = 44100;
     eng.route = BI_ROUTE_BUILTIN;
@@ -175,7 +192,7 @@ static void phone_plays(void) {
 static void check_menu_bt(void) {
     ui_dump("bt_menu");
     assert(strcmp(menu_title, "蓝牙接收") == 0);
-    assert(strcmp(menu_dump, "掌机静音|切换输出|音效|退出蓝牙接收|") == 0);
+    assert(strcmp(menu_dump, "自动回连|掌机静音|切换输出|音效|退出蓝牙接收|") == 0);
 }
 static void check_playing(void) {
     ui_dump("bt_playing");
@@ -188,7 +205,7 @@ static void check_leave(void) {
 static void check_menu_dac(void) {
     ui_dump("dac_menu");
     assert(strcmp(menu_title, "DAC 模式") == 0);
-    assert(strcmp(menu_dump, "模式|采样率|位深|按键布局|掌机静音|切换输出|音效|退出 DAC 模式|") == 0);
+    assert(strcmp(menu_dump, "模式|采样率|位深|按键布局|F1 按键|F2 按键|掌机静音|切换输出|音效|退出 DAC 模式|") == 0);
 }
 
 #define N(a) ((int)(sizeof(a) / sizeof((a)[0])))
@@ -199,7 +216,8 @@ int main(void) {
 
     /* The receiver app, whatever an old dac.cfg says. */
     static const struct Key bt[] = {
-        { NONE, NULL }, { NONE, dump_waiting }, { BP_BTN_MENU, NULL }, { NONE, NULL }, { BP_BTN_B, check_menu_bt },
+        { NONE, NULL }, { NONE, dump_waiting }, { NONE, start_reconnecting }, { NONE, check_reconnecting },
+        { BP_BTN_MENU, NULL }, { NONE, NULL }, { BP_BTN_B, check_menu_bt },
         { NONE, phone_plays }, { BP_BTN_A, NULL }, { BP_BTN_X, check_playing }, { BP_BTN_B, NULL },
         { NONE, NULL }, { BP_BTN_A, check_leave },
         { BP_BTN_MENU, NULL },          /* not reached: leaving ends the loop */
@@ -209,9 +227,9 @@ int main(void) {
     assert(cmds == 1 && muted_calls == 1);
     assert(strcmp(topbar, "蓝牙接收") == 0 && step_at == N(bt) - 1);
 
-    /* Leaving from its menu (the fourth item). */
+    /* Leaving from its menu (the fifth item). */
     static const struct Key bt_menu_exit[] = {
-        { BP_BTN_MENU, NULL }, { BP_BTN_DOWN, NULL }, { BP_BTN_DOWN, NULL }, { BP_BTN_DOWN, NULL },
+        { BP_BTN_MENU, NULL }, { BP_BTN_DOWN, NULL }, { BP_BTN_DOWN, NULL }, { BP_BTN_DOWN, NULL }, { BP_BTN_DOWN, NULL },
         { BP_BTN_A, NULL }, { BP_BTN_MENU, NULL },
     };
     run("--bt", DAC_MODE_BT, bt_menu_exit, N(bt_menu_exit));
@@ -222,6 +240,7 @@ int main(void) {
     run(NULL, DAC_MODE_BT, dac, N(dac));
     assert(started_mode == DAC_MODE_SOUND && strcmp(topbar, "DAC 模式") == 0);
     assert(s_menu.items[0].choice_count == 3);
+    assert(qk_suppress_mask == 0u);
 
     puts("test_bt_app: OK");
     return 0;

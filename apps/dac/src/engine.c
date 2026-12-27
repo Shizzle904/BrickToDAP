@@ -167,8 +167,9 @@ static void output_close(void) {
 
 static snd_pcm_t *try_open(const char *dev, snd_pcm_format_t fmt, int rate) {
     snd_pcm_t *p = NULL;
+    unsigned buf_us = s_mode == DAC_MODE_BT ? 500000u : 400000u;
     if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) return NULL;
-    if (pcm_setup(p, fmt, rate, 10000, 400000) == 0) return p;
+    if (pcm_setup(p, fmt, rate, 10000, buf_us) == 0) return p;
     snd_pcm_close(p);
     return NULL;
 }
@@ -530,7 +531,7 @@ static void *audio_thread(void *arg) {
                 BtSinkCfg bc;
                 btsink_config(&bc);
                 s_target_ms = bc.buffer_ms;
-                (void)gadget("off");        /* the USB port is not used */
+                if (access("./dac.sh", R_OK) == 0) (void)gadget("off"); /* the USB port is not used */
                 rc = btsink_start();
                 s_bt_on = 1;                /* even a failed start may need undoing */
                 s_in_rate = 44100;          /* until the phone says otherwise */
@@ -603,7 +604,18 @@ static void *audio_thread(void *arg) {
             pthread_mutex_unlock(&g.mu);
             publish(receiving);
         }
-        if (reload) { output_close(); next_open = 0; }
+        if (reload) {
+            int was_open = s_out != NULL;
+            output_close();
+            next_open = 0;
+            if (was_open) {
+                if (output_open() != 0) {
+                    if (s_route == BI_ROUTE_USB) usleep(20000);
+                    if (output_open() != 0) next_open = now_ms() + 200;
+                }
+            }
+            publish(receiving);
+        }
         if (!s_cap) {
             if (!s_auto || capture_follow() != 0) usleep(s_auto ? 10000 : 50000);
             continue;
@@ -634,7 +646,7 @@ static void *audio_thread(void *arg) {
             last_data = t;
             if (!receiving) { receiving = 1; publish(1); }
             if (!s_out && t >= next_open) {
-                if (output_open() != 0) next_open = now_ms() + 1000;
+                if (output_open() != 0) next_open = now_ms() + 200;
                 publish(1);
             }
             to_float(raw, f, (int)n * 2);
@@ -644,16 +656,26 @@ static void *audio_thread(void *arg) {
         }
         if (!s_out) continue;
         if (n <= 0) {
-            if (t - last_data > OUT_LINGER_MS) { output_close(); publish(0); continue; }
-            if (t - last_data < 20 && out_ms() > s_target_ms / 2) continue;
-            /* The stream stopped: keep the output alive on silence, at the level it had. */
+            long long gap = t - last_data;
+            if (gap > OUT_LINGER_MS) { output_close(); publish(0); continue; }
+            int bt = s_mode == DAC_MODE_BT;
+            long long grace_ms = bt ? IDLE_MS : 20;
+            double low_ms = bt ? 45.0 : s_target_ms / 2.0;
+            double cur_out = out_ms();
+            if (gap < grace_ms && cur_out > low_ms) continue;
+            int emergency = bt && gap < IDLE_MS && receiving;
+            if (emergency) {
+                fprintf(stderr, "bt low-water silence fill (out %.1f ms, gap %lld ms)\n", cur_out, gap);
+            }
+            /* The stream stopped (or BT drained dangerously low): keep the output alive on silence. */
             n = 0;
             int guard = 0;
             while (n == 0 && ++guard <= 128) {
                 if (snd_pcm_state(s_out) == SND_PCM_STATE_RUNNING) {
-                    double q = out_ms() + held_ms();
-                    if (s_target == 0) s_target = q;    /* just (re)started: measured later it would be too low */
-                    if (q >= s_target) break;
+                    double q = emergency ? out_ms() : out_ms() + held_ms();
+                    if (!emergency && s_target == 0) s_target = q;    /* just (re)started: measured later it would be too low */
+                    double goal = emergency ? low_ms + 15.0 : s_target;
+                    if (q >= goal) break;
                 }
                 memset(f, 0, sizeof(float) * 2 * (size_t)want);
                 s_level = 0;

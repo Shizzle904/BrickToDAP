@@ -42,20 +42,33 @@ int main(void) {
     ev(BP_EV_PRESS, BP_BTN_SELECT, REMOTE_MEDIA);                       /* browser back: a usage above 255 */
     ev(BP_EV_PRESS, BP_BTN_R2, REMOTE_MEDIA);
     expect("\x02\x24\x02\x02\x00\x00" "\x02\xb3\x00\x02\x00\x00", 12);
-    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_MEDIA) == 1);              /* Space / Esc in media layout */
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_MEDIA) == 0);              /* default: follow global */
+    assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_MEDIA) == 0);
+    expect("", 0);
+    remote_set_fn(REMOTE_FN_SPACE, REMOTE_FN_ESC);
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_MEDIA) == 1);              /* Space / Esc when configured */
     assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_MEDIA) == 1);
     expect("\x01\x00\x2c\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00"
            "\x01\x00\x29\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 32);
-    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_KEYBOARD) == 1);           /* F5 / F11 in keyboard layout */
+    remote_set_fn(REMOTE_FN_GLOBAL, REMOTE_FN_F11);                     /* independent F1/F2 override */
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_KEYBOARD) == 0);
     assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_KEYBOARD) == 1);
-    expect("\x01\x00\x3e\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00"
-           "\x01\x00\x44\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 32);
+    expect("\x01\x00\x44\x00\x00\x00\x00\x00" "\x01\x00\x00\x00\x00\x00\x00\x00", 16);
+    remote_set_fn(REMOTE_FN_PLAY, REMOTE_FN_MUTE);                      /* consumer media usages */
+    assert(ev(BP_EV_PRESS, BP_BTN_F1, REMOTE_MEDIA) == 1);
+    assert(ev(BP_EV_PRESS, BP_BTN_F2, REMOTE_MEDIA) == 1);
+    expect("\x02\xcd\x00\x02\x00\x00" "\x02\xe2\x00\x02\x00\x00", 12);
+    remote_set_fn(REMOTE_FN_GLOBAL, REMOTE_FN_GLOBAL);
     {
         int cnt = 0;
         const RemoteHelp *hm = remote_help(REMOTE_MEDIA, &cnt);
-        assert(cnt == 11 && hm != NULL);
+        assert(cnt == 10 && hm != NULL);
         const RemoteHelp *hk = remote_help(REMOTE_KEYBOARD, &cnt);
-        assert(cnt == 11 && hk != NULL);
+        assert(cnt == 10 && hk != NULL);
+        for (int i = 0; i < REMOTE_FN_COUNT; i++) {
+            assert(remote_fn_name((RemoteFnKey)i, 1)[0] && remote_fn_name((RemoteFnKey)i, 0)[0]);
+            assert(remote_fn_short((RemoteFnKey)i, 1)[0] && remote_fn_short((RemoteFnKey)i, 0)[0]);
+        }
     }
     assert(ev(BP_EV_PRESS, BP_BTN_MENU, REMOTE_MEDIA) == 0 && ev(BP_EV_MENU_START, BP_BTN_START, REMOTE_MEDIA) == 0);
     expect("", 0);
