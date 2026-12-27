@@ -125,6 +125,7 @@ static void show_toast(const char *msg) {
 typedef enum {
     SLEEP_ACT_PAUSE = 0,
     SLEEP_ACT_POWEROFF,
+    SLEEP_ACT_DEEP_SLEEP,   /* saved as a number in kikoeru.cfg: append only */
     SLEEP_ACT_COUNT
 } SleepAction;
 
@@ -132,6 +133,7 @@ static SleepAction   g_sleep_action = SLEEP_ACT_PAUSE;
 static int           g_offline_mode = 0;
 static int           g_net_fail_streak = 0;
 static int           g_want_poweroff = 0;
+static int           g_want_deep_sleep = 0;  /* sleep timer expired; the main loop suspends */
 static int           g_keep_awake_cfg = 1; /* Prevent Stock OS suspend & grab Power key (default ON) */
 
 /* Audio linkage & SoC Oversampling settings & state */
@@ -1711,7 +1713,11 @@ static void step_sleep_mode(int delta) {
 }
 
 static const char *sleep_action_label(SleepAction a) {
-    return (a == SLEEP_ACT_POWEROFF) ? "保存并关机" : "暂停播放";
+    switch (a) {
+    case SLEEP_ACT_POWEROFF:   return "保存并关机";
+    case SLEEP_ACT_DEEP_SLEEP: return "深度休眠";
+    default:                   return "暂停播放";
+    }
 }
 
 static void step_sleep_action(int delta) {
@@ -1733,6 +1739,8 @@ static void trigger_sleep_done(const char *pause_msg) {
         g_want_poweroff = 1;
         g_want_quit = 1;
         show_toast("睡眠定时已到，正在保存并关机...");
+    } else if (g_sleep_action == SLEEP_ACT_DEEP_SLEEP) {
+        g_want_deep_sleep = 1;
     } else {
         show_toast(pause_msg);
     }
@@ -2280,6 +2288,35 @@ static void reload_local_tracks_after_delete(int work_id) {
     refresh_local_cache();
 }
 
+/* Power key menu and sleep timer. In the background there is no SDL video, js0 or LED claim,
+ * and the sound card stays closed: the next resume re-opens it. Returns after wake. */
+static void kikoeru_deep_sleep(void) {
+    resume_capture_current(1);
+    settings_save();
+    set_dim_mode_with_eq(0);
+    engine_suspend_audio();
+    bi_player_preempt_others(BI_PLAYER_KIKOERU);
+    if (!g_bg) {
+        SDL_Renderer *kr = ui_renderer();
+        if (kr) {
+            SDL_SetRenderDrawColor(kr, 0, 0, 0, 255);
+            SDL_RenderClear(kr);
+            SDL_RenderPresent(kr);
+        }
+    }
+    int rc = bp_system_deep_sleep();
+    audio_ipc_poll(1);
+    if (!g_bg) {
+        platform_screen_wake();     /* the screen may have been off when the timer expired */
+        platform_drain_buttons();
+        (void)bp_led_claim_owner("kikoeru", 40);
+        apply_usb_audio_route(1);
+        show_toast(rc == 0 ? TR("已从深度休眠唤醒", "Woke from Deep Sleep")
+                           : TR("未能进入深度休眠", "Deep sleep failed"));
+    }
+    g_ui_dirty = 1;
+}
+
 static void execute_modal_action(ModalAction act) {
     WorkItem w = g_modal_work;
     int ni = g_modal_node_idx;
@@ -2419,25 +2456,9 @@ static void execute_modal_action(ModalAction act) {
             refresh_local_cache();
         }
         break;
-    case ACT_CONFIRM_DEEP_SLEEP: {
-        resume_capture_current(1);
-        settings_save();
-        engine_suspend_audio();
-        bi_player_preempt_others(BI_PLAYER_KIKOERU);
-        SDL_Renderer *kr = ui_renderer();
-        if (kr) {
-            SDL_SetRenderDrawColor(kr, 0, 0, 0, 255);
-            SDL_RenderClear(kr);
-            SDL_RenderPresent(kr);
-        }
-        (void)bp_system_deep_sleep();
-        platform_drain_buttons();
-        (void)bp_led_claim_owner("kikoeru", 40);
-        audio_ipc_poll(1);
-        apply_usb_audio_route(1);
-        show_toast(TR("已从深度休眠唤醒", "Woke from Deep Sleep"));
+    case ACT_CONFIRM_DEEP_SLEEP:
+        kikoeru_deep_sleep();
         break;
-    }
     case ACT_CONFIRM_POWEROFF:
         resume_capture_current(1);
         g_want_poweroff = 1;
@@ -5459,7 +5480,7 @@ static void draw_menu_overlay(void) {
     int l_accent[MENU_LEFT_ITEMS] = {
         (sn_m.valid && !sn_m.ended),
         g_sleep_mode != SLEEP_OFF,
-        g_sleep_action == SLEEP_ACT_POWEROFF,
+        g_sleep_action != SLEEP_ACT_PAUSE,
         (g_dl_stats.has_active || g_dl_stats.queued_jobs > 0),
         0,
         g_offline_mode,
@@ -6038,6 +6059,11 @@ int main(int argc, char **argv) {
             engine_snapshot(&sn_bg);
             hold_audio_cpu(&sn_bg);
             sleep_timer_tick(&sn_bg, now);
+            if (g_want_deep_sleep) {    /* before the "queue ended" exit below */
+                g_want_deep_sleep = 0;
+                kikoeru_deep_sleep();
+                continue;
+            }
             dl_get_stats(&g_dl_stats);
             if (sn_bg.ended && !g_dl_stats.has_active && g_dl_stats.queued_jobs == 0) {
                 g_want_quit = 1;
@@ -6401,6 +6427,11 @@ int main(int argc, char **argv) {
         hold_audio_cpu(&sn);
         publish_player_state((uint64_t)now, 0);
         sleep_timer_tick(&sn, now);
+        if (g_want_deep_sleep) {
+            g_want_deep_sleep = 0;
+            kikoeru_deep_sleep();
+            continue;
+        }
         Uint32 save_iv = platform_is_screen_off() ? 300000u : 30000u;
         if (sn.valid && !sn.paused && (now - g_last_resume_save_ms) >= save_iv) {
             g_last_resume_save_ms = now;

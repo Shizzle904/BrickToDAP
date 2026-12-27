@@ -3,6 +3,11 @@
 All notable changes to **KikoeruBrick** are documented in this file.  
 This project adheres to [Semantic Versioning (SemVer)](https://semver.org/).
 
+## Unreleased
+
+### Added
+- 睡眠定时的「到时操作」新增「深度休眠」（原有「暂停播放」「保存并关机」不变）。尚未编译和实机测试。
+
 ## Monorepo v0.1.6 (2026-12-26)
 
 ### Added
