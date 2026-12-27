@@ -81,6 +81,25 @@ int main(void) {
     assert(r.takeover == 0 && r.dim_min == 0 && r.sleep_min == 30);
     remove("out/tests/idle.conf");
 
+    /* keymon watchdog: alive / paused / backoff / reset after stable run */
+    KeymonWatchdog w;
+    keymon_wd_init(&w);
+    assert(keymon_wd_tick(&w, 1, 0, 1000) == 0 && w.restarts == 0);
+    assert(keymon_wd_tick(&w, 0, 1, 2000) == 0 && w.restarts == 0);
+    assert(keymon_wd_tick(&w, 0, 0, 3000) == 1 && w.restarts == 1);      /* backoff 2s -> 5000 */
+    assert(keymon_wd_tick(&w, 0, 0, 4999) == 0 && w.restarts == 1);
+    assert(keymon_wd_tick(&w, 0, 0, 5000) == 1 && w.restarts == 2);      /* backoff 5s -> 10000 */
+    assert(keymon_wd_tick(&w, 0, 0, 9999) == 0);
+    assert(keymon_wd_tick(&w, 0, 0, 10000) == 1 && w.restarts == 3);     /* backoff 15s -> 25000 */
+    assert(keymon_wd_tick(&w, 0, 0, 24999) == 0);
+    assert(keymon_wd_tick(&w, 0, 0, 25000) == 1 && w.restarts == 4);     /* backoff 30s -> 55000 */
+    assert(keymon_wd_tick(&w, 0, 0, 54999) == 0);
+    assert(keymon_wd_tick(&w, 0, 0, 55000) == 1 && w.restarts == 5);     /* capped backoff 30s -> 85000 */
+    assert(keymon_wd_tick(&w, 1, 0, 64999) == 0 && w.fail_streak == 4);  /* < 10s alive */
+    assert(keymon_wd_tick(&w, 1, 0, 65000) == 0 && w.fail_streak == 0);  /* >= 10s alive resets streak */
+    assert(keymon_wd_tick(&w, 0, 0, 85000) == 1 && w.restarts == 6);     /* reset -> 2s backoff again */
+    assert(w.next_retry_ms == 87000);
+
     puts("test_idle_policy: OK");
     return 0;
 }

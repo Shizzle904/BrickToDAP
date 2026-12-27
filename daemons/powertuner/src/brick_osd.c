@@ -10,6 +10,7 @@
  */
 #define _DEFAULT_SOURCE
 
+#include "brick_ipc.h"
 #include "brick_ui.h"
 #include "osd_internal.h"
 #include "osd_toast.h"
@@ -39,7 +40,9 @@
 #define PID_PATH   "/tmp/brick_osd.pid"
 #define STOCK_OSD  "trimui_osdd"
 
-#define PANEL_H  72
+#define PANEL_H     72
+#define PANEL_VOL_H 100
+#define PANEL_MAX_H 104
 #define PANEL_MAX_W 960
 
 /* The stock OSD's toast layer (free while it is frozen), with our own buffers behind it */
@@ -209,7 +212,7 @@ static void ov_show(const uint32_t *px, int w, int h, int x, int y) {
 
 typedef struct {
     int w, h;
-    uint32_t px[PANEL_MAX_W * PANEL_H];
+    uint32_t px[PANEL_MAX_W * PANEL_MAX_H];
 } Canvas;
 
 static Canvas g_cv;
@@ -310,9 +313,47 @@ static void icon_battery(float x, float y, BuColor frame, BuColor fill, int pct,
     }
 }
 
+/* Device icons drawn into a 32x32 box whose top-left corner is (x, y). */
+static void icon_device(float x, float y, BuColor c, const char *dev_kind, int connected) {
+    if (dev_kind && strcmp(dev_kind, "bt") == 0) {
+        /* Classic Bluetooth rune */
+        line(x + 15, y + 4,  x + 15, y + 28, 2.4f, c);
+        line(x + 15, y + 4,  x + 23, y + 10, 2.2f, c);
+        line(x + 23, y + 10, x + 9,  y + 21, 2.2f, c);
+        line(x + 15, y + 28, x + 23, y + 22, 2.2f, c);
+        line(x + 23, y + 22, x + 9,  y + 11, 2.2f, c);
+    } else if (dev_kind && strcmp(dev_kind, "usb") == 0) {
+        /* USB plug / DAC dongle */
+        round_rect(x + 10, y + 4,  12, 8,  1.5f, c);
+        round_rect(x + 8,  y + 12, 16, 11, 3.0f, c);
+        line(x + 16, y + 23, x + 16, y + 29, 2.6f, c);
+        BuColor notch = { 0, 0, 0, 140 };
+        round_rect(x + 12.5f, y + 6.5f, 2.5f, 3.0f, 0.5f, notch);
+        round_rect(x + 17.0f, y + 6.5f, 2.5f, 3.0f, 0.5f, notch);
+    } else {
+        /* Wired headphones / default audio device */
+        float px = 0.f, py = 0.f;
+        for (int s = 0; s <= 12; s++) {
+            float a = 3.14159265f + (3.14159265f * (float)s / 12.f);
+            float nx = x + 16 + 10.5f * cosf(a);
+            float ny = y + 16 + 10.0f * sinf(a);
+            if (s) line(px, py, nx, ny, 2.4f, c);
+            px = nx; py = ny;
+        }
+        round_rect(x + 3.5f,  y + 15, 5.5f, 11, 2.5f, c);
+        round_rect(x + 23.0f, y + 15, 5.5f, 11, 2.5f, c);
+    }
+    if (!connected) {
+        BuColor slash_bg = { 0, 0, 0, 180 };
+        line(x + 4, y + 27, x + 28, y + 5, 4.6f, slash_bg);
+        line(x + 4, y + 27, x + 28, y + 5, 2.3f, c);
+    }
+}
+
 /* ---------------- Text ---------------- */
 
 static TTF_Font *g_font;
+static TTF_Font *g_sub_font;
 static char g_font_theme[BU_PATH_MAX];
 
 TTF_Font *osd_open_font(const char *want, int px) {
@@ -329,28 +370,58 @@ TTF_Font *osd_open_font(const char *want, int px) {
     return f;
 }
 
-static TTF_Font *osd_font(void) {
+static void osd_reload_fonts(void) {
     const char *want = bu_theme_get_active()->typo.font_primary;
-    if (g_font && strcmp(want, g_font_theme) == 0) return g_font;
+    if (g_font && g_sub_font && strcmp(want, g_font_theme) == 0) return;
     if (g_font) TTF_CloseFont(g_font);
+    if (g_sub_font) TTF_CloseFont(g_sub_font);
     g_font = osd_open_font(want, 26);
+    g_sub_font = osd_open_font(want, 19);
     snprintf(g_font_theme, sizeof(g_font_theme), "%s", want);
+}
+
+static TTF_Font *osd_font(void) {
+    osd_reload_fonts();
     return g_font;
 }
 
-static int text_width(const char *s) {
+static TTF_Font *osd_sub_font(void) {
+    osd_reload_fonts();
+    return g_sub_font ? g_sub_font : g_font;
+}
+
+static int text_width_font(TTF_Font *f, const char *s) {
     int w = 0, h = 0;
-    TTF_Font *f = osd_font();
-    if (!f || TTF_SizeUTF8(f, s, &w, &h) != 0) return 0;
+    if (!f || !s || !s[0] || TTF_SizeUTF8(f, s, &w, &h) != 0) return 0;
     return w;
 }
 
-/* Vertically centred on cy, clipped to max_w. */
-static void draw_text(const char *s, int x, int cy, int max_w, BuColor col) {
-    TTF_Font *f = osd_font();
-    if (!f || !s[0]) return;
+static int text_width(const char *s) {
+    return text_width_font(osd_font(), s);
+}
+
+/* Vertically centred on cy, truncated with UTF-8 ellipsis if wider than max_w. */
+static void draw_text_font(TTF_Font *f, const char *s, int x, int cy, int max_w, BuColor col) {
+    if (!f || !s || !s[0] || max_w <= 0) return;
+    char disp[256];
+    snprintf(disp, sizeof(disp), "%s", s);
+    if (text_width_font(f, disp) > max_w) {
+        size_t len = strlen(disp);
+        static const char ELL[] = "\xE2\x80\xA6";
+        while (len > 0) {
+            len--;
+            while (len > 0 && ((unsigned char)disp[len] & 0xC0) == 0x80) len--;
+            char cand[264];
+            memcpy(cand, disp, len);
+            memcpy(cand + len, ELL, sizeof(ELL));
+            if (text_width_font(f, cand) <= max_w || len == 0) {
+                snprintf(disp, sizeof(disp), "%s", cand);
+                break;
+            }
+        }
+    }
     SDL_Color sc = { col.r, col.g, col.b, 255 };
-    SDL_Surface *raw = TTF_RenderUTF8_Blended(f, s, sc);
+    SDL_Surface *raw = TTF_RenderUTF8_Blended(f, disp, sc);
     if (!raw) return;
     SDL_Surface *sf = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0);
     SDL_FreeSurface(raw);
@@ -361,6 +432,37 @@ static void draw_text(const char *s, int x, int cy, int max_w, BuColor col) {
         for (int i = 0; i < w; i++) blend(x + i, y + j, col, (float)(row[i] >> 24) / 255.f);
     }
     SDL_FreeSurface(sf);
+}
+
+static void draw_text(const char *s, int x, int cy, int max_w, BuColor col) {
+    draw_text_font(osd_font(), s, x, cy, max_w, col);
+}
+
+static void resolve_active_device_label(char *out, size_t out_sz) {
+    static BiFileCache route_cache, usb_cache, bt_cache;
+    static BiAudioRouteState route_st;
+    static BiUsbAudioState usb_st;
+    static BiBtState bt_st;
+    static int route_ok = 0, usb_ok = 0, bt_ok = 0;
+
+    int rrc = bi_audio_route_read(&route_st, &route_cache);
+    if (rrc == 0) route_ok = 1;
+    else if (rrc < 0) { route_ok = 0; memset(&route_st, 0, sizeof(route_st)); }
+
+    int urc = bi_usbaudio_state_read(&usb_st, &usb_cache);
+    if (urc == 0) usb_ok = 1;
+    else if (urc < 0) { usb_ok = 0; memset(&usb_st, 0, sizeof(usb_st)); }
+
+    int brc = bi_bt_state_read(&bt_st, &bt_cache);
+    if (brc == 0) bt_ok = 1;
+    else if (brc < 0) { bt_ok = 0; memset(&bt_st, 0, sizeof(bt_st)); }
+
+    int is_zh = strcmp(bu_tr("zh", "en"), "zh") == 0;
+    osd_format_audio_device(route_ok ? (int)route_st.effective : 0, route_ok,
+                            usb_ok && usb_st.connected, usb_st.card_name,
+                            usb_ok ? usb_st.hp_plugged : 0,
+                            bt_ok && bt_st.connected, bt_st.dev_name,
+                            is_zh, out, out_sz);
 }
 
 /* ---------------- Panel layout ---------------- */
@@ -383,26 +485,60 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
     BuColor ok = with_alpha(th->colors[BU_COL_OK], 255);
 
     int level = (t->kind == OSD_T_VOLUME || t->kind == OSD_T_BRIGHTNESS) && t->max > 0;
-    int battery = t->kind >= OSD_T_CHARGER_ON;
+    int battery = t->kind >= OSD_T_CHARGER_ON && t->kind <= OSD_T_BATTERY_LOW;
+    int device = t->kind == OSD_T_DEVICE_ON || t->kind == OSD_T_DEVICE_OFF;
+    int is_zh = strcmp(bu_tr("zh", "en"), "zh") == 0;
+
+    char dev_label[96] = "";
+    char dev_msg[192] = "";
+    int h = PANEL_H;
     int w;
-    if (level) w = 380;
-    else {
+    if (level) {
+        if (t->kind == OSD_T_VOLUME) {
+            if (t->subtitle[0]) osd_clean_device_name(t->subtitle, dev_label, sizeof(dev_label));
+            else resolve_active_device_label(dev_label, sizeof(dev_label));
+        }
+        if (dev_label[0]) {
+            h = PANEL_VOL_H;
+            int need = text_width_font(osd_sub_font(), dev_label) + 60;
+            w = need > 400 ? need : 400;
+            if (w > 480) w = 480;
+        } else {
+            w = 380;
+        }
+    } else if (device) {
+        if (t->dev_kind[0]) {
+            osd_format_device_toast(t->kind == OSD_T_DEVICE_ON, t->dev_kind,
+                                    t->subtitle[0] ? t->subtitle : t->text,
+                                    is_zh, dev_msg, sizeof(dev_msg));
+        } else {
+            snprintf(dev_msg, sizeof(dev_msg), "%s", t->text);
+        }
+        w = text_width(dev_msg) + 96;
+        if (w < 240) w = 240;
+        if (w > PANEL_MAX_W) w = PANEL_MAX_W;
+    } else {
         w = text_width(t->text) + (battery ? 100 : 56);
         if (w < 200) w = 200;
         if (w > PANEL_MAX_W) w = PANEL_MAX_W;
     }
     g_cv.w = w;
-    g_cv.h = PANEL_H;
-    memset(g_cv.px, 0, (size_t)w * PANEL_H * 4u);
-    round_rect(0, 0, (float)w, PANEL_H, 18, border);
-    round_rect(2, 2, (float)w - 4, PANEL_H - 4, 16, bg);
+    g_cv.h = h;
+    memset(g_cv.px, 0, (size_t)w * (size_t)h * 4u);
+    round_rect(0, 0, (float)w, (float)h, 18, border);
+    round_rect(2, 2, (float)w - 4, (float)h - 4, 16, bg);
 
-    int cy = PANEL_H / 2;
+    int cy = h / 2;
     if (level) {
+        if (dev_label[0]) {
+            disc(26, 25, 3.5f, accent);
+            draw_text_font(osd_sub_font(), dev_label, 38, 25, w - 58, with_alpha(text, 210));
+            cy = 68;
+        }
         int pct = t->value * 100 / t->max;
         if (t->kind == OSD_T_VOLUME) icon_speaker(22, (float)cy - 16, text, t->value ? (pct ? pct : 1) : 0);
         else icon_sun(22, (float)cy - 16, text);
-        const float bx = 72, bw = 222, bh = 12;
+        const float bx = 72, bw = (float)(w - 158), bh = 12;
         round_rect(bx, (float)cy - bh / 2, bw, bh, bh / 2, track);
         if (t->value > 0) {
             float fw = bw * (float)t->value / (float)t->max;
@@ -411,6 +547,10 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
         char num[16];
         snprintf(num, sizeof(num), "%d", t->value);
         draw_text(num, w - 22 - text_width(num), cy, 60, text);
+    } else if (device) {
+        int conn = t->kind == OSD_T_DEVICE_ON;
+        icon_device(22, (float)cy - 16, conn ? ok : warn, t->dev_kind, conn);
+        draw_text(dev_msg, 68, cy, w - 88, text);
     } else if (battery) {
         BuColor fill = t->kind == OSD_T_BATTERY_LOW ? warn : ok;
         icon_battery(22, (float)cy - 16, text, fill, t->value < 0 ? 0 : t->value, t->kind == OSD_T_CHARGER_ON);
@@ -420,12 +560,12 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
         draw_text(t->text, tw < w - 40 ? (w - tw) / 2 : 20, cy, w - 40, text);
     }
 
-    /* Keep the writer's placement for levels and battery; messages are centred. */
+    /* Keep the writer's placement for levels and battery; device/text messages are centred. */
     int x = (level || battery) && t->x >= 0 ? t->x : (SCREEN_W - w) / 2;
-    int y = t->y >= 0 ? t->y : 620;
+    int y = (!device && t->y >= 0) ? t->y : 620;
     if (x + w > SCREEN_W - 16) x = SCREEN_W - 16 - w;
     if (x < 16) x = 16;
-    if (y + PANEL_H > SCREEN_H - 16) y = SCREEN_H - 16 - PANEL_H;
+    if (y + h > SCREEN_H - 16) y = SCREEN_H - 16 - h;
     if (y < 16) y = 16;
     *out_x = x;
     *out_y = y;

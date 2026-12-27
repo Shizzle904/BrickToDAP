@@ -277,6 +277,8 @@ void bi_powertuner_adapt_boost(int khz, int ms);
 int bi_powertuner_adaptive_read(void);
 int bi_powertuner_state_read(int *preset, int *eco_mode);
 int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path, int duration_ms);
+int bi_osd_device_toast_send(const char *dev_kind, const char *dev_name,
+                             int connected, int duration_ms);
 
 /* =========================================================================
  * 9. Tailscale IPC (/tmp/tailscale_state.json)

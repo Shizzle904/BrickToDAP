@@ -1188,6 +1188,8 @@ int main(int argc, char **argv) {
     int last_ctl_vol = -1;
     int last_muted = -1;
     int last_card = -2;
+    int first_scan = 1;
+    char last_card_name[128] = "";
     int pre_mute_vol = 7;
     int force_sync = 1;
     int state_dirty = 0;
@@ -1346,11 +1348,19 @@ int main(int argc, char **argv) {
                     } else {
                         log_msg("WARN: failed to apply volume on card %d", card_idx);
                     }
+                    if (!st.card_name[0]) get_card_name(card_idx, st.card_name, sizeof(st.card_name));
+                    if (card_idx != last_card) {
+                        snprintf(last_card_name, sizeof(last_card_name), "%s", st.card_name);
+                        if (!first_scan) bi_osd_device_toast_send("usb", st.card_name, 1, 2200);
+                    }
                 } else if (card_idx != last_card) {
                     /* BT route active: still refresh card identity & supported rates without touching volume */
                     st.card_idx = card_idx;
+                    get_card_name(card_idx, st.card_name, sizeof(st.card_name));
                     parse_usb_supported_rates(card_idx, st.supported_rates,
                                               &st.num_supported_rates, MAX_SUPPORTED_RATES);
+                    snprintf(last_card_name, sizeof(last_card_name), "%s", st.card_name);
+                    if (!first_scan) bi_osd_device_toast_send("usb", st.card_name, 1, 2200);
                     log_msg("USB audio card %d detected while BT route active", card_idx);
                 }
                 last_card = card_idx;
@@ -1373,7 +1383,11 @@ int main(int argc, char **argv) {
             } else if (!usbdsd_active) {
                 if (last_card >= 0) {
                     log_msg("USB audio card %d disconnected", last_card);
+                    if (!first_scan) {
+                        bi_osd_device_toast_send("usb", last_card_name[0] ? last_card_name : st.card_name, 0, 2200);
+                    }
                 }
+                last_card_name[0] = '\0';
                 char saved_last_key[48];
                 snprintf(saved_last_key, sizeof(saved_last_key), "%s", st.hid_last_key);
                 memset(&st, 0, sizeof(st));
@@ -1408,6 +1422,7 @@ int main(int argc, char **argv) {
             write_state_json(&st);
             state_dirty = 0;
         }
+        first_scan = 0;
         }
         skip_refresh = 0;
 
@@ -1572,6 +1587,7 @@ int main(int argc, char **argv) {
                                 if (plugged != g_hp_plugged) {
                                     g_hp_plugged = plugged;
                                     log_msg("[JACK] 3.5mm Headphone %s", plugged ? "inserted" : "removed");
+                                    bi_osd_device_toast_send("jack", "", plugged, 2000);
                                     state_dirty = 1;
                                 }
                             }

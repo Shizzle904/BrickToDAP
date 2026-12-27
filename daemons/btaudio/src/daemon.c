@@ -2503,6 +2503,7 @@ int main(int argc, char **argv) {
     int prev_btd_pid = 0;
     int prev_ba_pid = 0;
     int prev_connected = -1;
+    char prev_dev_name[96] = "";
     int prev_has_acl = -1;
     int ba_pid_cache = 0;
     int btd_pid_cache = 0;
@@ -2680,14 +2681,20 @@ int main(int argc, char **argv) {
             }
         }
         /* BT-Q2 (A): immediate pause on A2DP disconnect, never auto-resume on reconnect */
+        if (st.connected && st.dev_name[0]) {
+            snprintf(prev_dev_name, sizeof(prev_dev_name), "%s", st.dev_name);
+        }
         if (prev_connected == 1 && !st.connected) {
             bt_daemon_preview_stop();
             (void)bi_player_send_cmd(BI_PLAYER_SONATA, "pause");
             (void)bi_player_send_cmd(BI_PLAYER_KIKOERU, "pause");
             last_paired_s = 0;
             dlog("BT-Q2: A2DP disconnected -> paused active players");
+            (void)bi_osd_device_toast_send("bt", prev_dev_name, 0, 2200);
+            prev_dev_name[0] = '\0';
         } else if (prev_connected == 0 && st.connected) {
             last_paired_s = 0;
+            (void)bi_osd_device_toast_send("bt", st.dev_name, 1, 2200);
         }
         prev_connected = st.connected;
 

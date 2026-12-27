@@ -52,7 +52,7 @@ acquire_lock() {
         sleep 0.1 2>/dev/null || sleep 1
     done
     echo "$$" > "$LOCKDIR/pid" 2>/dev/null || true
-    trap 'rm -rf "$LOCKDIR" 2>/dev/null || true' EXIT INT TERM
+    trap 'rm -f /tmp/btaudio_restarting 2>/dev/null || true; rm -rf "$LOCKDIR" 2>/dev/null || true' EXIT INT TERM
 }
 
 find_daemon_pid() {
@@ -82,15 +82,66 @@ find_daemon_pid() {
 }
 
 find_bluealsa_pid() {
+    if command -v pidof >/dev/null 2>&1; then
+        bp="$(pidof bluealsa 2>/dev/null | awk '{print $1}')"
+        if [ -n "$bp" ]; then
+            printf '%s' "$bp"
+            return 0
+        fi
+        return 1
+    fi
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ "$pid" = "$$" ] && continue
         [ -r "$p/comm" ] || continue
-        comm=$(cat "$p/comm" 2>/dev/null)
+        IFS= read -r comm < "$p/comm" 2>/dev/null || continue
         if [ "$comm" = "bluealsa" ]; then
             printf '%s' "$pid"
             return 0
         fi
+    done
+    return 1
+}
+
+is_hook_ready() {
+    is_mounted "$TGT_BIN" || return 1
+    is_mounted "$TGT_PCM" || return 1
+    is_mounted "$TGT_CTL" || return 1
+    is_mounted "$TGT_BTD" || return 1
+    is_mounted "$TGT_MAIN_CONF" || return 1
+    [ -x "$RTDIR/real/bluealsa" ] || return 1
+    [ -x "$RTDIR/bluealsa-wrapper.sh" ] || return 1
+    return 0
+}
+
+apply_bt_class() {
+    cls="$1"
+    [ -d /sys/class/bluetooth/hci0 ] || return 0
+    major=$(( (cls >> 8) & 31 ))
+    minor=$(( cls & 252 ))
+    if command -v btmgmt >/dev/null 2>&1; then
+        # Keep stdin open briefly: BlueZ 5.54 btmgmt exits before receiving the mgmt reply on immediate EOF
+        out="$({ echo "select 0"; echo "class $major $minor"; sleep 0.3 2>/dev/null || sleep 1; echo "quit"; } | btmgmt 2>&1)"
+        if printf '%s' "$out" | grep -q "Set Dev Class succeeded"; then
+            log_msg "Updated hci0 CoD via btmgmt class $major $minor ($cls)"
+            return 0
+        fi
+    fi
+    if command -v hciconfig >/dev/null 2>&1 && hciconfig hci0 class "$cls" >/dev/null 2>&1 < /dev/null; then
+        log_msg "Updated hci0 CoD via hciconfig class $cls"
+        return 0
+    fi
+    log_msg "WARN: failed to update hci0 CoD ($cls)"
+    return 1
+}
+
+wait_bluealsa_ready() {
+    [ -x "$RTDIR/bluealsa-cli" ] || return 0
+    w=0
+    while [ "$w" -lt 15 ]; do
+        LD_LIBRARY_PATH="$RTDIR/lib:/usr/lib:/usr/lib64" "$RTDIR/bluealsa-cli" status >/dev/null 2>&1 && return 0
+        w=$((w + 1))
+        sleep 0.1 2>/dev/null || sleep 1
     done
     return 1
 }
@@ -156,7 +207,13 @@ EOF
         rm -f "$RTDIR/main.conf.tmp"
         return 1
     fi
-    mv -f "$RTDIR/main.conf.tmp" "$RTDIR/main.conf"
+    if [ -f "$RTDIR/main.conf" ] && is_mounted "$TGT_MAIN_CONF"; then
+        # Preserve bind-mount inode so existing mount stays synchronized
+        cat "$RTDIR/main.conf.tmp" > "$RTDIR/main.conf"
+        rm -f "$RTDIR/main.conf.tmp"
+    else
+        mv -f "$RTDIR/main.conf.tmp" "$RTDIR/main.conf"
+    fi
     return 0
 }
 
@@ -275,6 +332,14 @@ case "$1" in
         exec /tmp/btaudio_rt/real/bluealsa "$@"
         ;;
 esac
+# Single-instance guard: prevent keymon/daemon.sh races from spawning duplicate bluealsa
+if [ -f /tmp/btaudio_restarting ]; then
+    exit 0
+fi
+for _p in $(pidof bluealsa 2>/dev/null); do
+    [ "$_p" = "$$" ] && continue
+    exit 0
+done
 EXTRA_ARGS="-c LDAC -c aptX-HD -c aptX -c AAC -c SBC --ldac-quality=standard --ldac-abr --sbc-quality=xq+ --aac-afterburner --a2dp-volume"
 [ -f /tmp/btaudio_args.env ] && . /tmp/btaudio_args.env
 if [ -f /tmp/btaudio_role ]; then
@@ -423,6 +488,8 @@ reconnect_bt_macs() {
 }
 
 restart_bluealsa_if_bt_on() {
+    skip_reconn=0
+    [ "$1" = "--no-reconnect" ] && skip_reconn=1
     rf=$(cat /sys/class/rfkill/rfkill0/state 2>/dev/null || echo 0)
     if [ "$rf" != "1" ]; then
         return 0
@@ -430,28 +497,30 @@ restart_bluealsa_if_bt_on() {
     if ! ps | grep -q '[b]luetoothd'; then
         return 0
     fi
-    prev_macs="$(get_connected_bt_macs)"
+    prev_macs=""
+    [ "$skip_reconn" = "0" ] && prev_macs="$(get_connected_bt_macs)"
+    : > /tmp/btaudio_restarting
     stop_bluealsa
-    # Stock keymon watches bluealsa and auto-respawns '/usr/bin/bluealsa -p a2dp-source' within ~1-2s.
-    # Wait for keymon to respawn cleanly to avoid duplicate D-Bus registration races.
+    rm -f /tmp/btaudio_restarting
+    if command -v setsid >/dev/null 2>&1; then
+        ( setsid /usr/bin/bluealsa -p a2dp-source >/dev/null 2>&1 < /dev/null & )
+    else
+        ( trap '' HUP; /usr/bin/bluealsa -p a2dp-source >/dev/null 2>&1 < /dev/null & )
+    fi
     i=0
-    while [ "$i" -lt 25 ]; do
-        [ -n "$(find_bluealsa_pid)" ] && break
+    ba_pid=""
+    while [ "$i" -lt 15 ]; do
+        ba_pid="$(find_bluealsa_pid)"
+        [ -n "$ba_pid" ] && break
         i=$((i + 1))
         sleep 0.1 2>/dev/null || sleep 1
     done
-    if [ -z "$(find_bluealsa_pid)" ]; then
-        log_msg "keymon did not respawn bluealsa; starting /usr/bin/bluealsa -p a2dp-source"
-        if command -v setsid >/dev/null 2>&1; then
-            ( setsid /usr/bin/bluealsa -p a2dp-source >/dev/null 2>&1 < /dev/null & )
-        else
-            ( trap '' HUP; /usr/bin/bluealsa -p a2dp-source >/dev/null 2>&1 < /dev/null & )
-        fi
-        sleep 0.6 2>/dev/null || sleep 1
+    if [ -n "$ba_pid" ]; then
+        log_msg "bluealsa cleanly started (pid=$ba_pid)"
     else
-        log_msg "bluealsa cleanly respawned (pid=$(find_bluealsa_pid))"
+        log_msg "WARN: bluealsa did not start within 1.5s"
     fi
-    if [ -n "$prev_macs" ]; then
+    if [ "$skip_reconn" = "0" ] && [ -n "$prev_macs" ]; then
         reconnect_bt_macs "$prev_macs"
     fi
 }
@@ -725,7 +794,15 @@ role_sink() {
     echo "$prev" > "$ROLE_SAVE.macs"
     echo sink > "$ROLEF"
     for m in $prev; do bluetoothctl disconnect "$m" >/dev/null 2>&1 < /dev/null; done
-    install_hook || { role_source; return 4; }
+    if is_hook_ready; then
+        stage_bt_main_conf || true
+        restart_bluealsa_if_bt_on --no-reconnect
+        wait_bluealsa_ready || true
+        apply_bt_class "$(sink_conf class 0x000414)" || true
+        touch /tmp/btaudio_reload 2>/dev/null || true
+    else
+        install_hook || { role_source; return 4; }
+    fi
     sink_agent
     reconnect_sink_last 0
     log_msg "Receiver role on"
@@ -742,7 +819,15 @@ role_source() {
     for m in $(get_connected_bt_macs); do bluetoothctl disconnect "$m" >/dev/null 2>&1 < /dev/null; done
     bluetoothctl discoverable off >/dev/null 2>&1 < /dev/null || true
     if [ "$hooked" = "1" ]; then
-        install_hook || true
+        if is_hook_ready; then
+            stage_bt_main_conf || true
+            restart_bluealsa_if_bt_on --no-reconnect
+            wait_bluealsa_ready || true
+            apply_bt_class 0x00041c || true
+            touch /tmp/btaudio_reload 2>/dev/null || true
+        else
+            install_hook || true
+        fi
     else
         uninstall_hook || true
     fi

@@ -26,6 +26,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -58,6 +59,7 @@ static int64_t clock_ms(clockid_t id) {
 
 static char g_why[96];                  /* what forbade dimming or sleep at the last check */
 static char g_last_input[96] = "none yet";
+static KeymonWatchdog g_km_wd;
 
 static void say(const char *fmt, ...) {
     time_t t = time(NULL);
@@ -134,6 +136,97 @@ static int keep_awake_refs(int count_players, char *why, size_t n) {
 static int audio_playing(void) {
     BiPlayerState ps;
     return bi_player_get_active(&ps) == 1 && (ps.status == BI_PLAY_PLAYING || ps.status == BI_PLAY_BUFFERING);
+}
+
+/* ---------------- keymon watchdog ---------------- */
+
+static int keymon_alive(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return 1;                   /* never spawn blindly if /proc cannot be read */
+    struct dirent *e;
+    int found = 0;
+    while (!found && (e = readdir(d)) != NULL) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        char comm[32], state;
+        if (!proc_info(atol(e->d_name), comm, sizeof(comm), &state, NULL) || state == 'Z') continue;
+        if (strcmp(comm, "keymon") == 0) found = 1;
+    }
+    closedir(d);
+    return found;
+}
+
+static int keymon_paused(void) {
+    return access("/tmp/brick_deepsleep.env", F_OK) == 0 ||
+           access("/tmp/.try_upgrade_file", F_OK) == 0 ||
+           access("/tmp/bricktodap_stock_mode", F_OK) == 0;
+}
+
+static const char *keymon_path(int *from_sd) {
+    static const char SD_PATH[] = "/mnt/SDCARD/trimui/app/keymon";
+    static const char STOCK_PATH[] = "/usr/trimui/bin/keymon";
+    if (access(SD_PATH, X_OK) == 0) {
+        if (from_sd) *from_sd = 1;
+        return SD_PATH;
+    }
+    if (from_sd) *from_sd = 0;
+    return STOCK_PATH;
+}
+
+static int keymon_spawn(void) {
+    int from_sd = 0;
+    const char *path = keymon_path(&from_sd);
+    if (access(path, X_OK) != 0) {
+        say("keymon missing and %s is not executable", path);
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        (void)setsid();
+        pid_t grand = fork();
+        if (grand < 0) _exit(127);
+        if (grand > 0) _exit(0);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        for (int fd = 3; fd <= 64; fd++) close(fd);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
+        const char *old_ld = getenv("LD_LIBRARY_PATH");
+        char ld_buf[512];
+        if (from_sd) {
+            if (old_ld && old_ld[0])
+                snprintf(ld_buf, sizeof(ld_buf), "/mnt/SDCARD/trimui/lib:/usr/trimui/lib:%s", old_ld);
+            else
+                snprintf(ld_buf, sizeof(ld_buf), "/mnt/SDCARD/trimui/lib:/usr/trimui/lib");
+        } else {
+            if (old_ld && old_ld[0])
+                snprintf(ld_buf, sizeof(ld_buf), "/usr/trimui/lib:%s", old_ld);
+            else
+                snprintf(ld_buf, sizeof(ld_buf), "/usr/trimui/lib");
+        }
+        setenv("LD_LIBRARY_PATH", ld_buf, 1);
+        char *argv[] = { (char *)path, NULL };
+        execv(path, argv);
+        _exit(127);
+    }
+    int st = 0;
+    (void)waitpid(pid, &st, 0);
+    return 0;
+}
+
+static int keymon_check(int64_t now) {
+    if (!keymon_wd_tick(&g_km_wd, keymon_alive(), keymon_paused(), now)) return 0;
+    if (keymon_spawn() == 0) {
+        say("keymon missing: respawned (count=%d)", g_km_wd.restarts);
+    }
+    return 1;
 }
 
 /* ---------------- keymon's idle timer ---------------- */
@@ -225,6 +318,7 @@ static void write_status(const BpIdleConfig *cfg, const IdleState *s, int64_t no
             s->dimmed, (long long)(due < 0 ? -1 : due / 1000));
     fprintf(f, "held_by=%s\n", g_why[0] ? g_why : "nothing");
     fprintf(f, "last_input=%s\n", g_last_input);
+    fprintf(f, "keymon_restarts=%d\n", g_km_wd.restarts);
     fclose(f);
 }
 
@@ -296,8 +390,9 @@ int main(int argc, char **argv) {
     bp_idle_config_load(&cfg);
     int64_t now = clock_ms(CLOCK_MONOTONIC);
     idle_init(&g_idle, now);
+    keymon_wd_init(&g_km_wd);
     int64_t suspended = clock_ms(CLOCK_BOOTTIME) - now;
-    int64_t next_check = now, next_hold = now;
+    int64_t next_check = now, next_hold = now, next_km_check = now;
     int lit = panel_lit();
     say("start: takeover=%d dim_min=%d sleep_min=%d", cfg.takeover, cfg.dim_min, cfg.sleep_min);
 
@@ -312,6 +407,7 @@ int main(int argc, char **argv) {
 
         now = clock_ms(CLOCK_MONOTONIC);
         int64_t wait = next_check - now;
+        if (next_km_check >= 0 && next_km_check - now < wait) wait = next_km_check - now;
         if (cfg.takeover) {
             int64_t due = idle_due_in(&g_idle, cfg.dim_min, cfg.sleep_min, now);
             if (due >= 0 && due < wait) wait = due;
@@ -334,7 +430,10 @@ int main(int argc, char **argv) {
             while (read(dev_watch, ev, sizeof(ev)) > 0) rescan = 1;
             while (read(tmp_watch, ev, sizeof(ev)) > 0) { }  /* the wake-up is all we need */
         }
-        if (rescan) inputs_open();
+        if (rescan) {
+            inputs_open();
+            if (next_km_check < 0 || now + 500 < next_km_check) next_km_check = now + 500;
+        }
 
         /* A suspend by anyone (power key, menu, us) counts as activity on the way out. */
         int64_t gap = clock_ms(CLOCK_BOOTTIME) - now;
@@ -343,7 +442,15 @@ int main(int argc, char **argv) {
 
         if (active && idle_activity(&g_idle, now) == IDLE_UNDIM) undim_screen();
 
+        int km_checked = 0;
+        if (next_km_check >= 0 && now >= next_km_check) {
+            next_km_check = -1;
+            km_checked = 1;
+            if (keymon_check(now)) write_status(&cfg, &g_idle, now);
+        }
+
         if (now >= next_check || g_dim_owned) {
+            if (!km_checked) (void)keymon_check(now);
             BpIdleConfig was = cfg;
             bp_idle_config_load(&cfg);
             if (was.takeover != cfg.takeover || was.dim_min != cfg.dim_min || was.sleep_min != cfg.sleep_min) {

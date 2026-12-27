@@ -934,6 +934,42 @@ int bi_osd_toast_send(const char *id, const char *text, const char *bg_png_path,
     return bi_write_file_atomic(p, json, (size_t)n);
 }
 
+int bi_osd_device_toast_send(const char *dev_kind, const char *dev_name,
+                             int connected, int duration_ms) {
+    char p[BI_MAX_PATH];
+    make_rt_path(p, sizeof(p), "trimui_osd/osd_toast_msg");
+
+    const char *kind = (dev_kind && dev_kind[0]) ? dev_kind : "usb";
+    const char *raw_name = (dev_name && dev_name[0]) ? dev_name : "";
+    char msg[256];
+    if (strcmp(kind, "jack") == 0 && !raw_name[0]) {
+        snprintf(msg, sizeof(msg), "%s",
+                 connected ? "\xE5\xB7\xB2\xE6\x8E\xA5\xE5\x85\xA5 \xC2\xB7 3.5mm \xE8\x80\xB3\xE6\x9C\xBA"
+                           : "\xE5\xB7\xB2\xE6\x8B\x94\xE5\x87\xBA \xC2\xB7 3.5mm \xE8\x80\xB3\xE6\x9C\xBA");
+    } else {
+        const char *fallback = strcmp(kind, "bt") == 0 ? "\xE8\x93\x9D\xE7\x89\x99\xE9\x9F\xB3\xE9\xA2\x91"
+                             : strcmp(kind, "usb") == 0 ? "USB DAC"
+                             : "\xE9\x9F\xB3\xE9\xA2\x91\xE8\xAE\xBE\xE5\xA4\x87";
+        snprintf(msg, sizeof(msg), "%s \xC2\xB7 %s",
+                 connected ? "\xE5\xB7\xB2\xE6\x8E\xA5\xE5\x85\xA5" : "\xE5\xB7\xB2\xE6\x96\xAD\xE5\xBC\x80",
+                 raw_name[0] ? raw_name : fallback);
+    }
+
+    char esc_kind[32], esc_name[256], esc_msg[512];
+    bi_json_escape(kind, esc_kind, sizeof(esc_kind));
+    bi_json_escape(raw_name, esc_name, sizeof(esc_name));
+    bi_json_escape(msg, esc_msg, sizeof(esc_msg));
+
+    char json[1024];
+    int dur = duration_ms > 0 ? duration_ms : 2200;
+    int n = snprintf(json, sizeof(json),
+                     "{\"type\":\"%s\",\"id\":\"bricktodap.device\",\"dev\":\"%s\","
+                     "\"name\":\"%s\",\"message\":\"%s\",\"duration\":%d}\n",
+                     connected ? "dev_on" : "dev_off", esc_kind, esc_name, esc_msg, dur);
+    if (n <= 0 || (size_t)n >= sizeof(json)) return -1;
+    return bi_write_file_atomic(p, json, (size_t)n);
+}
+
 int bi_tailscale_state_read(BiTailscaleState *out, BiFileCache *cache) {
     if (!out) return -1;
     char p[BI_MAX_PATH], buf[1024];

@@ -63,3 +63,28 @@ int64_t idle_due_in(const IdleState *s, int dim_min, int sleep_min, int64_t now_
     }
     return due;
 }
+
+void keymon_wd_init(KeymonWatchdog *w) {
+    w->last_launch_ms = -1;
+    w->next_retry_ms = 0;
+    w->fail_streak = 0;
+    w->restarts = 0;
+}
+
+int keymon_wd_tick(KeymonWatchdog *w, int alive, int paused, int64_t now_ms) {
+    static const int64_t BACKOFF_MS[] = { 2000, 5000, 15000, 30000 };
+    if (paused) return 0;
+    if (alive) {
+        if (w->last_launch_ms >= 0 && now_ms - w->last_launch_ms >= 10000) {
+            w->fail_streak = 0;
+        }
+        return 0;
+    }
+    if (w->last_launch_ms >= 0 && now_ms < w->next_retry_ms) return 0;
+    int idx = w->fail_streak < 0 ? 0 : (w->fail_streak > 3 ? 3 : w->fail_streak);
+    w->last_launch_ms = now_ms;
+    w->next_retry_ms = now_ms + BACKOFF_MS[idx];
+    if (w->fail_streak < 4) w->fail_streak++;
+    w->restarts++;
+    return 1;
+}

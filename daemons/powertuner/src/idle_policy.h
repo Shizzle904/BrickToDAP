@@ -35,4 +35,15 @@ int64_t    idle_due_in(const IdleState *s, int dim_min, int sleep_min, int64_t n
 /* Is this process a picture on screen? A music player's ffmpeg only decodes audio. */
 int        idle_is_video(const char *comm, const char *parent_comm);
 
+/* Watchdog for stock keymon (it exits on hot-unplug race in /dev/input). */
+typedef struct {
+    int64_t last_launch_ms;
+    int64_t next_retry_ms;
+    int     fail_streak;
+    int     restarts;
+} KeymonWatchdog;
+
+void       keymon_wd_init(KeymonWatchdog *w);
+int        keymon_wd_tick(KeymonWatchdog *w, int alive, int paused, int64_t now_ms);
+
 #endif
