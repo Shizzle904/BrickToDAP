@@ -5,6 +5,7 @@
 #include "jellyfin.h"
 #include "brick_ipc.h"
 #include "brick_audio.h"
+#include "ba_fade.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -70,6 +71,8 @@ static int      audio_peak   = 0;
 static SDL_AudioDeviceID adev = 0;
 static OsAlsaBtDev      *bt_dev = NULL;
 static int      g_vp_arate   = VP_DEFAULT_ARATE;
+static BaFade   s_fade;                     /* pause / resume gain of the output (mu) */
+static int      s_mute       = 0;           /* fading out before the device closes (mu) */
 static int      g_audio_delay_ms = 0;
 static BiAudioRoute g_opened_route = BI_ROUTE_BUILTIN;
 static int      g_opened_bt_conn = 0;
@@ -214,14 +217,18 @@ static void audio_cb(void *userdata, Uint8 *stream, int len) {
     int16_t *out = (int16_t *)stream;
 
     pthread_mutex_lock(&mu);
-    if (!active || stop_flag || paused || !first_shown) {
+    int muting = paused || s_mute;
+    int left = muting ? ba_fade_frames_left(&s_fade, g_vp_arate) : need;
+    if (!active || stop_flag || !first_shown || (muting && left == 0)) {
         memset(out, 0, (size_t)len);
+        s_fade.g = 0.0f;
         pthread_mutex_unlock(&mu);
         return;
     }
 
     int64_t avail = awr_pos - ard_pos;
     int take = (avail < (int64_t)need) ? (int)avail : need;
+    if (take > left) take = left;          /* a pause consumes only what the fade needs */
     if (take > 0) {
         int ridx = (int)(ard_pos & (VP_ARING_FRAMES - 1));
         int first = VP_ARING_FRAMES - ridx;
@@ -234,7 +241,9 @@ static void audio_cb(void *userdata, Uint8 *stream, int len) {
         aframes_play += take;
         last_audio_cb_mono = mono_now();
         pthread_cond_signal(&cv_aspace);
+        ba_fade_run_s16(&s_fade, out, take, muting ? 0.0f : 1.0f, g_vp_arate);
     }
+    if (take < need && (!muting || take == 0)) s_fade.g = 0.0f;
     if (take < need) {
         memset(out + take * 2, 0, (size_t)(need - take) * 2 * sizeof(int16_t));
     }
@@ -243,6 +252,23 @@ static void audio_cb(void *userdata, Uint8 *stream, int len) {
 
 static void bt_audio_cb(void *userdata, uint8_t *stream, int len) {
     audio_cb(userdata, (Uint8 *)stream, len);
+}
+
+/* Fades out before the devices are closed. mu must not be held. */
+static void fade_out_wait(void) {
+    pthread_mutex_lock(&mu);
+    int audible = active && !paused && !stop_flag && s_fade.g > 0.0f && (adev > 0 || bt_dev);
+    s_mute = 1;
+    pthread_mutex_unlock(&mu);
+    if (!audible) return;
+    for (int i = 0; i < 40; i++) {
+        pthread_mutex_lock(&mu);
+        float g = s_fade.g;
+        pthread_mutex_unlock(&mu);
+        if (g <= 0.0f) break;
+        usleep(5000);
+    }
+    usleep(60000);                      /* let the faded block play */
 }
 
 static void close_audio_handles(SDL_AudioDeviceID ad, OsAlsaBtDev *bd) {
@@ -599,6 +625,7 @@ void vplayer_gfx_reset(void) {
 void vplayer_suspend_audio(void) {
     SDL_AudioDeviceID ad = 0;
     OsAlsaBtDev *bd = NULL;
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     ad = adev;
     adev = 0;
@@ -609,6 +636,7 @@ void vplayer_suspend_audio(void) {
 }
 
 int vplayer_reopen_audio(void) {
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     int is_act = active;
     int old_rate = g_vp_arate;
@@ -620,6 +648,10 @@ int vplayer_reopen_audio(void) {
     pthread_mutex_unlock(&mu);
 
     close_audio_handles(old_ad, old_bd);
+    pthread_mutex_lock(&mu);
+    s_mute = 0;
+    s_fade.g = 0.0f;                    /* the new device fades in */
+    pthread_mutex_unlock(&mu);
     if (!is_act) return 0;
 
     SDL_AudioDeviceID new_ad = 0;
@@ -714,6 +746,7 @@ void vplayer_stop(void) {
     SDL_AudioDeviceID ad;
     OsAlsaBtDev *bd;
 
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     if (!active && child_pid <= 0 && !vthr_up && !athr_up) {
         ad = adev; adev = 0;
@@ -1039,6 +1072,8 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     start_off = start_sec;
     dur_sec = duration_sec;
     ard_pos = awr_pos = aframes_play = 0;
+    s_mute = 0;
+    s_fade.g = 0.0f;
     has_audio = 0;
     audio_eof = 0;
     audio_peak = 0;
@@ -1102,7 +1137,8 @@ void vplayer_set_paused(int p) {
         bd = bt_dev;
     }
     pthread_mutex_unlock(&mu);
-    if (ad > 0) SDL_PauseAudioDevice(ad, p ? 1 : 0);
+    /* The SDL device keeps running while paused so the callback can fade out. */
+    if (ad > 0 && !p) SDL_PauseAudioDevice(ad, 0);
     if (bd != NULL) os_alsa_bt_pause(bd, p ? 1 : 0);
 }
 

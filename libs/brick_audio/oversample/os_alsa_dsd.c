@@ -34,6 +34,7 @@ typedef long snd_pcm_sframes_t;
 typedef int (*fn_pcm_open)(snd_pcm_t **, const char *, int, int);
 typedef int (*fn_pcm_close)(snd_pcm_t *);
 typedef int (*fn_pcm_drop)(snd_pcm_t *);
+typedef int (*fn_pcm_delay)(snd_pcm_t *, snd_pcm_sframes_t *);
 typedef int (*fn_pcm_prepare)(snd_pcm_t *);
 typedef int (*fn_pcm_recover)(snd_pcm_t *, int, int);
 typedef int (*fn_pcm_wait)(snd_pcm_t *, int);
@@ -59,6 +60,7 @@ typedef struct {
     fn_pcm_open                pcm_open;
     fn_pcm_close               pcm_close;
     fn_pcm_drop                pcm_drop;
+    fn_pcm_delay               pcm_delay;
     fn_pcm_prepare             pcm_prepare;
     fn_pcm_recover             pcm_recover;
     fn_pcm_wait                pcm_wait;
@@ -104,6 +106,7 @@ static int load_alsa_api(void) {
     LOAD_SYM(pcm_open,                "snd_pcm_open");
     LOAD_SYM(pcm_close,               "snd_pcm_close");
     LOAD_SYM(pcm_drop,                "snd_pcm_drop");
+    LOAD_SYM(pcm_delay,               "snd_pcm_delay");
     LOAD_SYM(pcm_prepare,             "snd_pcm_prepare");
     LOAD_SYM(pcm_recover,             "snd_pcm_recover");
     g_alsa.pcm_wait       = (fn_pcm_wait)dlsym(dl, "snd_pcm_wait");
@@ -380,8 +383,23 @@ struct OsAlsaBtDev {
     int               quit;
     int               paused;
     int               exited;
+    int               idle;        /* paused and the stream is closed: nothing left to play */
     int               detached;    /* 0=joined, 1=caller detached (thread frees), 2=thread finished */
 };
+
+/* Lets what is already queued (ending in the caller's fade-out) play before the stream is
+ * dropped. snd_pcm_drain deadlocks bluealsa, so poll the delay with a deadline instead.
+ * Returns 0 if playback was resumed while waiting. */
+static int bt_wait_queued(OsAlsaBtDev *d, snd_pcm_t *pcm) {
+    for (int i = 0; i < 70; i++) {                              /* at most ~700 ms */
+        if (!__atomic_load_n(&d->paused, __ATOMIC_ACQUIRE)) return 0;
+        snd_pcm_sframes_t queued = 0;
+        if (__atomic_load_n(&d->quit, __ATOMIC_ACQUIRE) || !g_alsa.pcm_delay ||
+            g_alsa.pcm_delay(pcm, &queued) < 0 || queued <= 0) break;
+        usleep(10000);
+    }
+    return 1;
+}
 
 static int read_valid_bt_mac(char *out, size_t sz) {
     if (!out || sz < 18) return 0;
@@ -503,19 +521,29 @@ static void *alsa_bt_writer_thread(void *arg) {
     int downshift_s16 = 0;
     int open_fail_backoff = 0;
     int logged_flow = 0;
+    int tail_written = 0;
 
     while (!__atomic_load_n(&d->quit, __ATOMIC_ACQUIRE)) {
-        if (__atomic_load_n(&d->paused, __ATOMIC_ACQUIRE)) {
+        int paused = __atomic_load_n(&d->paused, __ATOMIC_ACQUIRE);
+        if (!paused) {
+            tail_written = 0;
+            __atomic_store_n(&d->idle, 0, __ATOMIC_RELEASE);
+        }
+        /* On pause, one more block goes out first: the callback fades out in it. */
+        if (paused && (!pcm || tail_written)) {
             if (pcm) {
+                if (!bt_wait_queued(d, pcm)) continue;
                 if (g_alsa.pcm_drop) g_alsa.pcm_drop(pcm);
                 if (g_alsa.pcm_close) g_alsa.pcm_close(pcm);
                 pcm = NULL;
                 logged_flow = 0;
             }
             open_fail_backoff = 0;
+            __atomic_store_n(&d->idle, 1, __ATOMIC_RELEASE);
             usleep(20000);
             continue;
         }
+        if (paused) tail_written = 1;
 
         if (!pcm) {
             if (open_fail_backoff > 0) {
@@ -560,8 +588,9 @@ static void *alsa_bt_writer_thread(void *arg) {
 
         snd_pcm_uframes_t rem = (snd_pcm_uframes_t)d->period_frames;
         int eagain_streak = 0;
-        while (rem > 0 && !__atomic_load_n(&d->quit, __ATOMIC_ACQUIRE) &&
-               !__atomic_load_n(&d->paused, __ATOMIC_ACQUIRE)) {
+        /* A block is always finished, even if a pause arrives meanwhile: the source has
+         * already consumed it. */
+        while (rem > 0 && !__atomic_load_n(&d->quit, __ATOMIC_ACQUIRE)) {
             snd_pcm_sframes_t n = g_alsa.pcm_writei(pcm, p, rem);
             if (n > 0) {
                 if (!logged_flow) {
@@ -669,6 +698,14 @@ OsAlsaBtDev *os_alsa_bt_open(int rate, int want_24bit, OsAlsaDsdCallback cb, voi
 
 void os_alsa_bt_close(OsAlsaBtDev *dev) {
     if (!dev) return;
+    if (dev->thr_ok) {
+        /* Let the faded tail play out before the writer is told to quit. */
+        __atomic_store_n(&dev->paused, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 80 && !__atomic_load_n(&dev->idle, __ATOMIC_ACQUIRE) &&
+                        !__atomic_load_n(&dev->exited, __ATOMIC_ACQUIRE); i++) {
+            usleep(10000);
+        }
+    }
     __atomic_store_n(&dev->quit, 1, __ATOMIC_RELEASE);
     if (dev->thr_ok) {
         /* Wait for any in-flight callback to finish; prevents callback after close returns */

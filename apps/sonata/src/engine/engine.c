@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 EngineState g_eng = {
     .out_rate            = DEFAULT_OUT_RATE,
@@ -101,6 +102,16 @@ void engine_audio_cb(void *ud, Uint8 *stream, int len) {
     int avail = (int)(g_eng.wr_pos - g_eng.rd_pos);
     int max_n = (cb_f32 && cb_cap > 0) ? (want < cb_cap ? want : cb_cap) : 0;
     int n = was_muted ? 0 : (avail < max_n ? avail : max_n);
+    /* A pause keeps consuming just long enough to fade out (PCM only). */
+    if (g_eng.paused && !g_eng.audio_reopening && native_dsd_fmt == 0u &&
+        !(g_eng.cur_valid && g_eng.cur.is_dop)) {
+        int left = ba_fade_frames_left(&g_eng.fade, rate);
+        if (g_eng.nmarks > 0 && g_eng.marks[0].frame - g_eng.rd_pos < left) {
+            left = (int)(g_eng.marks[0].frame - g_eng.rd_pos);   /* never into the next track */
+        }
+        n = avail < max_n ? avail : max_n;
+        if (n > left) n = left > 0 ? left : 0;
+    }
     if (g_eng.dbg_grace > 0) {
         g_eng.dbg_grace--;
     } else if (!was_muted) {
@@ -163,6 +174,14 @@ void engine_audio_cb(void *ud, Uint8 *stream, int len) {
         __atomic_store_n(&g_track_changed, 1, __ATOMIC_RELEASE);
         dsp_reset_vu_dyn();
         if (stop_hit) break;
+    }
+
+    if (native_dsd_fmt != 0u || (g_eng.cur_valid && g_eng.cur.is_dop)) {
+        g_eng.fade.g = 0.0f;                        /* bit streams are never scaled */
+    } else {
+        int muting = g_eng.paused || g_eng.audio_reopening;
+        if (n > 0) ba_fade_run_f32(&g_eng.fade, cb_f32, n, muting ? 0.0f : 1.0f, rate);
+        if (muting && (n == 0 || g_eng.rd_pos == g_eng.wr_pos)) g_eng.fade.g = 0.0f;
     }
 
     g_eng.cb_time_us = t0;
@@ -253,10 +272,22 @@ int engine_next_pos_locked(int pos) {
     return -1;
 }
 
-void engine_play_locked(int pos, double seek, int keep_pause) {
+/* Frames of the old audio a skip or seek may still play while they fade out. */
+static int64_t tail_frames_locked(void) {
+    if (g_eng.paused || g_eng.audio_reopening || !g_eng.ring_buf || !g_eng.cur_valid ||
+        g_eng.out_native_dsd_fmt != 0u || g_eng.cur.is_dop || g_eng.cur.is_native_dsd) return 0;
+    int64_t keep = (int64_t)g_eng.out_rate * BA_FADE_MS / 1000;
+    if (keep > g_eng.wr_pos - g_eng.rd_pos) keep = g_eng.wr_pos - g_eng.rd_pos;
+    if (g_eng.nmarks > 0 && keep > g_eng.marks[0].frame - g_eng.rd_pos) {
+        keep = g_eng.marks[0].frame - g_eng.rd_pos;
+    }
+    return keep > 0 ? keep : 0;
+}
+
+/* Asks the decoder for a new position. The caller decides what stays in the ring. */
+static void request_locked(int pos, double seek, int keep_pause) {
     __atomic_store_n(&g_eng.generation, g_eng.generation + 1, __ATOMIC_RELEASE);
     g_eng.dbg_grace = 12;
-    g_eng.rd_pos = g_eng.wr_pos;
     g_eng.nmarks = 0;
     g_eng.req_pending = 1;
     g_eng.req_pos = pos;
@@ -270,6 +301,37 @@ void engine_play_locked(int pos, double seek, int keep_pause) {
     pthread_cond_broadcast(&g_eng.cv_space);
 }
 
+void engine_play_locked(int pos, double seek, int keep_pause) {
+    int64_t keep = tail_frames_locked();
+    if (keep > 0) {
+        ba_fade_ring_tail(g_eng.ring_buf, g_eng.ring_cap_frames, g_eng.rd_pos, keep);
+        g_eng.wr_pos = g_eng.rd_pos + keep;       /* the new audio follows the faded tail */
+    } else {
+        g_eng.rd_pos = g_eng.wr_pos;
+    }
+    request_locked(pos, seek, keep_pause);
+}
+
+/* Fades out and waits for it to reach the output, before the device is closed or the
+ * ring is thrown away. Leaves the engine paused. g_eng.mu MUST NOT be held. */
+void engine_fade_out_wait(void) {
+    pthread_mutex_lock(&g_eng.mu);
+    int audible = !g_eng.paused && !g_eng.audio_reopening && g_eng.fade.g > 0.0f;
+    int rate = g_eng.out_rate, period = g_eng.period_frames;
+    g_eng.paused = 1;
+    pthread_mutex_unlock(&g_eng.mu);
+    if (!audible || rate <= 0) return;
+    for (int i = 0; i < 40; i++) {
+        pthread_mutex_lock(&g_eng.mu);
+        float g = g_eng.fade.g;
+        pthread_mutex_unlock(&g_eng.mu);
+        if (g <= 0.0f) break;
+        usleep(5000);
+    }
+    int64_t us = (int64_t)period * 1000000LL / rate;    /* let the faded block play */
+    usleep((useconds_t)(us > 100000 ? 100000 : us));
+}
+
 void engine_apply_pause(void) {
     /* Consistent lock order (dev_mu -> mu) eliminates pause/unpause TOCTOU inversion */
     pthread_mutex_lock(&g_eng.dev_mu);
@@ -279,7 +341,9 @@ void engine_apply_pause(void) {
 
     if (g_eng.dsd_dev) os_alsa_dsd_pause(g_eng.dsd_dev, p);
     if (g_eng.bt_dev)  os_alsa_bt_pause(g_eng.bt_dev, p);
-    if (g_eng.dev) SDL_PauseAudioDevice(g_eng.dev, p);
+    /* The SDL device keeps running while paused: the callback fades out and then writes
+     * silence. Pausing it here would cut the audio off before the fade. */
+    if (g_eng.dev && !p) SDL_PauseAudioDevice(g_eng.dev, 0);
     pthread_mutex_unlock(&g_eng.dev_mu);
 }
 
@@ -419,6 +483,7 @@ int engine_init(void) {
 }
 
 void engine_shutdown(void) {
+    engine_fade_out_wait();
     pthread_mutex_lock(&g_eng.mu);
     __atomic_store_n(&g_eng.quit, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eng.generation, g_eng.generation + 1, __ATOMIC_RELEASE);
@@ -452,6 +517,7 @@ int engine_has_open_device(void) {
 }
 
 void engine_suspend_audio(void) {
+    engine_fade_out_wait();
     pthread_mutex_lock(&g_eng.mu);
     g_eng.paused = 1;
     __atomic_store_n(&g_eng.audio_reopening, 1, __ATOMIC_RELEASE);
@@ -477,6 +543,7 @@ void engine_suspend_audio(void) {
 /* R5: Wait on cv_dec_idle so the decoder thread has completely stopped accessing
  * queue arrays and g_songs before returning (e.g., prior to library rescan). */
 void engine_reset(void) {
+    engine_fade_out_wait();
     pthread_mutex_lock(&g_eng.mu);
     __atomic_store_n(&g_eng.generation, g_eng.generation + 1, __ATOMIC_RELEASE);
     g_eng.req_pending = 0;
@@ -710,9 +777,8 @@ void engine_rerender_current(void) {
     if (t < 0) t = 0;
     int song = g_eng.cur.song;
     int64_t rd = g_eng.rd_pos;
-    g_eng.wr_pos = rd + keep;                 /* drop the rest of the old render */
-    engine_play_locked(engine_find_pos_locked(song), t, 1);
-    g_eng.rd_pos = rd;                        /* ...but still play the kept, faded part */
+    g_eng.wr_pos = rd + keep;                 /* drop the rest, still play the faded part */
+    request_locked(engine_find_pos_locked(song), t, 1);
     g_eng.req_exact = 1;
     pthread_mutex_unlock(&g_eng.mu);
 }

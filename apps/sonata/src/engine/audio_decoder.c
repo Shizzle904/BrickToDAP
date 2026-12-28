@@ -524,7 +524,7 @@ static void format_codec_name(const AVCodec *codec, const AVFormatContext *fc, c
 }
 
 /* returns 1 = finished normally, 0 = aborted (new request/reopen), -1 = failed to open */
-static int decode_track(int gen, int *io_pos, double seek, int exact,
+static int decode_track(int gen, int *io_pos, double seek, int exact, int fresh,
                         AVPacket *pkt, AVFrame *fr,
                         uint8_t **buf, int *bufcap,
                         float **os_buf, int *os_cap) {
@@ -717,10 +717,11 @@ static int decode_track(int gen, int *io_pos, double seek, int exact,
         sk.target = phys_seek;
         sk.tb = fc->streams[si]->time_base;
         sk.rate = swr_out_rate;
-        if (exact) {
-            sk.fade_len = swr_out_rate * TUBE_FADE_IN_MS / 1000;
-            if (sk.fade_len < 1) sk.fade_len = 1;
-        }
+    }
+    if (exact || fresh) {
+        /* Start of a re-render, skip or seek: fade in (before any DSD modulation). */
+        sk.fade_len = swr_out_rate * (exact ? TUBE_FADE_IN_MS : BA_FADE_MS) / 1000;
+        if (sk.fade_len < 1) sk.fade_len = 1;
     }
 
     Mark mk;
@@ -953,14 +954,16 @@ void *decoder_main(void *arg) {
         if (!pkt || !fr) continue;
 
         int fails = 0;
+        int fresh = 1;                      /* the requested track, not a gapless follower */
         for (;;) {
             pthread_mutex_lock(&g_eng.mu);
             g_eng.dec_pos = pos;
             pthread_mutex_unlock(&g_eng.mu);
 
-            int r = decode_track(gen, &pos, seek, exact, pkt, fr, &buf, &bufcap, &os_buf, &os_cap);
+            int r = decode_track(gen, &pos, seek, exact, fresh, pkt, fr, &buf, &bufcap, &os_buf, &os_cap);
             seek = 0;
             exact = 0;
+            fresh = 0;
             if (r == 0) break;
             fails = r < 0 ? fails + 1 : 0;
 

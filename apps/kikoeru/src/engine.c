@@ -19,6 +19,7 @@
 #include "crossfeed.h"
 #include "ir_fx.h"
 #include "tube_h2.h"
+#include "ba_fade.h"
 
 #include <SDL.h>
 #include <ctype.h>
@@ -101,6 +102,7 @@ static SrcAudioMeta    last_src_meta;
 
 static EngineAudioConfig audio_cfg;
 static int               audio_reopening;
+static BaFade            s_fade;            /* pause / resume gain of the output (mu) */
 static int               dec_busy;
 
 static pthread_mutex_t mu          = PTHREAD_MUTEX_INITIALIZER;
@@ -541,6 +543,9 @@ static int open_audio_device_locked(const EngineAudioConfig *cfg, int target_rat
     }
 
     int rate = (target_rate >= 8000 && target_rate <= 384000) ? target_rate : DEFAULT_OUT_RATE;
+    pthread_mutex_lock(&mu);
+    s_fade.g = 0.0f;                /* a new device fades in */
+    pthread_mutex_unlock(&mu);
 
     /* Priority 0: Direct ALSA Bluetooth (BlueALSA non-blocking PCM, S32_LE 24b for LDAC/aptX-HD or S16_LE) */
     if (use_bt) {
@@ -1282,6 +1287,13 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int want = (out_bpf > 0) ? (len / out_bpf) : 0;
     int avail = (int)(wr_pos - rd_pos);
     int n = (paused || audio_reopening || !ring_buf) ? 0 : (avail < want ? avail : want);
+    /* A pause keeps consuming just long enough to fade out (PCM only). */
+    if (paused && !audio_reopening && ring_buf && native_fmt == 0u && !(cur_valid && cur.is_dop)) {
+        int left = ba_fade_frames_left(&s_fade, cur_rate_cb);
+        if (nmarks > 0 && marks[0].frame - rd_pos < left) left = (int)(marks[0].frame - rd_pos);
+        n = avail < want ? avail : want;
+        if (n > left) n = left > 0 ? left : 0;
+    }
 
     /* Advance any marks at current rd_pos before reading so cur.is_dop/is_native_dsd is accurate */
     while (nmarks > 0 && marks[0].frame <= rd_pos) {
@@ -1335,6 +1347,13 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             }
             rd_pos += n;
         }
+    }
+    if (active_native_dsd || (cur_valid && cur.is_dop)) {
+        s_fade.g = 0.0f;                        /* bit streams are never scaled */
+    } else {
+        int muting = paused || audio_reopening;
+        if (n > 0) ba_fade_run_f32(&s_fade, cb_f32_buf, n, muting ? 0.0f : 1.0f, cur_rate_cb);
+        if (muting && (n == 0 || rd_pos >= wr_pos)) s_fade.g = 0.0f;
     }
     if (n < want) {
         if (active_native_dsd) {
@@ -1733,7 +1752,7 @@ static int fx_render(FxTrack *t, float *f, int n) {
     return irtrack_render(&s_ir, f, n);
 }
 
-static int decode_track(int gen, int idx, double seek) {
+static int decode_track(int gen, int idx, double seek, int fresh) {
     EngineTrack tr;
     pthread_mutex_lock(&mu);
     if (gen != generation || quit || !queue_tracks || idx < 0 || idx >= queue_count) {
@@ -1988,6 +2007,7 @@ static int decode_track(int gen, int idx, double seek) {
     int aborted = (pcm_buf == NULL);
     FxTrack fxt;
     fx_track_begin(&fxt, gen, ff_rate);
+    BaFade fade_in = { 0.0f };
 
     while (!aborted) {
         if (is_aborted(gen)) {
@@ -2024,6 +2044,8 @@ static int decode_track(int gen, int idx, double seek) {
                 cache_prefetch_upcoming(idx);
             }
             int fx_n = fx_render(&fxt, (float *)(void *)pcm_buf, (int)frames);
+            /* a skip or seek fades in (in PCM, before any DSD modulation) */
+            if (fresh && fx_n > 0) ba_fade_run_f32(&fade_in, (float *)(void *)pcm_buf, fx_n, 1.0f, ff_rate);
             if (fx_n <= 0) {
                 /* all of it was tube latency */
             } else if (os) {
@@ -2144,6 +2166,7 @@ static void *decoder_main(void *arg) {
         pthread_mutex_unlock(&mu);
 
         int retried = 0;
+        int fresh = 1;                  /* the requested track, not a following one */
         for (;;) {
             pthread_mutex_lock(&mu);
             if (gen != generation || quit || audio_reopening) {
@@ -2154,8 +2177,9 @@ static void *decoder_main(void *arg) {
             pthread_mutex_unlock(&mu);
 
             double this_seek = seek;
-            int r = decode_track(gen, idx, seek);
+            int r = decode_track(gen, idx, seek, fresh);
             seek = 0.0;
+            fresh = 0;
 
             if (r == 0) {
                 break;
@@ -2218,11 +2242,57 @@ static void *decoder_main(void *arg) {
 
 /* ---------- control API ---------- */
 
+/* Empties the ring, but keeps a short faded tail of what is playing so a skip or seek does
+ * not cut the sound off. Returns the frames kept, at the start of the ring. mu held. */
+static int ring_drop_locked(void) {
+    static float tail[2 * (384000 * BA_FADE_MS / 1000)];
+    int keep = 0;
+    if (!paused && !audio_reopening && ring_buf && cur_valid && out_native_dsd_fmt == 0u &&
+        !cur.is_dop && !cur.is_native_dsd) {
+        keep = (int)((int64_t)out_rate * BA_FADE_MS / 1000);
+        if (keep > (int)(sizeof(tail) / RING_BPF)) keep = (int)(sizeof(tail) / RING_BPF);
+        if (keep > wr_pos - rd_pos) keep = (int)(wr_pos - rd_pos);
+        if (nmarks > 0 && keep > marks[0].frame - rd_pos) keep = (int)(marks[0].frame - rd_pos);
+        if (keep < 0) keep = 0;
+    }
+    if (keep > 0) {
+        for (int i = 0; i < keep; i++) {
+            memcpy(tail + 2 * i, ring_buf + (size_t)((rd_pos + i) & (ring_cap_frames - 1)) * RING_BPF, RING_BPF);
+        }
+        for (int i = 0; i < keep; i++) {
+            float g = (float)(keep - 1 - i) / (float)keep;
+            tail[2 * i] *= g;
+            tail[2 * i + 1] *= g;
+        }
+        memcpy(ring_buf, tail, (size_t)keep * RING_BPF);
+    }
+    rd_pos = 0;
+    wr_pos = keep;
+    nmarks = 0;
+    return keep;
+}
+
+/* Fades out and waits for it to reach the output, before the device is closed or the
+ * ring is thrown away. Leaves the engine paused. mu must not be held. */
+static void fade_out_wait(void) {
+    pthread_mutex_lock(&mu);
+    int audible = !paused && !audio_reopening && s_fade.g > 0.0f;
+    paused = 1;
+    pthread_mutex_unlock(&mu);
+    if (!audible) return;
+    for (int i = 0; i < 40; i++) {
+        pthread_mutex_lock(&mu);
+        float g = s_fade.g;
+        pthread_mutex_unlock(&mu);
+        if (g <= 0.0f) break;
+        usleep(5000);
+    }
+    usleep(60000);                                  /* let the faded block play */
+}
+
 static void play_locked(int idx, double seek, int keep_pause) { /* mu must be held */
     generation++;
-    rd_pos = 0;
-    wr_pos = 0;
-    nmarks = 0;
+    int kept = ring_drop_locked();
     req_pending = 1;
     req_idx = idx;
     req_seek = seek;
@@ -2235,7 +2305,7 @@ static void play_locked(int idx, double seek, int keep_pause) { /* mu must be he
     err_msg[0] = '\0';
 
     if (queue_tracks && idx >= 0 && idx < queue_count) {
-        cur.frame = 0;
+        cur.frame = kept;               /* the new audio follows the faded tail */
         cur.track_idx = idx;
         cur.work_id = queue_tracks[idx].work_id;
         cur.api_track_index = queue_tracks[idx].api_track_index;
@@ -2345,6 +2415,9 @@ int engine_reconfigure_audio(const EngineAudioConfig *cfg, int force_pause) {
         if (cur.dur > 1.0 && saved_elapsed > cur.dur - 0.5) saved_elapsed = cur.dur - 0.5;
         was_playing = (!paused && !ended);
     }
+    pthread_mutex_unlock(&mu);
+    fade_out_wait();
+    pthread_mutex_lock(&mu);
     if (force_pause) {
         paused = 1;
         was_playing = 0;
@@ -2422,6 +2495,7 @@ void engine_get_audio_info(EngineAudioInfo *out) {
 }
 
 void engine_shutdown(void) {
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     quit = 1;
     generation++;
@@ -2479,6 +2553,7 @@ int engine_has_open_device(void) {
 }
 
 void engine_suspend_audio(void) {
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     paused = 1;
     audio_reopening = 1;
@@ -2533,6 +2608,7 @@ void engine_start_queue(const EngineTrack *tracks, int count, int start_idx, dou
 }
 
 void engine_stop(void) {
+    fade_out_wait();
     pthread_mutex_lock(&mu);
     generation++;
     rd_pos = 0;
@@ -2673,6 +2749,19 @@ void engine_seek_to(double target_sec) {
                 if (cur.is_dop) delta_frames &= ~1LL; /* Preserve DoP 0x05/0xFA alternation phase */
                 int64_t avail = wr_pos - rd_pos;
                 if (delta_frames >= 0 && nmarks == 0 && delta_frames < avail - 4096) {
+                    int64_t fade = (int64_t)out_rate * BA_FADE_MS / 1000;
+                    if (!paused && !cur.is_dop && !cur.is_native_dsd && fade <= delta_frames) {
+                        /* blend the old position into the new one */
+                        for (int64_t i = 0; i < fade; i++) {
+                            float a = (float)(i + 1) / (float)(fade + 1), from[2], to[2];
+                            uint8_t *dst = ring_buf + (size_t)((rd_pos + delta_frames + i) & (ring_cap_frames - 1)) * RING_BPF;
+                            memcpy(from, ring_buf + (size_t)((rd_pos + i) & (ring_cap_frames - 1)) * RING_BPF, RING_BPF);
+                            memcpy(to, dst, RING_BPF);
+                            to[0] = to[0] * a + from[0] * (1.0f - a);
+                            to[1] = to[1] * a + from[1] * (1.0f - a);
+                            memcpy(dst, to, RING_BPF);
+                        }
+                    }
                     rd_pos += delta_frames;
                     pthread_cond_signal(&cv_space);
                 } else {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "engine.h"
+#include "ba_fade.h"
 #include "oversample/os_alsa_dsd.h"
 #include "oversample/os_dither.h"
 #include "vu_level.h"
@@ -85,6 +86,7 @@ typedef struct {
     int               generation;
     int               quit;
     int               audio_reopening;
+    BaFade            fade;             /* pause / resume gain of the output */
     int               dec_busy;
     int               req_pending;
     int               req_pos;
@@ -150,6 +152,7 @@ void    engine_play_locked(int pos, double seek, int keep_pause);
 void    engine_rerender_current(void);   /* takes g_eng.mu: never call with it held */
 void    engine_set_ring_soft_limit(int frames); /* takes g_eng.mu */
 void    engine_apply_pause(void);
+void    engine_fade_out_wait(void);
 int     engine_find_pos_locked(int song);
 int     engine_next_pos_locked(int pos);
 
