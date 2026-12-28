@@ -210,6 +210,11 @@ static SDL_Texture *g_cd_tex;      /* 300px silver disc */
 static SDL_Texture *g_cd_sheen;    /* 300px static iridescent sheen */
 static SDL_Texture *g_white_tex;   /* 4x4 white for rotated solid rects */
 
+/* CPU pixel caches persist across home_view_shutdown() so resume skips trig recomputation */
+static uint8_t     *g_vinyl_px;
+static uint8_t     *g_cd_px;
+static uint8_t     *g_cd_sheen_px;
+
 static void hsv2rgb(float h, float s, float v, float *r, float *g, float *b) {
     h = h - floorf(h);
     float i = floorf(h * 6.0f), f = h * 6.0f - i;
@@ -224,7 +229,7 @@ static void hsv2rgb(float h, float s, float v, float *r, float *g, float *b) {
     }
 }
 
-static SDL_Texture *make_disc_tex(int kind, int sz) {
+static uint8_t *make_disc_px(int kind, int sz) {
     uint8_t *px = (uint8_t *)calloc((size_t)sz * (size_t)sz, 4);
     if (!px) return NULL;
     float R = sz * 0.5f;
@@ -271,16 +276,24 @@ static SDL_Texture *make_disc_tex(int kind, int sz) {
             }
         }
     }
-    SDL_Texture *t = bu_tex_from_rgba(px, sz, sz);
-    free(px);
+    return px;
+}
+
+static SDL_Texture *upload_disc_tex(uint8_t **cache_px, int kind, int sz) {
+    if (!*cache_px) *cache_px = make_disc_px(kind, sz);
+    if (!*cache_px) return NULL;
+    SDL_Texture *t = bu_tex_from_rgba(*cache_px, sz, sz);
     if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
     return t;
 }
 
-static void ensure_static_tex(void) {
-    if (!g_vinyl_tex) g_vinyl_tex = make_disc_tex(0, 420);
-    if (!g_cd_tex)    g_cd_tex = make_disc_tex(1, 300);
-    if (!g_cd_sheen)  g_cd_sheen = make_disc_tex(2, 300);
+static void ensure_static_tex(int lay) {
+    if (lay == L_TURNTABLE) {
+        if (!g_vinyl_tex) g_vinyl_tex = upload_disc_tex(&g_vinyl_px, 0, 420);
+    } else if (lay == L_JEWEL_CD) {
+        if (!g_cd_tex)   g_cd_tex   = upload_disc_tex(&g_cd_px, 1, 300);
+        if (!g_cd_sheen) g_cd_sheen = upload_disc_tex(&g_cd_sheen_px, 2, 300);
+    }
     if (!g_white_tex) {
         uint8_t w[4 * 4 * 4];
         memset(w, 255, sizeof(w));
@@ -436,12 +449,12 @@ static float focus_progress(uint32_t now) {
 
 void home_view_update(uint32_t now, const HvModel *m, int sel, int anim_allowed) {
     g_th = bu_theme_get_active();
-    ensure_static_tex();
+    int lay = active_layout(g_th);
+    ensure_static_tex(lay);
     uint32_t dt_raw = g_last_ms ? (uint32_t)(now - g_last_ms) : 0u;
     g_last_ms = now;
     float dt = (float)(dt_raw > 120u ? 120u : dt_raw); /* Never jump after screen-off gaps */
 
-    int lay = active_layout(g_th);
     if (lay != g_layout_cache) {
         g_layout_cache = lay;
         g_focus_prev = -1;
@@ -1579,8 +1592,9 @@ int home_view_nav(int sel, BpButton dir) {
 void home_view_render(uint32_t now, const HvModel *m, int sel) {
     g_th = bu_theme_get_active();
     g_m = m;
-    ensure_static_tex();
-    switch (active_layout(g_th)) {
+    int lay = active_layout(g_th);
+    ensure_static_tex(lay);
+    switch (lay) {
     case L_JEWEL_CD: render_jewel_cd(now, m, sel); break;
     case L_CASSETTE: render_cassette(now, m, sel); break;
     case L_MAGAZINE: render_magazine(now, m, sel); break;

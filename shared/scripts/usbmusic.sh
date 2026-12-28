@@ -52,16 +52,33 @@ sd_restore() {
     mount -o remount,sync /mnt/SDCARD && rm -f "$ASYNC"
 }
 
+wait_mtp_gone() {
+    wi=0
+    while pidof MtpDaemon >/dev/null 2>&1 && [ "$wi" -lt 15 ]; do
+        wi=$((wi + 1))
+        sleep 0.1 2>/dev/null || { sleep 1; wi=$((wi + 9)); }
+    done
+}
+
+wait_mtp_up() {
+    wi=0
+    while ! pidof MtpDaemon >/dev/null 2>&1 && [ "$wi" -lt 20 ]; do
+        wi=$((wi + 1))
+        sleep 0.1 2>/dev/null || { sleep 1; wi=$((wi + 9)); }
+    done
+    sleep 0.15 2>/dev/null || true
+}
+
 stop_usb() {
     killall MtpDaemon 2>/dev/null
-    sleep 1
+    wait_mtp_gone
     sd_restore
     if command -v setsid >/dev/null 2>&1; then
         ( cd / && setsid "$MTPD" -D </dev/null >/dev/null 2>&1 & )
     else
         ( cd / && trap '' HUP; "$MTPD" -D </dev/null >/dev/null 2>&1 & )
     fi
-    sleep 1
+    wait_mtp_up
     /bin/setusbconfig adb
     if [ ! -f /tmp/vibe_keep_awake ] && ! player_keeps_awake; then
         rm -f /tmp/stay_awake
@@ -75,7 +92,7 @@ fix_windows() {
     UDC="$(cat "$G/UDC" 2>/dev/null)"
     [ -n "$UDC" ] || UDC="$(ls /sys/class/udc | head -n1)"
     echo "" > "$G/UDC" 2>/dev/null
-    sleep 1
+    sleep 0.3 2>/dev/null || sleep 1
     echo 1 > "$G/os_desc/use" 2>/dev/null
     echo 0xcd > "$G/os_desc/b_vendor_code" 2>/dev/null
     echo MSFT100 > "$G/os_desc/qw_sign" 2>/dev/null
@@ -85,7 +102,7 @@ fix_windows() {
     echo 0x0402 > "$G/bcdDevice" 2>/dev/null
     [ -e "$G/os_desc/c.1" ] || ln -s "$G/configs/c.1" "$G/os_desc/c.1"
     echo "$UDC" > "$G/UDC"
-    sleep 1
+    sleep 0.3 2>/dev/null || sleep 1
 }
 
 start_usb() {
@@ -96,7 +113,7 @@ start_usb() {
     echo 1 > /tmp/stay_awake
     /usr/trimui/bin/usb_device.sh
     killall MtpDaemon 2>/dev/null
-    sleep 1
+    wait_mtp_gone
 
     HELPER="$(find_ns_helper || true)"
     if [ -n "$HELPER" ]; then
@@ -107,7 +124,7 @@ start_usb() {
         echo "no namespace MTP helper available"; stop_usb; return 1
     fi
 
-    sleep 2
+    wait_mtp_up
     if ! pidof MtpDaemon >/dev/null; then
         echo "MtpDaemon did not start"; stop_usb; return 1
     fi

@@ -46,6 +46,7 @@ int bp_idle_config_save(const BpIdleConfig *cfg) {
     if (!fp) return -1;
     int ok = fprintf(fp, "takeover=%d\ndim_min=%d\nsleep_min=%d\n", cfg->takeover ? 1 : 0,
                      clamp_min(cfg->dim_min), clamp_min(cfg->sleep_min)) > 0;
+    if (fflush(fp) != 0 || fsync(fileno(fp)) != 0) ok = 0;
     if (fclose(fp) != 0) ok = 0;
     if (!ok || rename(tmp, path) != 0) {
         unlink(tmp);

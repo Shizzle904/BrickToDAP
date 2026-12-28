@@ -224,13 +224,13 @@ int app_launch_handoff(const BtAppEntry *app, const char *arg1, const BiSplashFr
 
     /* Apps that know about the transition have covered the screen themselves */
     if (!bi_splash_is_active()) bi_splash_cover(glyph, app->label, BI_SPLASH_HOLD_RETURN);
+    /* Reload lang/theme before bu_gfx_init so it opens fonts once for the active theme */
+    (void)bu_lang_reload();
+    (void)bu_theme_reload_if_changed();
     if (bu_gfx_init("BrickToDAP") != 0) {
         fprintf(stderr, "[bricktodap] bu_gfx_init failed on resume\n");
         return -2;
     }
-    (void)bu_lang_reload();
-    (void)bu_theme_reload_if_changed();
-    (void)bu_font_reload(bu_theme_get_active());
     {
         BpInputConfig icfg;
         if (bp_input_config_load(NULL, &icfg) == 0) {

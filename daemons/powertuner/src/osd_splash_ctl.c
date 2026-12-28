@@ -149,13 +149,25 @@ static int sp_snapshot(void) {
 
 /* ---------------- Look ---------------- */
 
-static uint8_t *text_mask(const char *font, const char *s, int px, int max_w, SplMask *out) {
+static TTF_Font *g_sp_font_glyph = NULL;
+static TTF_Font *g_sp_font_title = NULL;
+static char      g_sp_font_path[BU_PATH_MAX] = "";
+
+static void sp_ensure_fonts(const char *want) {
+    const char *key = want ? want : "";
+    if (g_sp_font_glyph && g_sp_font_title && strcmp(key, g_sp_font_path) == 0) return;
+    if (g_sp_font_glyph) { TTF_CloseFont(g_sp_font_glyph); g_sp_font_glyph = NULL; }
+    if (g_sp_font_title) { TTF_CloseFont(g_sp_font_title); g_sp_font_title = NULL; }
+    g_sp_font_glyph = osd_open_font(key, 68);
+    g_sp_font_title = osd_open_font(key, 40);
+    snprintf(g_sp_font_path, sizeof(g_sp_font_path), "%s", key);
+}
+
+static uint8_t *text_mask(TTF_Font *f, const char *s, int max_w, SplMask *out) {
     memset(out, 0, sizeof(*out));
-    TTF_Font *f = s[0] ? osd_open_font(font, px) : NULL;
-    if (!f) return NULL;
+    if (!f || !s || !s[0]) return NULL;
     SDL_Color white = { 255, 255, 255, 255 };
     SDL_Surface *raw = TTF_RenderUTF8_Blended(f, s, white);
-    TTF_CloseFont(f);
     SDL_Surface *sf = raw ? SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
     if (raw) SDL_FreeSurface(raw);
     if (!sf) return NULL;
@@ -179,8 +191,9 @@ static void sp_sprites(const SplRequest *r) {
     memcpy(g_sp.sprite_key, key, sizeof(key));
     free(g_sp.glyph_px);
     free(g_sp.title_px);
-    g_sp.glyph_px = text_mask(font, r->glyph, 68, SPL_ICON, &g_sp.s.glyph);
-    g_sp.title_px = text_mask(font, r->title, 40, SPL_W - 160, &g_sp.s.title);
+    sp_ensure_fonts(font);
+    g_sp.glyph_px = text_mask(g_sp_font_glyph, r->glyph, SPL_ICON, &g_sp.s.glyph);
+    g_sp.title_px = text_mask(g_sp_font_title, r->title, SPL_W - 160, &g_sp.s.title);
 }
 
 static uint32_t sp_color(BuColor c, BuColor under, int veil) {

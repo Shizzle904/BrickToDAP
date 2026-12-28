@@ -854,7 +854,7 @@ int ts_set_boot_autostart(int enable)
     if (!fp) return -1;
     const char *ddir = resolve_daemon_dir();
     fprintf(fp, "#!/bin/sh\n%s/scripts/daemon.sh boot >/tmp/tailscale_boot.log 2>&1 &\n", ddir);
-    if (fflush(fp) != 0 || fclose(fp) != 0) {
+    if (fflush(fp) != 0 || fsync(fileno(fp)) != 0 || fclose(fp) != 0) {
         unlink(tmp);
         return -1;
     }

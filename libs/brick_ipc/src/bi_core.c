@@ -228,6 +228,11 @@ int bi_write_file_atomic(const char *path, const void *data, size_t len) {
         }
         written += (size_t)w;
     }
+    if (strncmp(path, "/tmp/", 5) != 0 && fsync(fd) != 0) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
     if (close(fd) != 0) {
         unlink(tmp);
         return -1;

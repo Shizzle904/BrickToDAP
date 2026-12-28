@@ -145,7 +145,7 @@ static int write_bytes_atomic(const char *path, const void *data, size_t len)
         unlink(tmp_path);
         return -1;
     }
-    if (fflush(fp) != 0 || fclose(fp) != 0) {
+    if (fflush(fp) != 0 || fsync(fileno(fp)) != 0 || fclose(fp) != 0) {
         unlink(tmp_path);
         return -1;
     }

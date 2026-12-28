@@ -272,7 +272,7 @@ int bp_input_config_save(const char *path, const BpInputConfig *cfg) {
         fn_action_str(cfg->fn_action),
         qk_action_str(cfg->f1_action),
         qk_action_str(cfg->f2_action));
-    if (fflush(f) != 0 || fclose(f) != 0 || rc < 0) {
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0 || fclose(f) != 0 || rc < 0) {
         unlink(tmp);
         return -1;
     }

@@ -167,6 +167,7 @@ PadSpecialAction pad_fsm_step(PadInputFsm *fsm, uint32_t raw_mask, int fn_on,
 #ifndef BRICK_GAMEPAD_NO_HW_INPUT
 
 static int      s_js_fd = -1;
+static int      s_gpio_fd = -1;
 static uint32_t s_hw_mask = 0;
 static int      s_hw_fn = 0;
 static int      s_gpio_ok = 0;
@@ -188,11 +189,22 @@ static const BpButton k_js_btn_to_bp[12] = {
 };
 
 static int read_fn_gpio(int *out_val) {
-    int fd = open("/sys/class/gpio/gpio243/value", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
     char c = '0';
-    ssize_t n = read(fd, &c, 1);
-    close(fd);
+    ssize_t n = -1;
+    if (s_gpio_fd >= 0) {
+        n = pread(s_gpio_fd, &c, 1, 0);
+        if (n != 1) {
+            close(s_gpio_fd);
+            s_gpio_fd = -1;
+        }
+    }
+    if (n != 1) {
+        int fd = open("/sys/class/gpio/gpio243/value", O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return -1;
+        n = pread(fd, &c, 1, 0);
+        if (n == 1) s_gpio_fd = fd;
+        else close(fd);
+    }
     if (n != 1) return -1;
     if (out_val) *out_val = (c == '0') ? 1 : 0; /* Brick FN switch is active-low */
     return 0;
@@ -259,6 +271,10 @@ void pad_hw_close(void) {
     if (s_js_fd >= 0) {
         close(s_js_fd);
         s_js_fd = -1;
+    }
+    if (s_gpio_fd >= 0) {
+        close(s_gpio_fd);
+        s_gpio_fd = -1;
     }
     s_hw_mask = 0;
 }

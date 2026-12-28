@@ -173,14 +173,38 @@ log_msg "State saved: WIFI=$WAS_WIFI BT=$WAS_BT TS=$WAS_TS SFTPGO=$WAS_SFTPGO SY
 # 1. SIGSTOP Stock input/power daemons early so keymon never races S3
 sig_stock_daemons STOP
 
-# 2. Stop BrickToDAP daemons cleanly (restores tcs4838 stock voltage & clean audio FDs)
+# 2. Stop BrickToDAP daemons concurrently (restores tcs4838 stock voltage & clean audio FDs)
+stop_pids=""
 for dname in btaudio usbaudio powertuner tailscale; do
     ds="$DAEMONS_DIR/$dname/scripts/daemon.sh"
     if [ -x "$ds" ]; then
-        log_msg "Stopping daemon: $dname"
-        run_bounded 8 "$ds" stop
+        log_msg "Stopping daemon (parallel): $dname"
+        "$ds" stop >> "$LOGF" 2>&1 < /dev/null &
+        stop_pids="$stop_pids $!"
     fi
 done
+if [ -n "$stop_pids" ]; then
+    sw_i=0
+    while [ "$sw_i" -lt 80 ]; do
+        alive=0
+        for sp in $stop_pids; do
+            if kill -0 "$sp" 2>/dev/null; then
+                alive=1
+                break
+            fi
+        done
+        [ "$alive" -eq 0 ] && break
+        sw_i=$((sw_i + 1))
+        sleep 0.1 2>/dev/null || { sleep 1; sw_i=$((sw_i + 9)); }
+    done
+    for sp in $stop_pids; do
+        if kill -0 "$sp" 2>/dev/null; then
+            log_msg "TIMEOUT stopping daemon helper pid=$sp"
+            kill -KILL "$sp" 2>/dev/null || true
+        fi
+        wait "$sp" 2>/dev/null || true
+    done
+fi
 
 # Ensure powertuner_daemon fully exited & verify CPUs online at safe clock before S3
 i=0
@@ -277,49 +301,61 @@ sig_stock_daemons CONT
             rm -f /tmp/stay_alive
         ) &
     fi
+    wake_pids=""
     if [ "${WAS_BT:-0}" = "1" ]; then
-        for d in /sys/class/rfkill/rfkill*; do
-            [ -r "$d/type" ] || continue
-            t=$(cat "$d/type" 2>/dev/null)
-            [ "$t" = "bluetooth" ] || continue
-            [ -w "$d/soft" ] && echo 0 > "$d/soft" 2>/dev/null || true
-            [ -w "$d/state" ] && echo 1 > "$d/state" 2>/dev/null || true
-        done
-        [ -x /etc/init.d/hciattach ] && /etc/init.d/hciattach start || true
-        w_i=0
-        while [ ! -d /sys/class/bluetooth/hci0 ] && [ "$w_i" -lt 30 ]; do
-            w_i=$((w_i + 1))
-            sleep 0.1 2>/dev/null || sleep 1
-        done
-        command -v hciconfig >/dev/null 2>&1 && hciconfig hci0 up || true
-        if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /usr/bin/bluetoothd ]; then
-            ( trap '' HUP; /usr/bin/bluetoothd -nd >/dev/null 2>&1 < /dev/null & )
-            sleep 0.4 2>/dev/null || sleep 1
-        fi
+        (
+            for d in /sys/class/rfkill/rfkill*; do
+                [ -r "$d/type" ] || continue
+                t=$(cat "$d/type" 2>/dev/null)
+                [ "$t" = "bluetooth" ] || continue
+                [ -w "$d/soft" ] && echo 0 > "$d/soft" 2>/dev/null || true
+                [ -w "$d/state" ] && echo 1 > "$d/state" 2>/dev/null || true
+            done
+            [ -x /etc/init.d/hciattach ] && /etc/init.d/hciattach start || true
+            w_i=0
+            while [ ! -d /sys/class/bluetooth/hci0 ] && [ "$w_i" -lt 30 ]; do
+                w_i=$((w_i + 1))
+                sleep 0.1 2>/dev/null || sleep 1
+            done
+            command -v hciconfig >/dev/null 2>&1 && hciconfig hci0 up || true
+            if ! pidof bluetoothd >/dev/null 2>&1 && [ -x /usr/bin/bluetoothd ]; then
+                ( trap '' HUP; /usr/bin/bluetoothd -nd >/dev/null 2>&1 < /dev/null & )
+                sleep 0.4 2>/dev/null || sleep 1
+            fi
+        ) &
+        wake_pids="$wake_pids $!"
     fi
 
     if [ "${WAS_WIFI:-0}" = "1" ]; then
-        for d in /sys/class/rfkill/rfkill*; do
-            [ -r "$d/type" ] || continue
-            t=$(cat "$d/type" 2>/dev/null)
-            [ "$t" = "wlan" ] || continue
-            [ -w "$d/soft" ] && echo 0 > "$d/soft" 2>/dev/null || true
-            [ -w "$d/state" ] && echo 1 > "$d/state" 2>/dev/null || true
-        done
-        sleep 0.3 2>/dev/null || sleep 1
-        command -v ifconfig >/dev/null 2>&1 && ifconfig wlan0 up || true
-        if [ -f /etc/wifi/wpa_supplicant.conf ] && command -v wpa_supplicant >/dev/null 2>&1; then
-            mkdir -p /etc/wifi/sockets 2>/dev/null || true
-            wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets || true
-        fi
-        if command -v udhcpc >/dev/null 2>&1; then
-            udhcpc -i wlan0 -S -b || true
-        fi
+        (
+            for d in /sys/class/rfkill/rfkill*; do
+                [ -r "$d/type" ] || continue
+                t=$(cat "$d/type" 2>/dev/null)
+                [ "$t" = "wlan" ] || continue
+                [ -w "$d/soft" ] && echo 0 > "$d/soft" 2>/dev/null || true
+                [ -w "$d/state" ] && echo 1 > "$d/state" 2>/dev/null || true
+            done
+            sleep 0.3 2>/dev/null || sleep 1
+            command -v ifconfig >/dev/null 2>&1 && ifconfig wlan0 up || true
+            if [ -f /etc/wifi/wpa_supplicant.conf ] && command -v wpa_supplicant >/dev/null 2>&1; then
+                mkdir -p /etc/wifi/sockets 2>/dev/null || true
+                wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets || true
+            fi
+            if command -v udhcpc >/dev/null 2>&1; then
+                udhcpc -i wlan0 -S -b || true
+            fi
+        ) &
+        wake_pids="$wake_pids $!"
     fi
 
     if [ -x "$SYS_DIR/scripts/boot_brickcore.sh" ]; then
-        sh "$SYS_DIR/scripts/boot_brickcore.sh" || true
+        ( sh "$SYS_DIR/scripts/boot_brickcore.sh" || true ) &
+        wake_pids="$wake_pids $!"
     fi
+
+    for wp in $wake_pids; do
+        wait "$wp" 2>/dev/null || true
+    done
 
     if [ "${WAS_TS:-0}" = "1" ] && ! pidof tailscaled >/dev/null 2>&1 && \
        [ -x "$DAEMONS_DIR/tailscale/scripts/daemon.sh" ]; then

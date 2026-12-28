@@ -478,6 +478,7 @@ static int write_led_conf_atomic(const char *dst, const BpLedConfig *c) {
                      c->bright_pct,
                      c->color_idx);
     int ferr = ferror(f);
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) ferr = 1;
     if (fclose(f) != 0 || ferr || rc < 0) {
         unlink(tmp);
         return -1;

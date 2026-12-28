@@ -95,20 +95,42 @@ static int proc_info(long pid, char *comm, size_t n, char *state, long *ppid) {
     return 1;
 }
 
+static int panel_lit(void);
+
+static long g_video_pid = 0;
+
 static int video_running(char *why, size_t n) {
+    if (!panel_lit()) return 0;
+    if (g_video_pid > 0) {
+        char comm[32], state, parent[32] = "", pstate;
+        long ppid = 0;
+        if (proc_info(g_video_pid, comm, sizeof(comm), &state, &ppid) && state != 'T' && state != 'Z' &&
+            idle_is_video(comm, "")) {
+            if (ppid > 1) (void)proc_info(ppid, parent, sizeof(parent), &pstate, NULL);
+            if (idle_is_video(comm, parent)) {
+                snprintf(why, n, "video (%s from %s)", comm, parent);
+                return 1;
+            }
+        }
+        g_video_pid = 0;
+    }
     DIR *d = opendir("/proc");
     if (!d) return 0;
     struct dirent *e;
     int found = 0;
     while (!found && (e = readdir(d)) != NULL) {
         if (!isdigit((unsigned char)e->d_name[0])) continue;
+        long pid = atol(e->d_name);
         char comm[32], state, parent[32] = "", pstate;
         long ppid = 0;
-        if (!proc_info(atol(e->d_name), comm, sizeof(comm), &state, &ppid) || state == 'T' || state == 'Z') continue;
+        if (!proc_info(pid, comm, sizeof(comm), &state, &ppid) || state == 'T' || state == 'Z') continue;
         if (!idle_is_video(comm, "")) continue;                         /* not a decoder at all */
         if (ppid > 1) (void)proc_info(ppid, parent, sizeof(parent), &pstate, NULL);
         found = idle_is_video(comm, parent);
-        if (found) snprintf(why, n, "video (%s from %s)", comm, parent);
+        if (found) {
+            g_video_pid = pid;
+            snprintf(why, n, "video (%s from %s)", comm, parent);
+        }
     }
     closedir(d);
     return found;
@@ -140,16 +162,30 @@ static int audio_playing(void) {
 
 /* ---------------- keymon watchdog ---------------- */
 
+static long g_keymon_pid = 0;
+
 static int keymon_alive(void) {
+    if (g_keymon_pid > 0) {
+        char comm[32], state;
+        if (proc_info(g_keymon_pid, comm, sizeof(comm), &state, NULL) && state != 'Z' &&
+            strcmp(comm, "keymon") == 0) {
+            return 1;
+        }
+        g_keymon_pid = 0;
+    }
     DIR *d = opendir("/proc");
     if (!d) return 1;                   /* never spawn blindly if /proc cannot be read */
     struct dirent *e;
     int found = 0;
     while (!found && (e = readdir(d)) != NULL) {
         if (!isdigit((unsigned char)e->d_name[0])) continue;
+        long pid = atol(e->d_name);
         char comm[32], state;
-        if (!proc_info(atol(e->d_name), comm, sizeof(comm), &state, NULL) || state == 'Z') continue;
-        if (strcmp(comm, "keymon") == 0) found = 1;
+        if (!proc_info(pid, comm, sizeof(comm), &state, NULL) || state == 'Z') continue;
+        if (strcmp(comm, "keymon") == 0) {
+            g_keymon_pid = pid;
+            found = 1;
+        }
     }
     closedir(d);
     return found;
@@ -372,19 +408,33 @@ int main(int argc, char **argv) {
     sigaction(SIGHUP, &sa, NULL);
 
     int dev_watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    int tmp_watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    if (dev_watch < 0 || tmp_watch < 0) {
+    if (dev_watch < 0) {
         fprintf(stderr, "[brick_idle] inotify unavailable: %s\n", strerror(errno));
         return 1;
     }
     (void)inotify_add_watch(dev_watch, "/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB);
-    (void)inotify_add_watch(tmp_watch, "/tmp", IN_DELETE);
     FILE *pf = fopen(PID_PATH, "w");
     if (pf) {
         fprintf(pf, "%d\n", (int)getpid());
         fclose(pf);
     }
     inputs_open();
+
+    char cfg_path[512];
+    const char *cfg_dir = getenv("BRICK_CONFIG_DIR");
+    if (!cfg_dir || !cfg_dir[0]) cfg_dir = "/mnt/SDCARD/System/bricktodap";
+    snprintf(cfg_path, sizeof(cfg_path), "%s/idle.conf", cfg_dir);
+    int cfg_exists = -1;
+    time_t cfg_mtime = 0;
+    off_t cfg_size = -1;
+    {
+        struct stat cst;
+        if (stat(cfg_path, &cst) == 0) {
+            cfg_exists = 1; cfg_mtime = cst.st_mtime; cfg_size = cst.st_size;
+        } else {
+            cfg_exists = 0;
+        }
+    }
 
     BpIdleConfig cfg;
     bp_idle_config_load(&cfg);
@@ -399,11 +449,10 @@ int main(int argc, char **argv) {
     while (!g_quit) {
         if (cfg.takeover) hold_stock_timer();
 
-        struct pollfd p[MAX_INPUTS + 2];
+        struct pollfd p[MAX_INPUTS + 1];
         int n = 0;
         for (int i = 0; i < g_in_n; i++) p[n++] = (struct pollfd){ g_in[i].fd, POLLIN, 0 };
         p[n++] = (struct pollfd){ dev_watch, POLLIN, 0 };
-        p[n++] = (struct pollfd){ tmp_watch, POLLIN, 0 };
 
         now = clock_ms(CLOCK_MONOTONIC);
         int64_t wait = next_check - now;
@@ -428,7 +477,6 @@ int main(int argc, char **argv) {
             }
             char ev[2048] __attribute__((aligned(__alignof__(struct inotify_event))));
             while (read(dev_watch, ev, sizeof(ev)) > 0) rescan = 1;
-            while (read(tmp_watch, ev, sizeof(ev)) > 0) { }  /* the wake-up is all we need */
         }
         if (rescan) {
             inputs_open();
@@ -449,12 +497,20 @@ int main(int argc, char **argv) {
             if (keymon_check(now)) write_status(&cfg, &g_idle, now);
         }
 
-        if (now >= next_check || g_dim_owned) {
+        if (now >= next_check) {
             if (!km_checked) (void)keymon_check(now);
-            BpIdleConfig was = cfg;
-            bp_idle_config_load(&cfg);
-            if (was.takeover != cfg.takeover || was.dim_min != cfg.dim_min || was.sleep_min != cfg.sleep_min) {
-                say("settings: takeover=%d dim_min=%d sleep_min=%d", cfg.takeover, cfg.dim_min, cfg.sleep_min);
+            struct stat cst;
+            int cur_exists = (stat(cfg_path, &cst) == 0);
+            if (cur_exists != cfg_exists ||
+                (cur_exists && (cst.st_mtime != cfg_mtime || cst.st_size != cfg_size))) {
+                cfg_exists = cur_exists;
+                cfg_mtime = cur_exists ? cst.st_mtime : 0;
+                cfg_size = cur_exists ? cst.st_size : -1;
+                BpIdleConfig was = cfg;
+                bp_idle_config_load(&cfg);
+                if (was.takeover != cfg.takeover || was.dim_min != cfg.dim_min || was.sleep_min != cfg.sleep_min) {
+                    say("settings: takeover=%d dim_min=%d sleep_min=%d", cfg.takeover, cfg.dim_min, cfg.sleep_min);
+                }
             }
             int cur = panel_lit();
             if (cur != lit) {

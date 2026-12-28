@@ -156,7 +156,7 @@ int pad_cfg_save(const char *path, const PadCfg *cfg) {
         cfg->idle_min < 1 ? 1 : cfg->idle_min > 120 ? 120 : cfg->idle_min,
         safe_name,
         bt_mac_is_valid(cfg->last_mac) ? cfg->last_mac : "");
-    if (fflush(f) != 0 || fclose(f) != 0 || rc < 0) {
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0 || fclose(f) != 0 || rc < 0) {
         unlink(tmp);
         return -1;
     }

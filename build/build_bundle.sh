@@ -92,7 +92,6 @@ SHA_PATH="${DIST_OUT}/BrickToDAP_${SAFE_VER}_StockOverlay.sha256"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/System/bricktodap/daemons" \
          "$STAGE_DIR/System/bricktodap/themes" \
-         "$STAGE_DIR/System/bricktodap/fonts" \
          "$STAGE_DIR/System/bricktodap/certs" \
          "$STAGE_DIR/System/bricktodap/scripts" \
          "$STAGE_DIR/System/fonts" \
@@ -107,7 +106,6 @@ cp -a "$ROOT_DIR/out/dist/BrickToDAP/." "$STAGE_DIR/System/bricktodap/"
 # Mirror shared assets into standard /mnt/SDCARD/System/ roots
 cp -a "$ROOT_DIR/shared/themes/." "$STAGE_DIR/System/bricktodap/themes/"
 cp -a "$ROOT_DIR/shared/fonts/."  "$STAGE_DIR/System/fonts/"
-cp -a "$ROOT_DIR/shared/fonts/."  "$STAGE_DIR/System/bricktodap/fonts/"
 if [ -f "$ROOT_DIR/shared/certs/cacert.pem" ]; then
     cp -a "$ROOT_DIR/shared/certs/cacert.pem" "$STAGE_DIR/System/certs/cacert.pem"
     cp -a "$ROOT_DIR/shared/certs/cacert.pem" "$STAGE_DIR/System/bricktodap/certs/cacert.pem"

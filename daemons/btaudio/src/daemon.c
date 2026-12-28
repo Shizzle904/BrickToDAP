@@ -311,6 +311,8 @@ static int bt_snapshot_sem_equal(const BtSnapshot *a, const BtSnapshot *b) {
     return memcmp(&ca, &cb, sizeof(ca)) == 0;
 }
 
+static int g_bt_tmp_ino_fd = -1;
+
 static void bt_sleep_poll_avrcp_ms(int wait_ms) {
     if (g_bt_ino_fd >= 0) {
         char ibuf[512];
@@ -321,19 +323,27 @@ static void bt_sleep_poll_avrcp_ms(int wait_ms) {
         }
         if (need_scan) avrcp_rescan();
     }
-    struct pollfd pfds[MAX_AVRCP_FDS + 1];
+    struct pollfd pfds[MAX_AVRCP_FDS + 2];
     nfds_t nfds = 0;
     int map[MAX_AVRCP_FDS];
+    int ino_idx = -1, tmp_idx = -1;
     if (g_bt_ino_fd >= 0) {
+        ino_idx = (int)nfds;
         pfds[nfds].fd = g_bt_ino_fd;
         pfds[nfds].events = POLLIN;
         pfds[nfds].revents = 0;
         nfds++;
     }
-    int base = (int)nfds;
+    if (g_bt_tmp_ino_fd >= 0) {
+        tmp_idx = (int)nfds;
+        pfds[nfds].fd = g_bt_tmp_ino_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
     for (int i = 0; i < MAX_AVRCP_FDS; i++) {
         map[i] = -1;
-        if (g_avrcp[i].fd >= 0 && nfds < MAX_AVRCP_FDS + 1) {
+        if (g_avrcp[i].fd >= 0 && nfds < MAX_AVRCP_FDS + 2) {
             map[i] = (int)nfds;
             pfds[nfds].fd = g_avrcp[i].fd;
             pfds[nfds].events = POLLIN;
@@ -348,10 +358,28 @@ static void bt_sleep_poll_avrcp_ms(int wait_ms) {
     }
     int pr = poll(pfds, nfds, wait_ms);
     if (pr <= 0) return;
-    if (base == 1 && (pfds[0].revents & POLLIN)) {
+    if (ino_idx >= 0 && (pfds[ino_idx].revents & POLLIN)) {
         char ibuf[512];
         while (read(g_bt_ino_fd, ibuf, sizeof(ibuf)) > 0) {}
         avrcp_rescan();
+    }
+    if (tmp_idx >= 0 && (pfds[tmp_idx].revents & POLLIN)) {
+        char tbuf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+        ssize_t n;
+        int wake = 0;
+        while ((n = read(g_bt_tmp_ino_fd, tbuf, sizeof(tbuf))) > 0) {
+            for (ssize_t off = 0; off < n; ) {
+                struct inotify_event *ie = (struct inotify_event *)(tbuf + off);
+                if (ie->len > 0 &&
+                    (strcmp(ie->name, "btaudio_reload") == 0 ||
+                     strcmp(ie->name, "btaudio_cmd") == 0 ||
+                     strcmp(ie->name, "audio_route") == 0)) {
+                    wake = 1;
+                }
+                off += (ssize_t)(sizeof(struct inotify_event) + ie->len);
+            }
+        }
+        if (wake) return;
     }
     for (int i = 0; i < MAX_AVRCP_FDS; i++) {
         int s = map[i];
@@ -1021,10 +1049,10 @@ static int patch_bluetoothd_avrcp_vol(const char *src_path, const char *dst_path
     FILE *out = fopen(tmp, "wb");
     if (!out) { free(buf); return 1; }
     size_t nw = fwrite(buf, 1, (size_t)sz, out);
-    fflush(out);
-    fclose(out);
+    int sync_ok = (nw == (size_t)sz && fflush(out) == 0 && fsync(fileno(out)) == 0);
+    if (fclose(out) != 0) sync_ok = 0;
     free(buf);
-    if (nw != (size_t)sz) { unlink(tmp); return 1; }
+    if (!sync_ok) { unlink(tmp); return 1; }
     chmod(tmp, 0755);
     if (rename(tmp, dst_path) != 0) { unlink(tmp); return 1; }
     return 0;
@@ -2491,6 +2519,13 @@ int main(int argc, char **argv) {
     (void)bt_vol_load(g_vol_path, &g_vol.store);
     avrcp_init();
     avrcp_rescan();
+    g_bt_tmp_ino_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (g_bt_tmp_ino_fd >= 0) {
+        if (inotify_add_watch(g_bt_tmp_ino_fd, "/tmp", IN_CREATE | IN_MOVED_TO) < 0) {
+            close(g_bt_tmp_ino_fd);
+            g_bt_tmp_ino_fd = -1;
+        }
+    }
     if (g_keyshm_ok) {
         int iv = 0;
         shmvar_read_vol(&iv);
@@ -2750,11 +2785,16 @@ int main(int argc, char **argv) {
             last_snap_write_s = now_s;
         }
 
-        /* Sleep ~1.5-1.6s. AVRCP keys interrupt poll() themselves; slices only bound how late a
-         * hardware volume step reaches the headset (100ms playing, 200ms paused or idle). */
-        int vol_live = (st.connected && st.stream_running);
-        int slices = vol_live ? 15 : 8;
-        int slice_ms = vol_live ? 100 : 200;
+        /* Sleep ~1.5-3.0s. AVRCP keys and /tmp command/reload events interrupt poll() themselves;
+         * slices only bound how late a hardware volume step reaches the headset. */
+        int slices, slice_ms;
+        if (st.connected && st.stream_running) {
+            slices = 15; slice_ms = 100;
+        } else if (st.connected) {
+            slices = 4;  slice_ms = 400;
+        } else {
+            slices = 1;  slice_ms = st.hci0_up ? 1500 : 3000;
+        }
         for (int i = 0; i < slices && !g_stop; i++) {
             sync_bt_volume_from_shmvar(&st, 0);
             if (access(BTAUDIO_RELOAD_PATH, F_OK) == 0 || access(BTAUDIO_CMD_PATH, F_OK) == 0 ||
@@ -2779,6 +2819,10 @@ int main(int argc, char **argv) {
     vol_save(1);
     alsa_mx_shutdown();
     avrcp_shutdown();
+    if (g_bt_tmp_ino_fd >= 0) {
+        close(g_bt_tmp_ino_fd);
+        g_bt_tmp_ino_fd = -1;
+    }
     shmvar_close();
     restore_cpu_floor();
     dlog("btaudio_daemon stopping cleanly");

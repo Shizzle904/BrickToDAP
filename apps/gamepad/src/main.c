@@ -117,8 +117,13 @@ static void *input_thread(void *arg) {
     while (!s_in_quit) {
         pthread_mutex_lock(&s_in_mu);
         struct pollfd pfd = { .fd = pad_hw_fd(), .events = POLLIN };
-        /* MENU hold/pulse and UI auto-repeat are timer driven, hence the timeout. */
-        int timeout_ms = s_fsm.passthrough ? 16 : 30;
+        /* MENU hold/pulse and UI auto-repeat are timer driven, hence the shorter timeout only when active. */
+        int timeout_ms;
+        if (s_fsm.passthrough) {
+            timeout_ms = (s_fsm.menu_down || s_fsm.menu_pulse_until != 0) ? 16 : 100;
+        } else {
+            timeout_ms = (s_fsm.ui_held_dir >= 0) ? 30 : 120;
+        }
         pthread_mutex_unlock(&s_in_mu);
 
         (void)poll(&pfd, pfd.fd >= 0 ? 1 : 0, timeout_ms);

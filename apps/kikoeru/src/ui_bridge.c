@@ -367,11 +367,12 @@ static int load_fonts(void) {
     }
     if (!primary_path[0]) {
         (void)bi_resolve_asset_path(BI_ASSET_FONT_PRIMARY,
-                                    "/mnt/SDCARD/System/bricktodap/fonts/Inter-Regular.ttf",
+                                    "/mnt/SDCARD/System/fonts/font.otf",
                                     primary_path, sizeof(primary_path));
     }
 
     static const char *const PRIMARY_CANDS[] = {
+        "/mnt/SDCARD/System/fonts/font.otf",
         "/mnt/SDCARD/System/bricktodap/fonts/NotoSansSC-Regular.ttf",
         "/mnt/SDCARD/System/bricktodap/fonts/NotoSansCJK-Regular.ttc",
         "/mnt/SDCARD/System/fonts/NotoSansCJK-Regular.ttc",
@@ -422,7 +423,7 @@ static int load_fonts(void) {
         snprintf(fb_dir, sizeof(fb_dir), "%s", t->typo.font_fallback_dir);
     } else {
         (void)bi_resolve_asset_path(BI_ASSET_FONT_DIR,
-                                    "/mnt/SDCARD/System/bricktodap/fonts",
+                                    "/mnt/SDCARD/System/fonts",
                                     fb_dir, sizeof(fb_dir));
     }
 

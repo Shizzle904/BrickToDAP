@@ -49,19 +49,45 @@ static void find_usbmusic_script(char *out, size_t n) {
     snprintf(out, n, "./scripts/usbmusic.sh");
 }
 
-static int run_usbmusic(const char *arg) {
+static int start_usbmusic_async(const char *arg, pid_t *out_pid) {
     char sp[256];
     find_usbmusic_script(sp, sizeof(sp));
     if (access(sp, F_OK) != 0) return -1;
     pid_t pid = fork();
     if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
         execl("/bin/sh", "sh", sp, arg, (char *)NULL);
         _exit(127);
     }
     if (pid < 0) return -1;
+    if (out_pid) *out_pid = pid;
+    return 0;
+}
+
+static void wait_usbmusic_pid(pid_t *mtp_pid, int *mtp_active) {
+    if (!mtp_pid || *mtp_pid <= 0) return;
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+    while (waitpid(*mtp_pid, &st, 0) < 0 && errno == EINTR) {}
+    *mtp_pid = -1;
+    if (mtp_active) *mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+}
+
+static int app_registry_rescan_if_changed(BtAppEntry *apps, int max_n, int *app_count, time_t *last_mtime) {
+    struct stat st;
+    if (stat("/mnt/SDCARD/Apps", &st) != 0) {
+        if (*app_count > 0) return 0;
+        *app_count = app_registry_scan(apps, max_n);
+        return 1;
+    }
+    if (*app_count > 0 && st.st_mtime == *last_mtime) return 0;
+    *last_mtime = st.st_mtime;
+    *app_count = app_registry_scan(apps, max_n);
+    return 1;
 }
 
 static void read_egauge_tte_str(const BpSysStatus *sys, char *out, size_t n) {
@@ -291,15 +317,17 @@ static void open_quick_menu(BuMenu *menu, int mtp_on) {
     menu->open = 1;
 }
 
-static void toggle_mtp(int *mtp_active) {
-    bu_toast_show(*mtp_active ? bu_tr("正在关闭 USB 传歌...", "Stopping USB MTP...")
-                              : bu_tr("正在开启 USB 传歌...", "Starting USB MTP..."),
-                  BU_TOAST_INFO, 1500);
-    if (run_usbmusic(*mtp_active ? "stop" : "start") == 0) {
-        *mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
-        bu_toast_show(*mtp_active ? bu_tr("USB 传歌已开启", "USB Music MTP ON")
-                                  : bu_tr("USB 传歌已关闭", "USB Music MTP OFF"),
-                      BU_TOAST_OK, 1500);
+static void toggle_mtp_async(int *mtp_active, pid_t *mtp_pid, int *mtp_want_on) {
+    if (*mtp_pid > 0) {
+        bu_toast_show(bu_tr("USB 传歌切换中…", "USB MTP switching..."), BU_TOAST_INFO, 1200);
+        return;
+    }
+    int want_on = !(*mtp_active);
+    if (start_usbmusic_async(want_on ? "start" : "stop", mtp_pid) == 0) {
+        if (mtp_want_on) *mtp_want_on = want_on;
+        bu_toast_show(want_on ? bu_tr("正在开启 USB 传歌...", "Starting USB MTP...")
+                              : bu_tr("正在关闭 USB 传歌...", "Stopping USB MTP..."),
+                      BU_TOAST_INFO, 1500);
     } else {
         bu_toast_show(bu_tr("USB 传歌脚本不可用", "USB MTP script unavailable"), BU_TOAST_ERR, 1500);
     }
@@ -518,7 +546,10 @@ int main(int argc, char **argv) {
     HvCard home_cards[HV_ITEM_COUNT];
     HcEditor card_ed = {0};
     hc_load();
-    int app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+    int app_count = 0;
+    time_t apps_dir_mtime = 0;
+    (void)app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime);
+    hc_build(home_cards, apps, app_count);
 
     BpSysStatus sys_st;
     bp_poll_sys_status(&sys_st);
@@ -539,6 +570,8 @@ int main(int argc, char **argv) {
     BiPlayerState prev_play_st = {0};
     int prev_has_player = -1;
     int mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+    pid_t mtp_pid = -1;
+    int mtp_want_on = 0;
 
     BuMenu quick_menu = {0};
     BuModal confirm_modal = {0};
@@ -608,6 +641,7 @@ int main(int argc, char **argv) {
         int timeout = scr_off_cached ? 1000
                     : ((!anim_pending && !led_anim_now && !toast_active) ? 500 : 32);
         if (home_frame_ms > 0 && home_frame_ms < timeout) timeout = home_frame_ms;
+        if (mtp_pid > 0 && timeout > 100) timeout = 100;
         if (held_dir >= 0 && !scr_off_cached && !bp_dim_is_active()) {
             int32_t due = (int32_t)(next_repeat_ms - loop_now);
             if (due < 1) due = 1;
@@ -616,6 +650,27 @@ int main(int argc, char **argv) {
         }
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         uint32_t now = bp_now_ms();
+        if (mtp_pid > 0) {
+            int mst = 0;
+            pid_t wr = waitpid(mtp_pid, &mst, WNOHANG);
+            if (wr == mtp_pid || (wr < 0 && errno != EINTR)) {
+                mtp_pid = -1;
+                mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+                if (quick_menu.open) {
+                    bu_menu_set_item_value(&quick_menu, QACT_MTP, mtp_active ? "ON" : "OFF");
+                }
+                if (wr == mtp_pid && WIFEXITED(mst) && WEXITSTATUS(mst) == 0) {
+                    bu_toast_show(mtp_active ? bu_tr("USB 传歌已开启", "USB Music MTP ON")
+                                             : bu_tr("USB 传歌已关闭", "USB Music MTP OFF"),
+                                  BU_TOAST_OK, 1500);
+                } else {
+                    bu_toast_show(mtp_want_on ? bu_tr("开启 USB 传歌失败", "Failed to start USB MTP")
+                                              : bu_tr("关闭 USB 传歌失败", "Failed to stop USB MTP"),
+                                  BU_TOAST_ERR, 1600);
+                }
+                dirty = 1;
+            }
+        }
         /* Adaptive clock: the desktop needs little, and a burst while keys are pressed */
         bi_powertuner_adapt(408000, 2, 1);
         if (n > 0) bi_powertuner_adapt_boost(1200000, 1500);
@@ -800,6 +855,7 @@ int main(int argc, char **argv) {
                 BuModalResult mr = bu_modal_handle_input(&confirm_modal, ev);
                 if (mr == BU_MODAL_RES_PRIMARY) {
                     if (modal_kind == 1) {
+                        wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         bp_led_release_owner("bricktodap");
                         bi_shell_clear_pid();
                         home_view_shutdown();
@@ -812,6 +868,7 @@ int main(int argc, char **argv) {
                         running = 0;
                     }
                 } else if (mr == BU_MODAL_RES_TERTIARY && modal_kind == 1) {
+                    wait_usbmusic_pid(&mtp_pid, &mtp_active);
                     bi_player_preempt_others(BI_PLAYER_NONE);
                     bu_screen_off();
                     (void)bp_system_deep_sleep();
@@ -840,17 +897,18 @@ int main(int argc, char **argv) {
                 int act = -1;
                 if (bu_menu_handle_input(&quick_menu, ev, &act)) {
                     if (act == QACT_MTP) {
-                        (void)run_usbmusic(mtp_active ? "stop" : "start");
-                        mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
-                        bu_menu_set_item_value(&quick_menu, QACT_MTP, mtp_active ? "ON" : "OFF");
+                        toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
+                        if (mtp_pid > 0) bu_menu_set_item_value(&quick_menu, QACT_MTP, "...");
                     } else if (act == QACT_SETTINGS) {
                         quick_menu.open = 0;
+                        wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_settings_ui("system", 0, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
                         }
-                        app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                        if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                            hc_build(home_cards, apps, app_count);
                     } else if (act == QACT_ALL_APPS) {
                         quick_menu.open = 0;
                         all_apps_open = 1;
@@ -928,12 +986,14 @@ int main(int argc, char **argv) {
                     if (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU) {
                         all_apps_open = 0;
                     } else if (ev->btn == BP_BTN_A && app_count > 0) {
+                        wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_app(&apps[all_apps_sel], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
                         }
-                        app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                        if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                            hc_build(home_cards, apps, app_count);
                         desk_reselect(&all_apps_sel, app_count);
                     }
                     dirty = 1;
@@ -970,7 +1030,7 @@ int main(int argc, char **argv) {
                         scr_off_cached = 1;
                         last_scr_chk_ms = now;
                     } else if (qr == QKR_MTP_TOGGLE) {
-                        toggle_mtp(&mtp_active);
+                        toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
                     } else if (qr == QKR_RESUME_PLAYER) {
                         if (has_player) btn = BP_BTN_START; /* Same path as START */
                         else bu_toast_show(bu_tr("没有正在播放的应用", "No player running"), BU_TOAST_INFO, 1200);
@@ -990,12 +1050,14 @@ int main(int argc, char **argv) {
                     open_quick_menu(&quick_menu, mtp_active);
                 } else if (btn == BP_BTN_X) {
                     held_dir = -1;
+                    wait_usbmusic_pid(&mtp_pid, &mtp_active);
                     int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                     if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                         running = 0;
                         break;
                     }
-                    app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                    if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                        hc_build(home_cards, apps, app_count);
                 } else if (btn == BP_BTN_Y && has_player) {
                     (void)bi_player_send_cmd(play_st.player, "toggle");
                 } else if (btn == BP_BTN_L1 && has_player) {
@@ -1006,25 +1068,29 @@ int main(int argc, char **argv) {
                     const char *pid_name = (play_st.player == BI_PLAYER_SONATA) ? "SonataBrick" : "Kikoeru";
                     int idx = app_registry_find_by_id(apps, app_count, pid_name);
                     if (idx >= 0) {
+                        wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_app(&apps[idx], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
                         }
-                        app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                        if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                            hc_build(home_cards, apps, app_count);
                     }
                 } else if (btn == BP_BTN_A && home_sel >= 0 && home_sel < HV_ITEM_COUNT) {
                     const HvCard *card = &home_cards[home_sel];
                     if (card->kind == HV_K_SETTINGS) {
                         held_dir = -1;
+                        wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
                             break;
                         }
-                        app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                        if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                            hc_build(home_cards, apps, app_count);
                     } else if (card->kind == HV_K_MTP) {
-                        toggle_mtp(&mtp_active);
+                        toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
                     } else if (card->kind == HV_K_ALL_APPS) {
                         all_apps_open = 1;
                         all_apps_sel = 0;
@@ -1032,12 +1098,14 @@ int main(int argc, char **argv) {
                         int idx = app_registry_find_by_id(apps, app_count, card->app_id);
                         if (idx >= 0) {
                             held_dir = -1;
+                            wait_usbmusic_pid(&mtp_pid, &mtp_active);
                             int lrc = perform_launch_app(&apps[idx], &dirty, &led_cfg, &last_led_ms);
                             if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                                 running = 0;
                                 break;
                             }
-                            app_count = app_registry_scan(apps, 32); hc_build(home_cards, apps, app_count);
+                            if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
+                                hc_build(home_cards, apps, app_count);
                         } else {
                             char m[160];
                             snprintf(m, sizeof(m), "%s %s", home_view_card_title(card),
@@ -1279,6 +1347,7 @@ int main(int argc, char **argv) {
         dirty = 0;
     }
 
+    wait_usbmusic_pid(&mtp_pid, &mtp_active);
     bp_led_release_owner("bricktodap");
     bi_shell_clear_pid();
     bi_splash_arm_ready();      /* leaving without another frame: do not stay covered */

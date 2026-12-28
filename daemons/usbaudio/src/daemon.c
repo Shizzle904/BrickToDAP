@@ -342,6 +342,14 @@ typedef struct {
 } HidDevice;
 
 static HidDevice g_hids[MAX_HID_FDS];
+static int g_volkey_fd = -1;
+
+static void volkey_close(void) {
+    if (g_volkey_fd >= 0) {
+        close(g_volkey_fd);
+        g_volkey_fd = -1;
+    }
+}
 
 static void hid_init_slots(void) {
     for (int i = 0; i < MAX_HID_FDS; i++) {
@@ -374,6 +382,39 @@ static int ev_test_bit(int bit, const unsigned long *arr, size_t nbytes) {
     size_t idx = (size_t)bit / bits_per_long;
     if ((idx + 1) * sizeof(unsigned long) > nbytes) return 0;
     return (arr[idx] & (1UL << ((size_t)bit % bits_per_long))) != 0;
+}
+
+static void volkey_open_if_needed(void) {
+    if (g_volkey_fd >= 0) return;
+    DIR *dir = opendir("/dev/input");
+    if (!dir) return;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        if (strncmp(de->d_name, "event", 5) != 0) continue;
+        if (de->d_name[5] < '0' || de->d_name[5] > '9') continue;
+        char dev_path[280];
+        snprintf(dev_path, sizeof(dev_path), "/dev/input/%s", de->d_name);
+        int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct input_id id;
+        memset(&id, 0, sizeof(id));
+        if (ioctl(fd, EVIOCGID, &id) < 0 || id.bustype == BUS_USB) {
+            close(fd);
+            continue;
+        }
+        unsigned long keybits[(KEY_MAX + sizeof(unsigned long) * 8) / (sizeof(unsigned long) * 8)];
+        memset(keybits, 0, sizeof(keybits));
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0 ||
+            !ev_test_bit(KEY_VOLUMEUP, keybits, sizeof(keybits)) ||
+            !ev_test_bit(KEY_VOLUMEDOWN, keybits, sizeof(keybits))) {
+            close(fd);
+            continue;
+        }
+        g_volkey_fd = fd;
+        log_msg("[VOLKEY] Watching built-in volume keys on %s (no grab)", dev_path);
+        break;
+    }
+    closedir(dir);
 }
 
 static int is_usb_sysfs_input(const char *ev_name) {
@@ -1171,6 +1212,7 @@ int main(int argc, char **argv) {
     hid_init_slots();
     hid_rescan_usb_devices();
     jack_open_if_needed();
+    volkey_open_if_needed();
     cmd_fifo_init();
 
     DaemonState st;
@@ -1228,6 +1270,7 @@ int main(int argc, char **argv) {
 
     int skip_refresh = 0;
     int64_t last_full_ms = 0;
+    int64_t vol_burst_until_ms = 0;
     int card_idx = -1;
     int usbdsd_active = 0;
 
@@ -1260,6 +1303,7 @@ int main(int argc, char **argv) {
         BiAudioRoute auto_r = usb_avail ? BI_ROUTE_USB : (bt_avail ? BI_ROUTE_BT : BI_ROUTE_BUILTIN);
 
         BiAudioRoute eff_r = BI_ROUTE_BUILTIN;
+        int was_usb_route = 0;
         {
             int route_lfd = bi_audio_route_lock();
             BiAudioRouteState disk_route;
@@ -1270,6 +1314,7 @@ int main(int argc, char **argv) {
                             (cur_route.manual_route == BI_ROUTE_USB && usb_avail) ||
                             (cur_route.manual_route == BI_ROUTE_BT  && bt_avail);
             eff_r = (cur_route.manual_override && manual_ok) ? cur_route.manual_route : auto_r;
+            was_usb_route = (route_initialized && prev_eff_route == BI_ROUTE_USB);
             if (!route_initialized || eff_r != cur_route.effective || auto_r != cur_route.auto_route) {
                 cur_route.effective = eff_r;
                 cur_route.auto_route = auto_r;
@@ -1384,6 +1429,14 @@ int main(int argc, char **argv) {
                 if (last_card >= 0) {
                     log_msg("USB audio card %d disconnected", last_card);
                     if (!first_scan) {
+                        if (was_usb_route) {
+                            (void)bi_player_send_cmd(BI_PLAYER_SONATA, "pause");
+                            (void)bi_player_send_cmd(BI_PLAYER_KIKOERU, "pause");
+                            if (access("/tmp/jellyfin.ctl", F_OK) == 0) {
+                                (void)send_fifo_cmd_nonblock("/tmp/jellyfin.ctl", "pause");
+                            }
+                            log_msg("USB-Q2: USB DAC disconnected while active -> paused players");
+                        }
                         bi_osd_device_toast_send("usb", last_card_name[0] ? last_card_name : st.card_name, 0, 2200);
                     }
                 }
@@ -1453,6 +1506,14 @@ int main(int argc, char **argv) {
             fds[nfds].revents = 0;
             nfds++;
         }
+        int volkey_slot = -1;
+        if (g_volkey_fd >= 0 && nfds < 16) {
+            volkey_slot = (int)nfds;
+            fds[nfds].fd = g_volkey_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
         int cmd_slot = -1;
         if (g_cmd_rd >= 0 && nfds < 16) {
             cmd_slot = (int)nfds;
@@ -1473,8 +1534,13 @@ int main(int argc, char **argv) {
             }
         }
 
-        int poll_timeout = (g_keyshm_ok && prev_eff_route != BI_ROUTE_BT &&
-                            (card_idx >= 0 || usbdsd_active)) ? 60 : 1500;
+        int in_vol_burst = (vol_burst_until_ms > 0 && monotonic_ms() < vol_burst_until_ms);
+        int poll_timeout = 1500;
+        if (g_keyshm_ok && prev_eff_route != BI_ROUTE_BT &&
+            (card_idx >= 0 || usbdsd_active)) {
+            if (g_volkey_fd < 0 || in_vol_burst) poll_timeout = 60;
+            else if (usbdsd_active)              poll_timeout = 250;
+        }
         if (pp_clicks > 0) {
             int64_t rem = pp_deadline_ms - monotonic_ms();
             if (rem < 0) rem = 0;
@@ -1544,6 +1610,7 @@ int main(int argc, char **argv) {
                 if (need_hid_rescan) {
                     usleep(50000);
                     if (g_jack_fd < 0) jack_open_if_needed();
+                    if (g_volkey_fd < 0) volkey_open_if_needed();
                     if (hid_rescan_usb_devices()) state_dirty = 1;
                 }
             }
@@ -1595,6 +1662,30 @@ int main(int argc, char **argv) {
                     }
                     if (nr == 0 || (nr < 0 && errno != EAGAIN && errno != EINTR)) {
                         jack_close();
+                    }
+                }
+            }
+
+            /* Watch built-in hardware VOL+/VOL- keys (non-grabbing) to trigger 60ms shmvar burst sync */
+            if (volkey_slot >= 0 && g_volkey_fd >= 0) {
+                short vrev = fds[volkey_slot].revents;
+                if (vrev & (POLLERR | POLLHUP | POLLNVAL)) {
+                    volkey_close();
+                } else if (vrev & POLLIN) {
+                    struct input_event vev[16];
+                    ssize_t nr;
+                    while ((nr = read(g_volkey_fd, vev, sizeof(vev))) > 0) {
+                        size_t cnt = (size_t)nr / sizeof(struct input_event);
+                        for (size_t k = 0; k < cnt; k++) {
+                            if (vev[k].type == EV_KEY &&
+                                (vev[k].code == KEY_VOLUMEUP || vev[k].code == KEY_VOLUMEDOWN)) {
+                                vol_burst_until_ms = monotonic_ms() + 800;
+                                other_events = 1;
+                            }
+                        }
+                    }
+                    if (nr == 0 || (nr < 0 && errno != EAGAIN && errno != EINTR)) {
+                        volkey_close();
                     }
                 }
             }
@@ -1719,6 +1810,7 @@ int main(int argc, char **argv) {
     }
 
     cmd_fifo_close();
+    volkey_close();
     jack_close();
     hid_close_all();
     shmvar_close();
