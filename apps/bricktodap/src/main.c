@@ -842,7 +842,7 @@ int main(int argc, char **argv) {
 
             if (ev->kind == BP_EV_DIR_PRESS) {
                 held_dir = (int)ev->btn;
-                next_repeat_ms = now + 260u;
+                next_repeat_ms = now + BP_REPEAT_DELAY_MS;
             } else if (ev->kind == BP_EV_DIR_RELEASE && held_dir == (int)ev->btn) {
                 held_dir = -1;
             }
@@ -1149,7 +1149,7 @@ int main(int argc, char **argv) {
             }
             last_key_ms = now;
             bi_powertuner_adapt_boost(1200000, 1500);
-            next_repeat_ms = now + 65u;
+            next_repeat_ms = now + BP_REPEAT_STEP_MS;
             dirty = 1;
         }
 

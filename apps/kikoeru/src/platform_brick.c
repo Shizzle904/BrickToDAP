@@ -17,8 +17,8 @@
 #define LED_OWNER_NAME      "kikoeru"
 #define LED_OWNER_PRIO      30
 #define KEEP_AWAKE_TAG      "kikoeru"
-#define DIR_REPEAT_DELAY_MS 380u
-#define DIR_REPEAT_INT_MS   70u
+#define DIR_REPEAT_DELAY_MS BP_REPEAT_DELAY_MS
+#define DIR_REPEAT_INT_MS   BP_REPEAT_STEP_MS
 #define PT_PID_PATH         "/tmp/powertuner_daemon.pid"
 #define PT_CTL_PATH         "/tmp/powertuner.ctl"
 #define PT_STATE_PATH       "/tmp/powertuner_state.json"

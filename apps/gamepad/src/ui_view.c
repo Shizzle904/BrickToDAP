@@ -116,11 +116,17 @@ void pad_ui_draw_waiting(const BtHidStatus *st, const PadCfg *cfg, int host_sel)
     }
 
     if (st->paired_count > 0) {
-        bu_draw_text(BU_FONT_XS, bu_tr("已配对主机（A 回连 · Y 遗忘）", "Paired Hosts (A Connect / Y Forget)"),
-                     rx, 224, rw, BU_ALIGN_LEFT, muted);
-        int show_n = st->paired_count > 5 ? 5 : st->paired_count;
-        for (int i = 0; i < show_n; i++) {
-            int ry = 262 + i * 76;
+        const char *head = bu_tr("已配对主机（A 回连 · Y 遗忘）", "Paired Hosts (A Connect / Y Forget)");
+        char pos[160];
+        if (st->paired_count > 5) {
+            snprintf(pos, sizeof(pos), "%s  %d/%d", head, host_sel + 1, st->paired_count);
+            head = pos;
+        }
+        bu_draw_text(BU_FONT_XS, head, rx, 224, rw, BU_ALIGN_LEFT, muted);
+        int first = host_sel > 4 ? host_sel - 4 : 0;          /* the list scrolls, 5 rows fit */
+        int last = st->paired_count > first + 5 ? first + 5 : st->paired_count;
+        for (int i = first; i < last; i++) {
+            int ry = 262 + (i - first) * 76;
             int sel = (i == host_sel);
             bu_fill_round_rect(rx, ry, rw, 66, 12,
                                bu_theme_color(sel ? BU_COL_CARD_SEL : BU_COL_CARD));

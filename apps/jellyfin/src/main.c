@@ -3858,7 +3858,7 @@ int main(void) {
             evs[0].btn = (BpButton)held_dir;
             evs[0].value = 1;
             nev = 1;
-            next_repeat_ms = now + 80u;
+            next_repeat_ms = now + BP_REPEAT_STEP_MS;
         }
 
         for (int ei = 0; ei < nev; ei++) {
@@ -3894,7 +3894,7 @@ int main(void) {
                 g_scr != SCR_PLAYER && !bp_input_is_hold_active()) {
                 if (held_dir != (int)ev.btn) {
                     held_dir = (int)ev.btn;
-                    next_repeat_ms = now + 300u;
+                    next_repeat_ms = now + BP_REPEAT_DELAY_MS;
                 }
             }
             BpButton btn = ev.btn;

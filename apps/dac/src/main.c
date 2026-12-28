@@ -677,7 +677,7 @@ int main(int argc, char **argv) {
             if (bp_is_screen_off()) continue;
             int was_dirty = dirty;
             dirty = 1;
-            if (ev->kind == BP_EV_DIR_PRESS) { held = (int)ev->btn; repeat_at = now + 340u; }
+            if (ev->kind == BP_EV_DIR_PRESS) { held = (int)ev->btn; repeat_at = now + BP_REPEAT_DELAY_MS; }
             else if (ev->kind == BP_EV_DIR_RELEASE && held == (int)ev->btn) held = -1;
 
             if (power.open) {
@@ -734,7 +734,7 @@ int main(int argc, char **argv) {
             BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held, .value = 1 };
             if (panel_is_open()) panel_input(&rep);
             else menu_input(&rep);
-            repeat_at = now + 85u;
+            repeat_at = now + BP_REPEAT_STEP_MS;
             dirty = 1;
         }
 

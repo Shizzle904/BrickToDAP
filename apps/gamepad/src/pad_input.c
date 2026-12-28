@@ -14,8 +14,8 @@
 
 #define PAD_BIT(b)      (1u << (unsigned)(b))
 #define PAD_DEADZONE    16000
-#define PAD_REPEAT_INIT 340u
-#define PAD_REPEAT_STEP 85u
+#define PAD_REPEAT_INIT BP_REPEAT_DELAY_MS
+#define PAD_REPEAT_STEP BP_REPEAT_STEP_MS
 
 void pad_fsm_init(PadInputFsm *fsm) {
     if (!fsm) return;

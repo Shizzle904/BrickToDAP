@@ -254,7 +254,7 @@ int main(int argc, char **argv) {
     BuModal power = { 0 }, leave = { 0 };
     uint32_t last_sys = bp_now_ms(), last_active = bp_now_ms();
     int held_awake = 1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
-    int was_connected = 0;
+    int was_connected = 0, low_warned = 0;
 
 #ifndef BRICK_GAMEPAD_NO_HW_INPUT
     if (pipe(s_notify) == 0) {
@@ -403,6 +403,17 @@ int main(int argc, char **argv) {
             last_sys = now;
             bp_poll_sys_status(&sys);
             if (!bp_is_screen_off()) dirty = 1;
+        }
+        /* Say it once; the red battery icon stays. Waits for the screen to be on. */
+        if (sys.charging || sys.bat_pct > 20) {
+            low_warned = 0;
+        } else if (!low_warned && sys.bat_pct >= 0 && sys.bat_pct <= 15 && !bp_is_screen_off()) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), bu_tr("电量低（%d%%），请充电", "Battery low (%d%%), please charge"),
+                     sys.bat_pct);
+            bu_toast_show(msg, BU_TOAST_WARN, 3000);
+            low_warned = 1;
+            dirty = 1;
         }
         int toast = bu_toast_is_active(now);
         if (toast != had_toast) dirty = 1;
