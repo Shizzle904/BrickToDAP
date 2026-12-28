@@ -350,6 +350,28 @@ static void icon_device(float x, float y, BuColor c, const char *dev_kind, int c
     }
 }
 
+/* Wi-Fi fan icon drawn into a 32x32 box whose top-left corner is (x, y). */
+static void icon_wifi(float x, float y, BuColor c, BuColor bg, int slashed) {
+    float cx = x + 16.f, cy = y + 24.f;
+    disc(cx, cy, 2.6f, c);
+    static const float RADS[3] = { 7.5f, 13.0f, 18.5f };
+    for (int k = 0; k < 3; k++) {
+        float r = RADS[k], px = 0.f, py = 0.f;
+        for (int s = 0; s <= 12; s++) {
+            float a = -2.3561945f + (1.5707963f * (float)s / 12.f); /* -135 deg to -45 deg */
+            float nx = cx + r * cosf(a), ny = cy + r * sinf(a);
+            if (s) line(px, py, nx, ny, 2.4f, c);
+            px = nx; py = ny;
+        }
+    }
+    if (slashed) {
+        BuColor slash_bg = bg;
+        slash_bg.a = 235;
+        line(x + 4, y + 27, x + 28, y + 5, 4.6f, slash_bg);
+        line(x + 4, y + 27, x + 28, y + 5, 2.3f, c);
+    }
+}
+
 /* ---------------- Text ---------------- */
 
 static TTF_Font *g_font;
@@ -487,6 +509,7 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
     int level = (t->kind == OSD_T_VOLUME || t->kind == OSD_T_BRIGHTNESS) && t->max > 0;
     int battery = t->kind >= OSD_T_CHARGER_ON && t->kind <= OSD_T_BATTERY_LOW;
     int device = t->kind == OSD_T_DEVICE_ON || t->kind == OSD_T_DEVICE_OFF;
+    int wifi = t->kind == OSD_T_WIFI;
     int is_zh = strcmp(bu_tr("zh", "en"), "zh") == 0;
 
     char dev_label[96] = "";
@@ -515,6 +538,10 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
             snprintf(dev_msg, sizeof(dev_msg), "%s", t->text);
         }
         w = text_width(dev_msg) + 96;
+        if (w < 240) w = 240;
+        if (w > PANEL_MAX_W) w = PANEL_MAX_W;
+    } else if (wifi) {
+        w = text_width(t->text) + 96;
         if (w < 240) w = 240;
         if (w > PANEL_MAX_W) w = PANEL_MAX_W;
     } else {
@@ -551,6 +578,14 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
         int conn = t->kind == OSD_T_DEVICE_ON;
         icon_device(22, (float)cy - 16, conn ? ok : warn, t->dev_kind, conn);
         draw_text(dev_msg, 68, cy, w - 88, text);
+    } else if (wifi) {
+        BuColor wcol = accent;
+        int slashed = 0;
+        if (t->wifi_state == 1)      wcol = ok;
+        else if (t->wifi_state == 2) { wcol = with_alpha(th->colors[BU_COL_WARN], 255); slashed = 1; }
+        else if (t->wifi_state == 3) { wcol = warn; slashed = 1; }
+        icon_wifi(22, (float)cy - 16, wcol, bg, slashed);
+        draw_text(t->text, 68, cy, w - 88, text);
     } else if (battery) {
         BuColor fill = t->kind == OSD_T_BATTERY_LOW ? warn : ok;
         icon_battery(22, (float)cy - 16, text, fill, t->value < 0 ? 0 : t->value, t->kind == OSD_T_CHARGER_ON);
@@ -560,9 +595,9 @@ static void compose(const OsdToast *t, int *out_x, int *out_y) {
         draw_text(t->text, tw < w - 40 ? (w - tw) / 2 : 20, cy, w - 40, text);
     }
 
-    /* Keep the writer's placement for levels and battery; device/text messages are centred. */
+    /* Keep the writer's placement for levels and battery; device/wifi/text messages are centred. */
     int x = (level || battery) && t->x >= 0 ? t->x : (SCREEN_W - w) / 2;
-    int y = (!device && t->y >= 0) ? t->y : 620;
+    int y = (!device && !wifi && t->y >= 0) ? t->y : 620;
     if (x + w > SCREEN_W - 16) x = SCREEN_W - 16 - w;
     if (x < 16) x = 16;
     if (y + h > SCREEN_H - 16) y = SCREEN_H - 16 - h;
@@ -634,14 +669,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[brick_osd] display overlay unavailable\n");
         return 1;
     }
+    freeze_stock_osd();
+    unlink(TOAST_PATH);
+    ov_hide();                              /* drop whatever it left on the shared layer */
     FILE *pf = fopen(PID_PATH, "w");
     if (pf) {
         fprintf(pf, "%d\n", (int)getpid());
         fclose(pf);
     }
-    unlink(TOAST_PATH);
-    freeze_stock_osd();
-    ov_hide();                              /* drop whatever it left on the shared layer */
     splash_init();
 
     uint64_t hide_at = 0;

@@ -68,27 +68,33 @@ typedef struct {
     int          sub_scroll;
     uint32_t     sub_open_ms;
 
-    int          ap_picker_open;
-    BtWifiAp     aps[BT_MAX_WIFI_APS];
-    int          ap_count;
-    int          ap_sel;
+    int            ap_picker_open;
+    int            ap_sel;
+    int            manual_rescan;
 
-    BuKeyboard   kbd;
-    char         pending_ssid[64];
+    BuKeyboard     kbd;
+    char           pending_ssid[64];
+    int            pending_saved_id;
+    BtWifiSec      pending_sec;
+    int            pending_pmf_req;
 
-    BuModal      modal;
-    int          modal_action; /* 1=stock, 2=reboot, 3=poweroff */
+    BuModal        modal;
+    int            modal_action; /* 1=stock, 2=reboot, 3=poweroff, 4=wifi_reenter_psk, 5=wifi_retry, 6=wifi_info */
 
-    BuSkinMeta   skins[BU_MAX_SKINS];
-    int          skin_count;
-    BuPaletteMeta palettes[BU_MAX_PALETTES];
-    int          palette_count;
-    BtWifiStatus wifi;
-    int          mtp_active;
-    BpInputConfig icfg;
-    uint32_t     next_poll_ms;
-    BpIdleConfig idle;
-    int          chg_alive, chg_stop, chg_hold, chg_ok;
+    BuSkinMeta     skins[BU_MAX_SKINS];
+    int            skin_count;
+    BuPaletteMeta  palettes[BU_MAX_PALETTES];
+    int            palette_count;
+    uint32_t       last_theme_rev;
+    BtWifiSnapshot wifi_snap;
+    uint32_t       last_wifi_state_seq;
+    uint32_t       last_wifi_event_seq;
+    uint32_t       next_anim_ms;
+    int            mtp_active;
+    BpInputConfig  icfg;
+    uint32_t       next_poll_ms;
+    BpIdleConfig   idle;
+    int            chg_alive, chg_stop, chg_hold, chg_ok;
 } SysPageState;
 
 static SysPageState g_sys;
@@ -200,6 +206,170 @@ static const char *choice_label_for_row(int row_id, int idx) {
     return "";
 }
 
+static int wifi_phase_is_busy(BtWifiPhase p) {
+    return (p == BT_WIFI_ENABLING || p == BT_WIFI_DISABLING ||
+            p == BT_WIFI_CONNECTING || p == BT_WIFI_AUTHENTICATING ||
+            p == BT_WIFI_OBTAINING_IP);
+}
+
+static const char *wifi_phase_label(BtWifiPhase p) {
+    switch (p) {
+    case BT_WIFI_ENABLING:       return bu_tr("正在开启 Wi-Fi", "Enabling Wi-Fi");
+    case BT_WIFI_DISABLING:      return bu_tr("正在关闭 Wi-Fi", "Disabling Wi-Fi");
+    case BT_WIFI_SCANNING:       return bu_tr("正在扫描网络", "Scanning");
+    case BT_WIFI_CONNECTING:     return bu_tr("正在关联路由器", "Associating");
+    case BT_WIFI_AUTHENTICATING: return bu_tr("正在验证密码", "Authenticating");
+    case BT_WIFI_OBTAINING_IP:   return bu_tr("正在获取 IP 地址", "Obtaining IP");
+    case BT_WIFI_CONNECTED:      return bu_tr("已连接", "Connected");
+    case BT_WIFI_FAILED:         return bu_tr("连接失败", "Failed");
+    default:                     return bu_tr("未连接", "Disconnected");
+    }
+}
+
+static const char *wifi_sec_badge(const BtWifiAp *ap) {
+    if (!ap) return "";
+    if (ap->sec == BT_WIFI_SEC_WPA3_ONLY) return bu_tr("WPA3(不支持)", "WPA3(N/A)");
+    if (ap->sec == BT_WIFI_SEC_EAP)       return bu_tr("EAP(不支持)", "EAP(N/A)");
+    if (ap->pmf_required && ap->sec != BT_WIFI_SEC_OPEN) return bu_tr("PMF(不支持)", "PMF(N/A)");
+    if (ap->sec == BT_WIFI_SEC_WPA2_WPA3) return "WPA2/3";
+    if (ap->sec == BT_WIFI_SEC_WPA2)      return "WPA2";
+    if (ap->sec == BT_WIFI_SEC_WEP)       return "WEP";
+    return bu_tr("开放", "OPEN");
+}
+
+static void wifi_open_err_modal(BtWifiErr err, const char *ssid) {
+    char title[96], body[256];
+    const char *s = (ssid && ssid[0]) ? ssid : "Wi-Fi";
+    if (err == BT_WIFI_ERR_UNSUPPORTED_WPA3) {
+        g_sys.modal_action = 6;
+        snprintf(title, sizeof(title), "%s", bu_tr("不支持纯 WPA3 / Wi-Fi 7", "WPA3 / Wi-Fi 7 Not Supported"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("本机无线芯片仅支持 2.4GHz WPA2。请在路由器 2.4G 设置开启 WPA2/WPA3 混合模式，并关闭强制 PMF。",
+                       "This radio only supports 2.4GHz WPA2. Enable WPA2/WPA3 mixed mode on 2.4GHz and disable required PMF."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_INFO, title, body, bu_tr("知道了", "OK"), "");
+    } else if (err == BT_WIFI_ERR_PMF_REQUIRED) {
+        g_sys.modal_action = 6;
+        snprintf(title, sizeof(title), "%s", bu_tr("路由器强制要求 PMF", "PMF Required by Router"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("当前网络强制启用 802.11w (PMF)，本机不支持。请在路由器设置中将 PMF 改为「可选」或「关闭」。",
+                       "This AP requires 802.11w (PMF), which is unsupported. Set PMF to Optional or Disabled."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_INFO, title, body, bu_tr("知道了", "OK"), "");
+    } else if (err == BT_WIFI_ERR_UNSUPPORTED_EAP) {
+        g_sys.modal_action = 6;
+        snprintf(title, sizeof(title), "%s", bu_tr("不支持企业认证 (802.1X)", "802.1X EAP Not Supported"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("暂不支持 WPA-EAP 企业级网络，请改用 WPA2-PSK 个人热点。",
+                       "Enterprise 802.1X networks are unsupported. Use a WPA2-PSK network."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_INFO, title, body, bu_tr("知道了", "OK"), "");
+    } else if (err == BT_WIFI_ERR_WRONG_PASSWORD) {
+        g_sys.modal_action = 4;
+        snprintf(title, sizeof(title), "%s", bu_tr("Wi-Fi 密码错误", "Wrong Wi-Fi Password"));
+        snprintf(body, sizeof(body), bu_tr("连接「%.32s」时认证被拒，请确认密码是否正确。",
+                                           "Authentication failed for \"%.32s\". Please re-enter the password."), s);
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重输密码", "Re-enter"), bu_tr("取消", "Cancel"));
+    } else if (err == BT_WIFI_ERR_ASSOC_REJECTED) {
+        g_sys.modal_action = 5;
+        snprintf(title, sizeof(title), "%s", bu_tr("路由器拒绝关联", "Association Rejected"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("无法与路由器建立连接，常见于 Wi-Fi 7 兼容性、强制 PMF 或 MAC 过滤限制。",
+                       "Router rejected association. Check Wi-Fi 7 compatibility, PMF mode, or MAC filter."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重试", "Retry"), bu_tr("关闭", "Close"));
+    } else if (err == BT_WIFI_ERR_DHCP_TIMEOUT) {
+        g_sys.modal_action = 5;
+        snprintf(title, sizeof(title), "%s", bu_tr("获取 IP 地址超时", "DHCP Timeout"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("已关联到路由器，但未收到 DHCP 分配的 IP 地址。请检查路由器 DHCP 服务。",
+                       "Associated with AP, but DHCP did not assign an IPv4 address."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重试", "Retry"), bu_tr("关闭", "Close"));
+    } else if (err == BT_WIFI_ERR_NOT_FOUND) {
+        g_sys.modal_action = 5;
+        snprintf(title, sizeof(title), "%s", bu_tr("未找到目标网络", "Network Not Found"));
+        snprintf(body, sizeof(body), bu_tr("未能搜索到 2.4GHz 信号「%.32s」，请确认路由器已开启 2.4G。",
+                                           "Could not find 2.4GHz network \"%.32s\"."), s);
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重试", "Retry"), bu_tr("关闭", "Close"));
+    } else if (err == BT_WIFI_ERR_DAEMON) {
+        g_sys.modal_action = 5;
+        snprintf(title, sizeof(title), "%s", bu_tr("Wi-Fi 服务异常", "Wi-Fi Service Error"));
+        snprintf(body, sizeof(body), "%s",
+                 bu_tr("无法启动或连接 wpa_supplicant 控制服务，请重试或重启设备。",
+                       "Could not reach wpa_supplicant control socket."));
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重试", "Retry"), bu_tr("关闭", "Close"));
+    } else {
+        g_sys.modal_action = 5;
+        snprintf(title, sizeof(title), "%s", bu_tr("Wi-Fi 连接超时", "Wi-Fi Connect Timeout"));
+        snprintf(body, sizeof(body), bu_tr("连接「%.32s」超时，请靠近路由器或检查 2.4GHz WPA2 设置。",
+                                           "Timed out connecting to \"%.32s\"."), s);
+        bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM, title, body,
+                      bu_tr("重试", "Retry"), bu_tr("关闭", "Close"));
+    }
+}
+
+static void wifi_consume_events(void) {
+    wifi_mgr_get_snapshot(&g_sys.wifi_snap);
+    if (g_sys.wifi_snap.event_seq == g_sys.last_wifi_event_seq) return;
+    g_sys.last_wifi_event_seq = g_sys.wifi_snap.event_seq;
+
+    BtWifiEventKind ek = g_sys.wifi_snap.event_kind;
+    const char *ssid = g_sys.wifi_snap.event_ssid;
+    const char *ip   = g_sys.wifi_snap.event_ip;
+
+    if (ek == BT_WIFI_EV_CONNECTED) {
+        char msg[160];
+        if (ssid[0] && ip[0]) {
+            snprintf(msg, sizeof(msg), "%s · %s (%s)", bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"), ssid, ip);
+        } else if (ssid[0]) {
+            snprintf(msg, sizeof(msg), "%s · %s", bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"), ssid);
+        } else {
+            snprintf(msg, sizeof(msg), "%s", bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"));
+        }
+        if (access("/tmp/brick_osd.pid", F_OK) == 0) {
+            (void)bi_osd_wifi_toast_send("connected", msg, 2400);
+        } else {
+            bu_toast_show(msg, BU_TOAST_OK, 2400);
+        }
+        g_sys.ap_picker_open = 0;
+    } else if (ek == BT_WIFI_EV_DISCONNECTED) {
+        char msg[128];
+        if (ssid[0]) snprintf(msg, sizeof(msg), "%s · %s", bu_tr("Wi-Fi 已断开", "Wi-Fi Disconnected"), ssid);
+        else         snprintf(msg, sizeof(msg), "%s", bu_tr("Wi-Fi 已断开", "Wi-Fi Disconnected"));
+        if (access("/tmp/brick_osd.pid", F_OK) == 0) {
+            (void)bi_osd_wifi_toast_send("disconnected", msg, 2200);
+        } else {
+            bu_toast_show(msg, BU_TOAST_WARN, 2200);
+        }
+    } else if (ek == BT_WIFI_EV_ENABLED) {
+        bu_toast_show(bu_tr("Wi-Fi 已开启", "Wi-Fi Enabled"), BU_TOAST_OK, 1400);
+    } else if (ek == BT_WIFI_EV_DISABLED) {
+        bu_toast_show(bu_tr("Wi-Fi 已关闭", "Wi-Fi Disabled"), BU_TOAST_INFO, 1200);
+    } else if (ek == BT_WIFI_EV_FORGOT) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "%s · %s", bu_tr("已忘记网络", "Forgot network"), ssid);
+        bu_toast_show(msg, BU_TOAST_INFO, 1600);
+    } else if (ek == BT_WIFI_EV_SCAN_DONE) {
+        if (g_sys.ap_sel >= g_sys.wifi_snap.ap_count) {
+            g_sys.ap_sel = g_sys.wifi_snap.ap_count > 0 ? g_sys.wifi_snap.ap_count - 1 : 0;
+        }
+        int was_manual = g_sys.manual_rescan;
+        g_sys.manual_rescan = 0;
+        if (g_sys.ap_picker_open && g_sys.wifi_snap.ap_count == 0) {
+            bu_toast_show(bu_tr("未扫描到 2.4GHz Wi-Fi", "No 2.4GHz networks found"), BU_TOAST_WARN, 1600);
+        } else if (was_manual && g_sys.ap_picker_open) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), bu_tr("扫描完成 · 发现 %d 个网络", "Scan done · %d networks"),
+                     g_sys.wifi_snap.ap_count);
+            bu_toast_show(msg, BU_TOAST_OK, 1500);
+        }
+    } else if (ek == BT_WIFI_EV_FAILED) {
+        if (ssid[0]) snprintf(g_sys.pending_ssid, sizeof(g_sys.pending_ssid), "%s", ssid);
+        wifi_open_err_modal(g_sys.wifi_snap.event_err, ssid);
+    }
+}
+
 static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
     int n = 0;
     if (sub == SYS_SUB_DISP) {
@@ -305,7 +475,7 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
         }
     } else if (sub == SYS_SUB_NET) {
         if (n < max_rows) {
-            int w_on = g_sys.wifi.enabled ? 1 : 0;
+            int w_on = g_sys.wifi_snap.status.enabled ? 1 : 0;
             SysRow *r = &rows[n++];
             r->id = ROW_WIFI_TOGGLE;
             snprintf(r->label, sizeof(r->label), "%s", bu_tr("Wi-Fi 无线开关", "Wi-Fi Radio"));
@@ -318,9 +488,12 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
             SysRow *r = &rows[n++];
             r->id = ROW_WIFI_SCAN;
             snprintf(r->label, sizeof(r->label), "%s", bu_tr("扫描并连接 Wi-Fi", "Scan & Connect Wi-Fi"));
-            if (g_sys.wifi.connected && g_sys.wifi.ssid[0]) {
+            if (g_sys.wifi_snap.status.connected && g_sys.wifi_snap.status.ssid[0]) {
                 snprintf(r->value, sizeof(r->value), "%s (%s)",
-                         g_sys.wifi.ssid, g_sys.wifi.ip[0] ? g_sys.wifi.ip : "OK");
+                         g_sys.wifi_snap.status.ssid,
+                         g_sys.wifi_snap.status.ip[0] ? g_sys.wifi_snap.status.ip : "OK");
+            } else if (wifi_phase_is_busy(g_sys.wifi_snap.phase)) {
+                snprintf(r->value, sizeof(r->value), "%s...", wifi_phase_label(g_sys.wifi_snap.phase));
             } else {
                 snprintf(r->value, sizeof(r->value), "%s", bu_tr("扫描  \xE2\x80\xBA", "Scan  \xE2\x80\xBA"));
             }
@@ -448,11 +621,10 @@ static void apply_row_choice(int row_id, int idx) {
         g_sys.icfg.f2_action = idx_to_qk(idx);
         (void)power_ctrl_save_input_conf(&g_sys.icfg);
     } else if (row_id == ROW_WIFI_TOGGLE) {
-        wifi_set_enabled(idx != 0);
-        wifi_get_status(&g_sys.wifi);
-        bu_toast_show(idx ? bu_tr("Wi-Fi 已开启", "Wi-Fi Enabled")
-                          : bu_tr("Wi-Fi 已关闭", "Wi-Fi Disabled"),
-                      BU_TOAST_INFO, 1200);
+        wifi_mgr_set_enabled_async(idx != 0);
+        bu_toast_show(idx ? bu_tr("正在开启 Wi-Fi...", "Enabling Wi-Fi...")
+                          : bu_tr("正在关闭 Wi-Fi...", "Disabling Wi-Fi..."),
+                      BU_TOAST_INFO, 1400);
     } else if (row_id == ROW_IDLE_TAKEOVER || row_id == ROW_IDLE_DIM || row_id == ROW_IDLE_SLEEP) {
         if (row_id == ROW_IDLE_TAKEOVER) g_sys.idle.takeover = (idx != 0);
         else if (idx >= 0 && idx < IDLE_CHOICES && row_id == ROW_IDLE_DIM) g_sys.idle.dim_min = DIM_MINS[idx];
@@ -515,29 +687,45 @@ static const char *pg_title(void) {
 
 static int pg_init(void) {
     memset(&g_sys, 0, sizeof(g_sys));
+    g_sys.pending_saved_id = -1;
     g_sys.skin_count = bu_theme_list_skins(g_sys.skins, BU_MAX_SKINS);
     g_sys.palette_count = bu_palette_list(g_sys.palettes, BU_MAX_PALETTES);
+    g_sys.last_theme_rev = bi_theme_read_rev();
     bp_input_get_config(&g_sys.icfg);
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
     bp_idle_config_load(&g_sys.idle);
     (void)charge_refresh();
+    wifi_mgr_init();
+    wifi_mgr_get_snapshot(&g_sys.wifi_snap);
+    g_sys.last_wifi_state_seq = g_sys.wifi_snap.state_seq;
+    g_sys.last_wifi_event_seq = g_sys.wifi_snap.event_seq;
     g_sys.inited = 1;
     return 0;
 }
 
 static void pg_shutdown(void) {
+    wifi_mgr_shutdown();
     g_sys.inited = 0;
 }
 
 static void pg_on_enter(void) {
-    g_sys.skin_count = bu_theme_list_skins(g_sys.skins, BU_MAX_SKINS);
-    g_sys.palette_count = bu_palette_list(g_sys.palettes, BU_MAX_PALETTES);
+    uint32_t rev = bi_theme_read_rev();
+    if (g_sys.skin_count == 0 || rev != g_sys.last_theme_rev) {
+        g_sys.skin_count = bu_theme_list_skins(g_sys.skins, BU_MAX_SKINS);
+    }
+    if (g_sys.palette_count == 0 || rev != g_sys.last_theme_rev) {
+        g_sys.palette_count = bu_palette_list(g_sys.palettes, BU_MAX_PALETTES);
+    }
+    g_sys.last_theme_rev = rev;
     bp_input_get_config(&g_sys.icfg);
     bp_idle_config_load(&g_sys.idle);
-    wifi_get_status(&g_sys.wifi);
+    wifi_mgr_refresh_async();
+    wifi_mgr_get_snapshot(&g_sys.wifi_snap);
+    g_sys.last_wifi_state_seq = g_sys.wifi_snap.state_seq;
+    g_sys.last_wifi_event_seq = g_sys.wifi_snap.event_seq;
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
     (void)charge_refresh();
-    g_sys.next_poll_ms = bp_now_ms() + 2000u;
+    g_sys.next_poll_ms = bp_now_ms() + 1000u;
 }
 
 static void pg_on_leave(void) {
@@ -548,7 +736,8 @@ static void pg_on_leave(void) {
 }
 
 static int pg_is_modal_active(void) {
-    return (g_sys.sub_open || g_sys.ap_picker_open || g_sys.kbd.open || g_sys.modal.open) ? 1 : 0;
+    return (g_sys.sub_open || g_sys.ap_picker_open || g_sys.kbd.open ||
+            g_sys.modal.open || wifi_phase_is_busy(g_sys.wifi_snap.phase)) ? 1 : 0;
 }
 
 static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
@@ -557,15 +746,26 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
     if (g_sys.modal.open) {
         BuModalResult mr = bu_modal_handle_input(&g_sys.modal, ev);
         if (mr == BU_MODAL_RES_PRIMARY) {
-            if (g_sys.modal_action == 1) {
+            int ma = g_sys.modal_action;
+            g_sys.modal_action = 0;
+            if (ma == 1) {
                 (void)power_ctrl_request_stock_mainui();
                 if (out_want_quit) *out_want_quit = 1;
-            } else if (g_sys.modal_action == 2) {
+            } else if (ma == 2) {
                 if (out_want_quit) *out_want_quit = 2; /* Reboot */
-            } else if (g_sys.modal_action == 3) {
+            } else if (ma == 3) {
                 if (out_want_quit) *out_want_quit = 3; /* Poweroff */
+            } else if (ma == 4 && g_sys.pending_ssid[0]) {
+                char title[112];
+                snprintf(title, sizeof(title), "%s: %s",
+                         bu_tr("输入 Wi-Fi 密码", "Wi-Fi Password"), g_sys.pending_ssid);
+                g_sys.pending_saved_id = -1;
+                bu_kbd_init(&g_sys.kbd, title, "", 64, 0);
+            } else if (ma == 5 && g_sys.pending_ssid[0]) {
+                wifi_mgr_connect_async(g_sys.pending_ssid, "",
+                                       g_sys.pending_saved_id, g_sys.pending_sec,
+                                       g_sys.pending_pmf_req);
             }
-            g_sys.modal_action = 0;
         } else if (mr == BU_MODAL_RES_TERTIARY && g_sys.modal_action == 3) {
             power_ctrl_stress_set_threads(0);
             bi_player_preempt_others(BI_PLAYER_NONE);
@@ -579,43 +779,70 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         return 1;
     }
 
+    if (wifi_phase_is_busy(g_sys.wifi_snap.phase)) {
+        if (ev->kind == BP_EV_PRESS && (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU)) {
+            wifi_mgr_cancel_async();
+            bu_toast_show(bu_tr("正在取消 Wi-Fi 操作...", "Cancelling Wi-Fi..."), BU_TOAST_INFO, 1200);
+        }
+        return 1;
+    }
+
     if (g_sys.kbd.open) {
         BuKbdResult kr = bu_kbd_handle_input(&g_sys.kbd, ev);
         if (kr == BU_KBD_RES_SUBMITTED) {
-            bu_toast_show(bu_tr("正在连接 Wi-Fi...", "Connecting Wi-Fi..."), BU_TOAST_INFO, 2500);
-            if (wifi_connect(g_sys.pending_ssid, g_sys.kbd.buf) == 0) {
-                wifi_get_status(&g_sys.wifi);
-                bu_toast_show(bu_tr("Wi-Fi 连接成功", "Wi-Fi Connected!"), BU_TOAST_OK, 1800);
-            } else {
-                bu_toast_show(bu_tr("Wi-Fi 连接失败", "Wi-Fi Connect Failed"), BU_TOAST_ERR, 1800);
-            }
+            wifi_mgr_connect_async(g_sys.pending_ssid, g_sys.kbd.buf,
+                                   -1, g_sys.pending_sec, g_sys.pending_pmf_req);
         }
         return 1;
     }
 
     if (g_sys.ap_picker_open) {
-        if (ev->kind == BP_EV_DIR_PRESS && g_sys.ap_count > 0) {
-            if (ev->btn == BP_BTN_UP)   g_sys.ap_sel = (g_sys.ap_sel - 1 + g_sys.ap_count) % g_sys.ap_count;
-            if (ev->btn == BP_BTN_DOWN) g_sys.ap_sel = (g_sys.ap_sel + 1) % g_sys.ap_count;
+        int cnt = g_sys.wifi_snap.ap_count;
+        if (ev->kind == BP_EV_DIR_PRESS && cnt > 0) {
+            if (ev->btn == BP_BTN_UP)   g_sys.ap_sel = (g_sys.ap_sel - 1 + cnt) % cnt;
+            if (ev->btn == BP_BTN_DOWN) g_sys.ap_sel = (g_sys.ap_sel + 1) % cnt;
         } else if (ev->kind == BP_EV_PRESS) {
-            if (ev->btn == BP_BTN_B) {
+            if (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU) {
                 g_sys.ap_picker_open = 0;
-            } else if (ev->btn == BP_BTN_A && g_sys.ap_count > 0) {
-                const BtWifiAp *ap = &g_sys.aps[g_sys.ap_sel];
+            } else if (ev->btn == BP_BTN_Y) {
+                g_sys.wifi_snap.scanning = 1;
+                g_sys.manual_rescan = 1;
+                wifi_mgr_scan_async();
+                bu_toast_show(bu_tr("正在重新扫描 Wi-Fi...", "Rescanning Wi-Fi..."), BU_TOAST_INFO, 1200);
+            } else if (ev->btn == BP_BTN_X && cnt > 0 && g_sys.ap_sel < cnt) {
+                const BtWifiAp *ap = &g_sys.wifi_snap.aps[g_sys.ap_sel];
+                if (ap->saved) {
+                    wifi_mgr_forget_async(ap->saved_id, ap->ssid);
+                } else {
+                    bu_toast_show(bu_tr("此网络未保存密码", "Network not saved"), BU_TOAST_INFO, 1200);
+                }
+            } else if (ev->btn == BP_BTN_A && cnt > 0 && g_sys.ap_sel < cnt) {
+                const BtWifiAp *ap = &g_sys.wifi_snap.aps[g_sys.ap_sel];
                 snprintf(g_sys.pending_ssid, sizeof(g_sys.pending_ssid), "%s", ap->ssid);
-                g_sys.ap_picker_open = 0;
-                if (ap->secured) {
+                g_sys.pending_saved_id = ap->saved ? ap->saved_id : -1;
+                g_sys.pending_sec = ap->sec;
+                g_sys.pending_pmf_req = ap->pmf_required;
+
+                if (ap->sec == BT_WIFI_SEC_WPA3_ONLY) {
+                    g_sys.ap_picker_open = 0;
+                    wifi_open_err_modal(BT_WIFI_ERR_UNSUPPORTED_WPA3, ap->ssid);
+                } else if (ap->pmf_required && ap->sec != BT_WIFI_SEC_OPEN) {
+                    g_sys.ap_picker_open = 0;
+                    wifi_open_err_modal(BT_WIFI_ERR_PMF_REQUIRED, ap->ssid);
+                } else if (ap->sec == BT_WIFI_SEC_EAP) {
+                    g_sys.ap_picker_open = 0;
+                    wifi_open_err_modal(BT_WIFI_ERR_UNSUPPORTED_EAP, ap->ssid);
+                } else if (ap->saved || ap->sec == BT_WIFI_SEC_OPEN) {
+                    g_sys.ap_picker_open = 0;
+                    wifi_mgr_connect_async(ap->ssid, "",
+                                           ap->saved ? ap->saved_id : -1,
+                                           ap->sec, ap->pmf_required);
+                } else {
+                    g_sys.ap_picker_open = 0;
                     char title[112];
                     snprintf(title, sizeof(title), "%s: %s",
                              bu_tr("输入 Wi-Fi 密码", "Wi-Fi Password"), ap->ssid);
                     bu_kbd_init(&g_sys.kbd, title, "", 64, 0);
-                } else {
-                    if (wifi_connect(ap->ssid, "") == 0) {
-                        wifi_get_status(&g_sys.wifi);
-                        bu_toast_show(bu_tr("Wi-Fi 连接成功", "Wi-Fi Connected!"), BU_TOAST_OK, 1800);
-                    } else {
-                        bu_toast_show(bu_tr("Wi-Fi 连接失败", "Wi-Fi Connect Failed"), BU_TOAST_ERR, 1800);
-                    }
                 }
             }
         }
@@ -664,7 +891,7 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
     if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
         g_sys.sub_tab = (g_sys.sub_tab + 1) % SYS_SUB_COUNT;
         if (g_sys.sub_tab == SYS_SUB_NET) {
-            wifi_get_status(&g_sys.wifi);
+            wifi_mgr_refresh_async();
             g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
         } else if (g_sys.sub_tab == SYS_SUB_POWER) {
             (void)charge_refresh();
@@ -721,14 +948,10 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
                 return 1;
             }
             if (r->id == ROW_WIFI_SCAN) {
-                bu_toast_show(bu_tr("正在扫描 Wi-Fi...", "Scanning Wi-Fi..."), BU_TOAST_INFO, 1200);
-                g_sys.ap_count = wifi_scan(g_sys.aps, BT_MAX_WIFI_APS);
+                g_sys.ap_picker_open = 1;
                 g_sys.ap_sel = 0;
-                if (g_sys.ap_count > 0) {
-                    g_sys.ap_picker_open = 1;
-                } else {
-                    bu_toast_show(bu_tr("未扫描到可用 Wi-Fi", "No Wi-Fi networks found"), BU_TOAST_WARN, 1600);
-                }
+                wifi_mgr_scan_async();
+                return 1;
             } else if (r->id == ROW_SWITCH_STOCK) {
                 g_sys.modal_action = 1;
                 bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM,
@@ -754,19 +977,32 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
 }
 
 static int pg_update(uint32_t now_ms) {
+    int dirty = 0;
+    wifi_mgr_get_snapshot(&g_sys.wifi_snap);
+    if (g_sys.wifi_snap.event_seq != g_sys.last_wifi_event_seq) {
+        wifi_consume_events();
+        dirty = 1;
+    }
+    if (g_sys.wifi_snap.state_seq != g_sys.last_wifi_state_seq) {
+        g_sys.last_wifi_state_seq = g_sys.wifi_snap.state_seq;
+        dirty = 1;
+    }
+    if ((g_sys.wifi_snap.scanning || wifi_phase_is_busy(g_sys.wifi_snap.phase)) &&
+        now_ms >= g_sys.next_anim_ms) {
+        g_sys.next_anim_ms = now_ms + 250u;
+        dirty = 1;
+    }
     if (g_sys.sub_tab == SYS_SUB_POWER && now_ms >= g_sys.next_poll_ms) {
         g_sys.next_poll_ms = now_ms + 1000u;
-        return charge_refresh();
+        if (charge_refresh()) dirty = 1;
     }
     if (g_sys.sub_tab == SYS_SUB_NET && now_ms >= g_sys.next_poll_ms) {
         g_sys.next_poll_ms = now_ms + 3000u;
         int prev_mtp = g_sys.mtp_active;
-        BtWifiStatus prev_w = g_sys.wifi;
         g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
-        wifi_get_status(&g_sys.wifi);
-        return (prev_mtp != g_sys.mtp_active || memcmp(&prev_w, &g_sys.wifi, sizeof(prev_w)) != 0);
+        if (prev_mtp != g_sys.mtp_active) dirty = 1;
     }
-    return 0;
+    return dirty;
 }
 
 static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) {
@@ -816,22 +1052,37 @@ static void pg_render(uint32_t now_ms) {
         bu_fill_round_rect(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
         bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
         char l1[192], l2[192];
-        if (g_sys.wifi.connected) {
-            snprintf(l1, sizeof(l1), "%s: %s   |   IP: %s",
-                     bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"),
-                     g_sys.wifi.ssid[0] ? g_sys.wifi.ssid : "--",
-                     g_sys.wifi.ip[0] ? g_sys.wifi.ip : "--");
+        const BtWifiStatus *ws = &g_sys.wifi_snap.status;
+        if (wifi_phase_is_busy(g_sys.wifi_snap.phase)) {
+            snprintf(l1, sizeof(l1), "%s: %s...",
+                     bu_tr("Wi-Fi 状态", "Wi-Fi Status"),
+                     wifi_phase_label(g_sys.wifi_snap.phase));
+        } else if (ws->connected) {
+            if (ws->rssi < 0) {
+                snprintf(l1, sizeof(l1), "%s: %s  |  IP: %s  |  %ddBm",
+                         bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"),
+                         ws->ssid[0] ? ws->ssid : "--",
+                         ws->ip[0] ? ws->ip : "--",
+                         ws->rssi);
+            } else {
+                snprintf(l1, sizeof(l1), "%s: %s  |  IP: %s",
+                         bu_tr("Wi-Fi 已连接", "Wi-Fi Connected"),
+                         ws->ssid[0] ? ws->ssid : "--",
+                         ws->ip[0] ? ws->ip : "--");
+            }
         } else {
             snprintf(l1, sizeof(l1), "%s: %s",
                      bu_tr("Wi-Fi 状态", "Wi-Fi Status"),
-                     g_sys.wifi.enabled ? bu_tr("已开启 (未连接)", "ON (Disconnected)")
-                                        : bu_tr("已关闭", "OFF"));
+                     ws->enabled ? bu_tr("已开启 (未连接)", "ON (Disconnected)")
+                                 : bu_tr("已关闭", "OFF"));
         }
         snprintf(l2, sizeof(l2), "%s: %s",
                  bu_tr("USB 音乐 MTP 挂载 (/mnt/SDCARD/Music)", "USB Music MTP Mount (/mnt/SDCARD/Music)"),
                  g_sys.mtp_active ? bu_tr("已开启", "ACTIVE") : bu_tr("关闭", "OFF"));
         bu_draw_text(BU_FONT_S, l1, SU_CONTENT_X + 18, hy + 16, SU_CONTENT_W - 36, BU_ALIGN_LEFT,
-                     g_sys.wifi.connected ? th->colors[BU_COL_OK] : th->colors[BU_COL_TEXT]);
+                     ws->connected ? th->colors[BU_COL_OK]
+                                   : (wifi_phase_is_busy(g_sys.wifi_snap.phase) ? th->colors[BU_COL_ACCENT]
+                                                                                : th->colors[BU_COL_TEXT]));
         bu_draw_text(BU_FONT_XS, l2, SU_CONTENT_X + 18, hy + 56, SU_CONTENT_W - 36, BU_ALIGN_LEFT,
                      g_sys.mtp_active ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_TEXT_SUB]);
         ly = hy + hh + 12;
@@ -958,30 +1209,111 @@ static void pg_render(uint32_t now_ms) {
 
     if (g_sys.ap_picker_open) {
         bu_draw_modal_backdrop(1.0f);
-        int px = 160, py = 90, pw = 704, ph = 588;
+        int px = 120, py = 84, pw = 784, ph = 600;
         bu_fill_round_rect(px, py, pw, ph, th->popup.panel_radius, th->colors[BU_COL_MODAL_BG]);
         bu_draw_round_outline(px, py, pw, ph, th->popup.panel_radius, 2, th->colors[BU_COL_FOCUS_RING]);
-        bu_draw_text(BU_FONT_L, bu_tr("选择 Wi-Fi 网络", "Select Wi-Fi Network"),
-                     px + 24, py + 18, pw - 48, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
 
-        int pv = 8;
-        int first_ap = (g_sys.ap_sel >= pv) ? (g_sys.ap_sel - pv + 1) : 0;
-        for (int i = first_ap; i < g_sys.ap_count && (i - first_ap) < pv; i++) {
-            int ay = py + 72 + (i - first_ap) * 56;
-            int foc = (i == g_sys.ap_sel);
-            bu_fill_round_rect(px + 20, ay, pw - 40, 48, 9,
-                               foc ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-            if (foc) bu_draw_round_outline(px + 20, ay, pw - 40, 48, 9, 2, th->colors[BU_COL_FOCUS_RING]);
-            char info[64];
-            snprintf(info, sizeof(info), "%s  %ddBm", g_sys.aps[i].secured ? "WPA" : bu_tr("开放", "OPEN"),
-                     g_sys.aps[i].rssi);
-            bu_draw_text_vcenter(BU_FONT_S, g_sys.aps[i].ssid, px + 34, ay, 48, pw - 220,
-                                 BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
-            bu_draw_text_vcenter(BU_FONT_XS, info, px + pw - 190, ay, 48, 150,
-                                 BU_ALIGN_RIGHT, th->colors[BU_COL_ACCENT_2]);
+        int dots = (int)((now_ms / 250u) % 4u);
+        const char *dot_str = (dots == 0) ? "" : (dots == 1) ? "." : (dots == 2) ? ".." : "...";
+        char hdr[96];
+        if (g_sys.wifi_snap.scanning) {
+            snprintf(hdr, sizeof(hdr), "%s%s", bu_tr("正在扫描 2.4GHz Wi-Fi", "Scanning 2.4GHz Wi-Fi"), dot_str);
+        } else {
+            snprintf(hdr, sizeof(hdr), "%s (%d)", bu_tr("选择 Wi-Fi 网络", "Select Wi-Fi Network"),
+                     g_sys.wifi_snap.ap_count);
         }
-        bu_draw_text(BU_FONT_XS, bu_tr("A: 连接   B: 取消", "A: Connect   B: Cancel"),
-                     px + 20, py + ph - 30, pw - 40, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_MUTED]);
+        bu_draw_text(BU_FONT_L, hdr, px + 24, py + 18, pw - 48, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
+
+        int cnt = g_sys.wifi_snap.ap_count;
+        if (cnt == 0) {
+            const char *empty_msg = g_sys.wifi_snap.scanning
+                ? bu_tr("正在搜索附近 2.4GHz 热点...", "Searching for 2.4GHz access points...")
+                : bu_tr("暂未发现 2.4GHz Wi-Fi，按 Y 重新扫描", "No 2.4GHz Wi-Fi found. Press Y to rescan.");
+            bu_draw_text_vcenter(BU_FONT_M, empty_msg, px + 32, py + 180, 180, pw - 64,
+                                 BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_SUB]);
+        } else {
+            int pv = 8;
+            int first_ap = (g_sys.ap_sel >= pv) ? (g_sys.ap_sel - pv + 1) : 0;
+            for (int i = first_ap; i < cnt && (i - first_ap) < pv; i++) {
+                const BtWifiAp *ap = &g_sys.wifi_snap.aps[i];
+                int ay = py + 72 + (i - first_ap) * 58;
+                int foc = (i == g_sys.ap_sel);
+                int bad = (ap->sec == BT_WIFI_SEC_WPA3_ONLY || ap->sec == BT_WIFI_SEC_EAP ||
+                           (ap->pmf_required && ap->sec != BT_WIFI_SEC_OPEN));
+                bu_fill_round_rect(px + 20, ay, pw - 40, 50, 9,
+                                   foc ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
+                if (foc) bu_draw_round_outline(px + 20, ay, pw - 40, 50, 9, 2, th->colors[BU_COL_FOCUS_RING]);
+
+                char tag[96];
+                BuColor tag_col = bad ? th->colors[BU_COL_WARN] : th->colors[BU_COL_ACCENT_2];
+                if (ap->connected) {
+                    snprintf(tag, sizeof(tag), "%s  %ddBm", bu_tr("[已连接]", "[Connected]"), ap->rssi);
+                    tag_col = th->colors[BU_COL_OK];
+                } else if (ap->saved) {
+                    snprintf(tag, sizeof(tag), "%s  %ddBm", bu_tr("[已保存]", "[Saved]"), ap->rssi);
+                    tag_col = th->colors[BU_COL_ACCENT];
+                } else {
+                    snprintf(tag, sizeof(tag), "%s  %ddBm", wifi_sec_badge(ap), ap->rssi);
+                }
+
+                bu_draw_text_vcenter(BU_FONT_S, ap->ssid, px + 34, ay, 50, pw - 290,
+                                     BU_ALIGN_LEFT, bad ? th->colors[BU_COL_TEXT_SUB] : th->colors[BU_COL_TEXT]);
+                bu_draw_text_vcenter(BU_FONT_XS, tag, px + pw - 260, ay, 50, 224,
+                                     BU_ALIGN_RIGHT, tag_col);
+            }
+        }
+        bu_draw_text(BU_FONT_XS,
+                     bu_tr("A: 连接   Y: 刷新扫描   X: 忘记密码   B: 返回",
+                           "A: Connect   Y: Rescan   X: Forget   B: Back"),
+                     px + 20, py + ph - 32, pw - 40, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_MUTED]);
+    }
+
+    if (wifi_phase_is_busy(g_sys.wifi_snap.phase)) {
+        bu_draw_modal_backdrop(1.0f);
+        int mw = 600, mh = 248;
+        int mx = (BU_SCREEN_W - mw) / 2;
+        int my = (BU_SCREEN_H - mh) / 2;
+        bu_fill_round_rect(mx, my, mw, mh, th->popup.panel_radius, th->colors[BU_COL_MODAL_BG]);
+        bu_draw_round_outline(mx, my, mw, mh, th->popup.panel_radius, 2, th->colors[BU_COL_ACCENT]);
+
+        BtWifiPhase ph = g_sys.wifi_snap.phase;
+        int dots = (int)((now_ms / 250u) % 4u);
+        const char *dot_str = (dots == 0) ? "" : (dots == 1) ? "." : (dots == 2) ? ".." : "...";
+
+        char title[112];
+        if (ph == BT_WIFI_ENABLING)       snprintf(title, sizeof(title), "%s%s", bu_tr("正在开启 Wi-Fi", "Enabling Wi-Fi"), dot_str);
+        else if (ph == BT_WIFI_DISABLING) snprintf(title, sizeof(title), "%s%s", bu_tr("正在关闭 Wi-Fi", "Disabling Wi-Fi"), dot_str);
+        else                              snprintf(title, sizeof(title), "%s: %s", bu_tr("正在连接", "Connecting"),
+                                                   g_sys.wifi_snap.target_ssid[0] ? g_sys.wifi_snap.target_ssid : "Wi-Fi");
+        bu_draw_text(BU_FONT_L, title, mx + 28, my + 24, mw - 56, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT]);
+
+        if (ph == BT_WIFI_CONNECTING || ph == BT_WIFI_AUTHENTICATING || ph == BT_WIFI_OBTAINING_IP) {
+            int step = (ph == BT_WIFI_CONNECTING) ? 0 : (ph == BT_WIFI_AUTHENTICATING) ? 1 : 2;
+            const char *st_lbl[3] = {
+                bu_tr("1 关联", "1 Link"),
+                bu_tr("2 认证", "2 Auth"),
+                bu_tr("3 获取IP", "3 DHCP")
+            };
+            int pw_pill = 150, pg = 18;
+            int sx = mx + (mw - (3 * pw_pill + 2 * pg)) / 2;
+            int sy = my + 90;
+            for (int i = 0; i < 3; i++) {
+                BuColor bg = (i < step)  ? th->colors[BU_COL_OK]
+                           : (i == step) ? th->colors[BU_COL_ACCENT]
+                                         : th->colors[BU_COL_CARD];
+                BuColor fg = (i <= step) ? th->colors[BU_COL_BG] : th->colors[BU_COL_TEXT_MUTED];
+                bu_draw_pill(sx + i * (pw_pill + pg), sy, pw_pill, 40, bg, bg, BU_FONT_S, st_lbl[i], fg);
+            }
+            char sub[96];
+            snprintf(sub, sizeof(sub), "%s%s", wifi_phase_label(ph), dot_str);
+            bu_draw_text(BU_FONT_S, sub, mx + 28, my + 148, mw - 56, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_SUB]);
+            bu_draw_text(BU_FONT_XS, bu_tr("B: 取消连接", "B: Cancel"),
+                         mx + 28, my + mh - 34, mw - 56, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_MUTED]);
+        } else {
+            char sub[96];
+            snprintf(sub, sizeof(sub), "%s%s", bu_tr("请稍候", "Please wait"), dot_str);
+            bu_draw_text(BU_FONT_M, sub, mx + 28, my + 118, mw - 56, BU_ALIGN_CENTER, th->colors[BU_COL_TEXT_SUB]);
+        }
     }
 
     if (g_sys.kbd.open)   bu_kbd_render(&g_sys.kbd);

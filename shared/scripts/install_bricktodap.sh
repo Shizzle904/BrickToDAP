@@ -119,23 +119,25 @@ if [ ! -x "$BIN" ] || [ "$CNT" -ge 2 ]; then
     exit 1
 fi
 
-WIFION="$(/usr/trimui/bin/systemval wifi 2>/dev/null || echo 1)"
-if [ "$WIFION" = "1" ] || [ -z "$WIFION" ]; then
-    rfkill unblock wifi 2>/dev/null || true
-    ifconfig wlan0 up 2>/dev/null || true
-    mkdir -p /etc/wifi/sockets
-    if ! pidof wpa_supplicant >/dev/null 2>&1 || [ ! -S /etc/wifi/sockets/wlan0 ]; then
-        killall -9 wpa_supplicant 2>/dev/null || true
-        rm -f /etc/wifi/sockets/wlan0
-        wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -O /etc/wifi/sockets >/dev/null 2>&1 || true
+(
+    trap '' HUP
+    WIFION="$(/usr/trimui/bin/systemval wifi 2>/dev/null || echo 1)"
+    if [ "$WIFION" = "1" ] || [ -z "$WIFION" ]; then
+        rfkill unblock wifi 2>/dev/null || true
+        ifconfig wlan0 up 2>/dev/null || true
+        mkdir -p /etc/wifi/sockets
+        if ! pidof wpa_supplicant >/dev/null 2>&1; then
+            rm -f /etc/wifi/sockets/wlan0
+            wpa_supplicant -B -D nl80211 -iwlan0 -c /etc/wifi/wpa_supplicant.conf -I /etc/wifi/wpa_supplicant_overlay.conf -O /etc/wifi/sockets >/dev/null 2>&1 || true
+        fi
+        if ! pidof udhcpc >/dev/null 2>&1; then
+            /sbin/udhcpc -i wlan0 -S -b >/dev/null 2>&1 || true
+        fi
     fi
-    if ! pidof udhcpc >/dev/null 2>&1; then
-        ( trap '' HUP; /sbin/udhcpc -i wlan0 -S -b >/dev/null 2>&1 < /dev/null & )
-    fi
-fi
+) >/dev/null 2>&1 < /dev/null &
 
 if ! pidof dropbear >/dev/null 2>&1 && [ -f /mnt/SDCARD/System/starts/sshd_boot.sh ]; then
-    ( trap '' HUP; sh /mnt/SDCARD/System/starts/sshd_boot.sh >/dev/null 2>&1 < /dev/null & )
+    ( trap '' HUP; sh /mnt/SDCARD/System/starts/sshd_boot.sh >> /tmp/bricktodap_boot.log 2>&1 < /dev/null & )
 fi
 
 export SDL_NOMOUSE=1
@@ -150,18 +152,15 @@ if [ -x "$SYS_DIR/scripts/boot_brickcore.sh" ]; then
 fi
 
 # BrickTools may re-create ledmode_boot.sh / cpumax_boot.sh at any time. Their loops run as
-# "sh xxx.sh", which BusyBox killall cannot match by name, so look at the full command line:
+# "sh xxx.sh", which BusyBox killall cannot match by name, so scan cmdlines in a single grep pass:
 # led_daemon.sh would fight our LED frames and cpumax_boot.sh would pin the CPU at max clock.
 STOPPED=/tmp/bricktodap_stopped_pids
 : > "$STOPPED"
-for p in /proc/[0-9]*; do
-    pid="${p#/proc/}"
+for f in $(grep -lE 'led_daemon\.sh|cpumax_boot\.sh' /proc/[0-9]*/cmdline 2>/dev/null); do
+    pid="${f#/proc/}"
+    pid="${pid%/cmdline}"
     [ "$pid" = "$$" ] && continue
-    cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null) || continue
-    case "$cmd" in
-        *led_daemon.sh*|*cpumax_boot.sh*)
-            kill -STOP "$pid" 2>/dev/null && echo "$pid" >> "$STOPPED" ;;
-    esac
+    kill -STOP "$pid" 2>/dev/null && echo "$pid" >> "$STOPPED"
 done
 killall -STOP trimui_scened 2>/dev/null || true
 "$BIN" >> /tmp/bricktodap.log 2>&1

@@ -20,6 +20,21 @@ find_pid() {
             esac
         fi
     fi
+    if command -v pidof >/dev/null 2>&1; then
+        for p in $(pidof usbaudio_daemon 2>/dev/null); do
+            if [ -r "/proc/$p/cmdline" ]; then
+                argv0=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | head -n 1)
+                case "$argv0" in
+                    *usbaudio_daemon)
+                        echo "$p" > "$PIDF"
+                        printf '%s' "$p"
+                        return 0
+                        ;;
+                esac
+            fi
+        done
+        return 1
+    fi
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ "$pid" = "$$" ] && continue
@@ -40,6 +55,11 @@ install_eq() {
     if [ ! -f "$PLUGIN_SRC" ]; then
         echo "Missing plugin: $PLUGIN_SRC" >&2
         return 1
+    fi
+    # Idempotent fast path: skip rewriting sync-mounted /overlay when plugin & asound.conf match.
+    if [ -f "$PLUGIN_DST" ] && cmp -s "$PLUGIN_SRC" "$PLUGIN_DST" 2>/dev/null && \
+       grep -q "BEGIN USBAUDIO_EQ" "$ASOUND" 2>/dev/null; then
+        return 0
     fi
     mkdir -p /usr/lib/alsa-lib
     cp -f "$PLUGIN_SRC" "${PLUGIN_DST}.tmp"

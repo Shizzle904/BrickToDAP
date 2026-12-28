@@ -40,6 +40,9 @@ typedef struct {
 } WC;
 
 static TTF_Font *g_fonts[BU_FONT_COUNT];
+static int       g_font_tried[BU_FONT_COUNT];
+static char      g_primary_path[BU_PATH_MAX];
+static char      g_mono_path[BU_PATH_MAX];
 static TTF_Font *g_fbf[NFB][BU_FONT_COUNT];
 static char      g_fb_paths[NFB][BU_PATH_MAX];
 static int       g_font_px[BU_FONT_COUNT];
@@ -53,6 +56,7 @@ static uint32_t g_wc_clock = 0;
 static void close_all_fonts(void) {
     for (int i = 0; i < BU_FONT_COUNT; i++) {
         if (g_fonts[i]) { TTF_CloseFont(g_fonts[i]); g_fonts[i] = NULL; }
+        g_font_tried[i] = 0;
     }
     for (int j = 0; j < g_nfb; j++) {
         for (int i = 0; i < BU_FONT_COUNT; i++) {
@@ -60,6 +64,35 @@ static void close_all_fonts(void) {
         }
     }
     g_nfb = 0;
+}
+
+static TTF_Font *ensure_font(int f) {
+    if (f < 0 || f >= BU_FONT_COUNT) return NULL;
+    if (g_fonts[f]) return g_fonts[f];
+    if (g_font_tried[f] || g_font_px[f] <= 0) return NULL;
+    g_font_tried[f] = 1;
+
+    static const char *FALLBACK_FONTS[] = {
+        "/mnt/SDCARD/System/fonts/font.otf",
+        "/usr/trimui/res/full.ttf",
+        "shared/fonts/font.otf",
+        "./fonts/font.otf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        NULL
+    };
+
+    int px = g_font_px[f];
+    if (f == BU_FONT_MONO && g_mono_path[0]) {
+        g_fonts[f] = TTF_OpenFont(g_mono_path, px);
+    }
+    if (!g_fonts[f] && g_primary_path[0]) {
+        g_fonts[f] = TTF_OpenFont(g_primary_path, px);
+    }
+    for (int p = 0; FALLBACK_FONTS[p] && !g_fonts[f]; p++) {
+        g_fonts[f] = TTF_OpenFont(FALLBACK_FONTS[p], px);
+    }
+    return g_fonts[f];
 }
 
 void bu_text_cache_clear(void) {
@@ -92,38 +125,25 @@ int bu_font_reload(const BuTheme *theme) {
     bu_text_cache_clear();
     close_all_fonts();
 
-    char primary[BU_PATH_MAX] = "";
+    g_primary_path[0] = '\0';
     if (theme->typo.font_primary[0] && access(theme->typo.font_primary, R_OK) == 0) {
-        snprintf(primary, sizeof(primary), "%s", theme->typo.font_primary);
+        snprintf(g_primary_path, sizeof(g_primary_path), "%s", theme->typo.font_primary);
     } else {
         (void)bi_resolve_asset_path(BI_ASSET_FONT_PRIMARY, "shared/fonts/font.otf",
-                                    primary, sizeof(primary));
+                                    g_primary_path, sizeof(g_primary_path));
     }
 
-    static const char *FALLBACK_FONTS[] = {
-        "/mnt/SDCARD/System/fonts/font.otf",
-        "/usr/trimui/res/full.ttf",
-        "shared/fonts/font.otf",
-        "./fonts/font.otf",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        NULL
-    };
+    g_mono_path[0] = '\0';
+    if (theme->typo.font_mono[0] && access(theme->typo.font_mono, R_OK) == 0) {
+        snprintf(g_mono_path, sizeof(g_mono_path), "%s", theme->typo.font_mono);
+    }
 
     int scale_pct = theme->typo.font_scale_pct > 0 ? theme->typo.font_scale_pct : 100;
     for (int i = 0; i < BU_FONT_COUNT; i++) {
-        int px = scaled_px(theme->typo.size_px[i], scale_pct);
-        g_font_px[i] = px;
-        if (i == BU_FONT_MONO && theme->typo.font_mono[0] && access(theme->typo.font_mono, R_OK) == 0) {
-            g_fonts[i] = TTF_OpenFont(theme->typo.font_mono, px);
-        }
-        if (!g_fonts[i] && primary[0]) {
-            g_fonts[i] = TTF_OpenFont(primary, px);
-        }
-        for (int p = 0; FALLBACK_FONTS[p] && !g_fonts[i]; p++) {
-            g_fonts[i] = TTF_OpenFont(FALLBACK_FONTS[p], px);
-        }
+        g_font_px[i] = scaled_px(theme->typo.size_px[i], scale_pct);
     }
+    /* Eagerly open only the primary medium slot; remaining sizes load lazily on first use. */
+    (void)ensure_font(BU_FONT_M);
 
     char fb_dir[BU_PATH_MAX] = "";
     if (theme->typo.font_fallback_dir[0]) {
@@ -167,8 +187,9 @@ static int u8next(const char **p) {
 }
 
 static TTF_Font *pick_font(int f, int cp) {
+    TTF_Font *base_f = ensure_font(f);
     if (cp <= 0xFFFF) {
-        if (g_fonts[f] && TTF_GlyphIsProvided(g_fonts[f], (Uint16)cp)) return g_fonts[f];
+        if (base_f && TTF_GlyphIsProvided(base_f, (Uint16)cp)) return base_f;
         for (int i = 0; i < g_nfb; i++) {
             if (!g_fbf[i][f] && g_fb_paths[i][0] && g_font_px[f] > 0) {
                 g_fbf[i][f] = TTF_OpenFont(g_fb_paths[i], g_font_px[f]);
@@ -177,7 +198,7 @@ static TTF_Font *pick_font(int f, int cp) {
             if (g_fbf[i][f] && TTF_GlyphIsProvided(g_fbf[i][f], (Uint16)cp)) return g_fbf[i][f];
         }
     }
-    return g_fonts[f];
+    return base_f;
 }
 
 static uint32_t fnv1a_str(const char *s) {
@@ -187,7 +208,7 @@ static uint32_t fnv1a_str(const char *s) {
 }
 
 static int chain_width_uncached(int f, const char *s) {
-    if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !s || !*s) return 0;
+    if (!ensure_font(f) || !s || !*s) return 0;
     char sub[1024];
     s = bu_text_subst(s, sub, sizeof(sub));
     int tot = 0;
@@ -223,14 +244,14 @@ static int chain_width_uncached(int f, const char *s) {
 }
 
 int bu_font_height(BuFontSlot slot) {
-    int f = (int)slot;
-    if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f]) return 26;
-    return TTF_FontHeight(g_fonts[f]);
+    TTF_Font *ft = ensure_font((int)slot);
+    if (!ft) return 26;
+    return TTF_FontHeight(ft);
 }
 
 int bu_text_width(BuFontSlot slot, const char *utf8) {
     int f = (int)slot;
-    if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !utf8 || !*utf8) return 0;
+    if (!ensure_font(f) || !utf8 || !*utf8) return 0;
     uint32_t h = fnv1a_str(utf8) ^ (uint32_t)(f * 131);
     int base = (int)((h ^ (h >> 8)) & (WCN - 1)) & ~(WC_WAYS - 1);
     int evict = base;
@@ -255,7 +276,7 @@ int bu_text_width(BuFontSlot slot, const char *utf8) {
 }
 
 static SDL_Surface *render_chain(int f, const char *s, SDL_Color c) {
-    if (!g_fonts[f] || !s || !*s) return NULL;
+    if (!ensure_font(f) || !s || !*s) return NULL;
     typedef struct { TTF_Font *ft; int off; int len; } Run;
     Run runs[64];
     int n = 0;
@@ -316,10 +337,11 @@ static SDL_Surface *render_chain(int f, const char *s, SDL_Color c) {
 
 static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
                            char ***out_lines, int *out_skip, int *out_fh) {
+    TTF_Font *base_f = ensure_font(f);
     if (out_lines) *out_lines = NULL;
-    if (maxw <= 0 || !g_fonts[f] || !s || !*s) return 0;
-    int skip = TTF_FontLineSkip(g_fonts[f]);
-    int fh = TTF_FontHeight(g_fonts[f]);
+    if (maxw <= 0 || !base_f || !s || !*s) return 0;
+    int skip = TTF_FontLineSkip(base_f);
+    int fh = TTF_FontHeight(base_f);
     if (skip <= 0) skip = fh > 0 ? fh : 24;
     if (out_skip) *out_skip = skip;
     if (out_fh) *out_fh = fh;
@@ -453,7 +475,7 @@ static TC *text_get(int fw, const char *s, int maxw, int maxh, SDL_Color c) {
     int wrap  = fw & WRAP_FLAG;
     int align = (fw >> ALIGN_SHIFT) & 3;
     int f     = fw & 0xff;
-    if (!ren || f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !s || !*s) return NULL;
+    if (!ren || !ensure_font(f) || !s || !*s) return NULL;
     char sub[4096];
     s = bu_text_subst(s, sub, sizeof(sub));
 
@@ -622,7 +644,7 @@ int bu_draw_text_wrap(BuFontSlot slot, const char *utf8, int x, int y, int maxw,
 
 int bu_measure_text_wrap(BuFontSlot slot, const char *utf8, int maxw, int maxh) {
     int f = (int)slot;
-    if (f < 0 || f >= BU_FONT_COUNT || !g_fonts[f] || !utf8 || !*utf8) return 0;
+    if (!ensure_font(f) || !utf8 || !*utf8) return 0;
     char sub[4096];
     utf8 = bu_text_subst(utf8, sub, sizeof(sub));
     int skip = 0, fh = 0;

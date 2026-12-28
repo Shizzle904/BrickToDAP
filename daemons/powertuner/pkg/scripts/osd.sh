@@ -24,6 +24,7 @@ do_start() {
     find_pid >/dev/null && return 0
     export LD_LIBRARY_PATH="/usr/trimui/lib:${LD_LIBRARY_PATH:-}"
     export BRICK_CONFIG_DIR="$CONF_DIR"
+    export BRICK_THEME_DIR="$CONF_DIR/themes"
     # The wrapper shell resumes the stock OSD even if brick_osd is killed outright.
     # Stock BusyBox has no setsid; an ignored SIGHUP detaches well enough.
     SETSID=""

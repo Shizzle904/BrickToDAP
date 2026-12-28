@@ -1167,6 +1167,8 @@ int bp_boot_check_l2_r2_held(int timeout_ms) {
     int js_l2_val = -32767, js_r2_val = -32767;
     int abs_z = -1, abs_rz = -1;
     int result = 0;
+    int ready_seen = 0;
+    uint32_t ready_since_ms = 0;
     uint32_t deadline = bp_now_ms() + (uint32_t)timeout_ms;
 
     for (;;) {
@@ -1209,6 +1211,17 @@ int bp_boot_check_l2_r2_held(int timeout_ms) {
         }
 
         uint32_t now = bp_now_ms();
+        /* Fast-exit on normal boot once both input devices are open and neither trigger is pressed. */
+        if (js_fd >= 0 && ev_fd >= 0) {
+            if (!ready_seen) {
+                ready_seen = 1;
+                ready_since_ms = now;
+            }
+            if (!(js_l2 || ev_l2) && !(js_r2 || ev_r2) &&
+                (uint32_t)(now - ready_since_ms) >= 180u) {
+                break;
+            }
+        }
         if ((int32_t)(now - deadline) >= 0) break;
 
         int rem = (int)(deadline - now);

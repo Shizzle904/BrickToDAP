@@ -13,7 +13,8 @@ typedef enum {
     OSD_T_CHARGER_OFF,
     OSD_T_BATTERY_LOW,
     OSD_T_DEVICE_ON,
-    OSD_T_DEVICE_OFF
+    OSD_T_DEVICE_OFF,
+    OSD_T_WIFI
 } OsdToastKind;
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     int  value, max;          /* level toasts ("11 / 20") and battery percent; -1 = none */
     int  duration_ms;
     int  x, y, w, h;          /* writer's placement hint; -1 = none */
+    int  wifi_state;          /* 0=connecting, 1=connected, 2=disconnected, 3=failed */
     char text[192];           /* trimmed message */
     char subtitle[96];        /* volume OSD device label, or raw device name */
     char dev_kind[16];        /* "usb" / "bt" / "jack" */

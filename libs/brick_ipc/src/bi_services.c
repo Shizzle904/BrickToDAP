@@ -970,6 +970,26 @@ int bi_osd_device_toast_send(const char *dev_kind, const char *dev_name,
     return bi_write_file_atomic(p, json, (size_t)n);
 }
 
+int bi_osd_wifi_toast_send(const char *state, const char *message, int duration_ms) {
+    char p[BI_MAX_PATH];
+    make_rt_path(p, sizeof(p), "trimui_osd/osd_toast_msg");
+
+    const char *st = (state && state[0]) ? state : "connecting";
+    const char *msg = (message && message[0]) ? message : "";
+    char esc_st[32], esc_msg[512];
+    bi_json_escape(st, esc_st, sizeof(esc_st));
+    bi_json_escape(msg, esc_msg, sizeof(esc_msg));
+
+    char json[768];
+    int dur = duration_ms > 0 ? duration_ms : 2000;
+    int n = snprintf(json, sizeof(json),
+                     "{\"type\":\"wifi\",\"id\":\"bricktodap.wifi\",\"state\":\"%s\","
+                     "\"message\":\"%s\",\"duration\":%d}\n",
+                     esc_st, esc_msg, dur);
+    if (n <= 0 || (size_t)n >= sizeof(json)) return -1;
+    return bi_write_file_atomic(p, json, (size_t)n);
+}
+
 int bi_tailscale_state_read(BiTailscaleState *out, BiFileCache *cache) {
     if (!out) return -1;
     char p[BI_MAX_PATH], buf[1024];

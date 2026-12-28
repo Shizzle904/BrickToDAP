@@ -23,6 +23,18 @@ int  bp_disp_get_brightness(void) { return 100; }
 int  bp_bl_level_index(int raw) { (void)raw; return 7; }
 int  bp_dim_is_active(void) { return 0; }
 void wifi_get_status(BtWifiStatus *o) { memset(o, 0, sizeof(*o)); }
+void wifi_mgr_init(void) {}
+void wifi_mgr_shutdown(void) {}
+void wifi_mgr_get_snapshot(BtWifiSnapshot *o) { memset(o, 0, sizeof(*o)); }
+void wifi_mgr_refresh_async(void) {}
+void wifi_mgr_set_enabled_async(int enabled) { (void)enabled; }
+void wifi_mgr_scan_async(void) {}
+void wifi_mgr_connect_async(const char *ssid, const char *psk, int saved_id,
+                            BtWifiSec sec, int pmf_required) {
+    (void)ssid; (void)psk; (void)saved_id; (void)sec; (void)pmf_required;
+}
+void wifi_mgr_forget_async(int saved_id, const char *ssid) { (void)saved_id; (void)ssid; }
+void wifi_mgr_cancel_async(void) {}
 int  bu_theme_list_skins(BuSkinMeta *l, int n) { (void)l; (void)n; return 0; }
 int  bu_palette_list(BuPaletteMeta *l, int n) { (void)l; (void)n; return 0; }
 void bu_toast_show(const char *m, BuToastTone t, uint32_t ms) { (void)t; (void)ms; snprintf(toast, sizeof(toast), "%s", m); }

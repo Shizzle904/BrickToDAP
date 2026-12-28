@@ -136,7 +136,16 @@ int osd_toast_parse(const char *json, size_t len, OsdToast *out) {
     else if (!strcmp(type, "batterylow")) out->kind = OSD_T_BATTERY_LOW;
     else if (!strcmp(type, "dev_on"))     out->kind = OSD_T_DEVICE_ON;
     else if (!strcmp(type, "dev_off"))    out->kind = OSD_T_DEVICE_OFF;
+    else if (!strcmp(type, "wifi"))       out->kind = OSD_T_WIFI;
     else                                  out->kind = OSD_T_TEXT;
+
+    if (out->kind == OSD_T_WIFI) {
+        const char *st = json_str(root, "state");
+        if (!strcmp(st, "connected"))         out->wifi_state = 1;
+        else if (!strcmp(st, "disconnected")) out->wifi_state = 2;
+        else if (!strcmp(st, "failed"))       out->wifi_state = 3;
+        else                                  out->wifi_state = 0;
+    }
 
     /* stock scripts say "message", bi_osd_toast_send says "msg" */
     const char *msg = json_str(root, "message");

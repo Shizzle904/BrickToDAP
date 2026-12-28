@@ -61,6 +61,7 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
 
     if (bp_init(BP_INIT_ALL_UI | BP_INIT_PMIC | BP_INIT_LED) != 0) return 1;
+    bi_powertuner_adapt_boost(1608000, 1500);
     if (bu_gfx_init("BrickToDAP Settings") != 0) {
         bp_shutdown();
         return 1;
@@ -103,19 +104,25 @@ int main(int argc, char **argv) {
 
     while (running && !g_sig_quit) {
         BpInputEvent evs[16];
-        /* Fast cadence only while something moves: held D-pad, dialogs, toasts, LED/power previews */
-        int busy = held_dir >= 0 || pwr_modal.open || cur_page == SU_PAGE_POWER ||
-                   bu_toast_is_active(bp_now_ms()) ||
+        uint32_t loop_now = bp_now_ms();
+        /* Fast cadence only while actively moving: held D-pad, power previews, or active modal/progress */
+        int busy = held_dir >= 0 || cur_page == SU_PAGE_POWER ||
                    (pages[cur_page]->is_modal_active && pages[cur_page]->is_modal_active());
         /* A popup animation still in flight needs the next frame now; vsync paces it */
-        int timeout = bp_is_screen_off() ? 500 : (dirty ? 1 : (busy ? 28 : 100));
+        int timeout = bp_is_screen_off() ? 500 : (dirty ? 1 : (busy ? 50 : 100));
+        if (held_dir >= 0 && !bp_is_screen_off() && !pwr_modal.open) {
+            int32_t due = (int32_t)(next_repeat_ms - loop_now);
+            if (due < 1) due = 1;
+            if (due > 25) due = 25;
+            if (timeout > due) timeout = due;
+        }
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         if (g_sig_quit) break;
         uint32_t now = bp_now_ms();
         /* Adaptive clock: light page work; the stability stress test runs on the normal clocks */
         int stressing = power_ctrl_stress_get_threads() > 0;
         bi_powertuner_adapt(stressing ? 0 : 408000, 2, 1);
-        if (n > 0 && !stressing) bi_powertuner_adapt_boost(1200000, 1500);
+        if (n > 0 && !stressing) bi_powertuner_adapt_boost(1416000, 2000);
 
         int toast_now = bu_toast_is_active(now);
         if (prev_toast && !toast_now) dirty = 1; /* Erase an expired toast promptly */
@@ -173,7 +180,7 @@ int main(int argc, char **argv) {
 
             if (ev->kind == BP_EV_DIR_PRESS) {
                 held_dir = (int)ev->btn;
-                next_repeat_ms = now + 340u;
+                next_repeat_ms = now + 260u;
             } else if (ev->kind == BP_EV_DIR_RELEASE && held_dir == (int)ev->btn) {
                 held_dir = -1;
             }
@@ -226,15 +233,22 @@ int main(int argc, char **argv) {
 
         if (!running) break;
 
-        if (held_dir >= 0 && !bp_is_screen_off() && !pwr_modal.open && now >= next_repeat_ms) {
+        if (held_dir >= 0 && !bp_is_screen_off() && !pwr_modal.open &&
+            (int32_t)(now - next_repeat_ms) >= 0) {
             BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held_dir, .value = 1 };
             int wq = 0;
             if (pages[cur_page]->handle_input(&rep, &wq)) dirty = 1;
             if (wq) running = 0;
-            next_repeat_ms = now + 85u;
+            if (!stressing) bi_powertuner_adapt_boost(1416000, 2000);
+            next_repeat_ms = now + 65u;
         }
 
-        if (pages[cur_page]->update(now)) dirty = 1;
+        if (pages[cur_page]->update(now)) {
+            dirty = 1;
+            if (cur_page == SU_PAGE_SYSTEM) {
+                sys_st.wifi_up = bp_wifi_is_connected();
+            }
+        }
         if (bp_is_screen_off() || !dirty) continue;
         dirty = 0;
 

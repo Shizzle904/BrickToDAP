@@ -84,6 +84,16 @@ int main(void) {
     assert(parse("{\"type\":\"volume\",\"message\":\"15 / 20\",\"subtitle\":\"WF-1000XM4\"}", &t) == 0);
     assert(t.kind == OSD_T_VOLUME && t.value == 15 && t.max == 20 && !strcmp(t.subtitle, "WF-1000XM4"));
 
+    /* wifi status toast parsing */
+    assert(parse("{\"type\":\"wifi\",\"state\":\"connecting\",\"message\":\"Connecting...\",\"duration\":2000}", &t) == 0);
+    assert(t.kind == OSD_T_WIFI && t.wifi_state == 0 && !strcmp(t.text, "Connecting...") && t.duration_ms == 2000);
+    assert(parse("{\"type\":\"wifi\",\"state\":\"connected\",\"message\":\"Wi-Fi Connected\"}", &t) == 0);
+    assert(t.kind == OSD_T_WIFI && t.wifi_state == 1);
+    assert(parse("{\"type\":\"wifi\",\"state\":\"disconnected\",\"message\":\"Wi-Fi Disconnected\"}", &t) == 0);
+    assert(t.kind == OSD_T_WIFI && t.wifi_state == 2);
+    assert(parse("{\"type\":\"wifi\",\"state\":\"failed\",\"message\":\"Wrong password\"}", &t) == 0);
+    assert(t.kind == OSD_T_WIFI && t.wifi_state == 3 && !strcmp(t.text, "Wrong password"));
+
     puts("test_osd_toast: OK");
     return 0;
 }

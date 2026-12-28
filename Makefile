@@ -37,7 +37,7 @@ CROSS_INC := -I$(SYSROOT)/usr/include/SDL2
 endif
 
 LIB_NAMES := brick_platform brick_ui brick_audio brick_ipc
-APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad
+APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad bootboost
 DAEMON_NAMES := usbaudio btaudio powertuner tailscale
 
 .PHONY: testbanner all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
@@ -289,6 +289,26 @@ host-tests:
 		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_bt_app
 	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_settings_charge
 	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_bt_app
+	@echo "[HOST_CC] tests/test_settings_wifi.c -> $(OUT_DIR)/tests/test_settings_wifi"
+	@$(HOST_CC) -std=c99 -O1 -pthread -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Itests -Itests/stubs/sdl \
+		-Iapps/settings_ui/src -Iapps/settings_ui/src/pages/system -Iapps/settings_ui/src/pages/power -Idaemons/btaudio/src \
+		-Ilibs/brick_platform/include -Ilibs/brick_ui/include -Ilibs/brick_ipc/include \
+		tests/test_settings_wifi.c apps/settings_ui/src/pages/power/power_ctrl.c libs/brick_ipc/src/*.c \
+		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_settings_wifi
+	@UI_DUMP=$(OUT_DIR)/tests $(OUT_DIR)/tests/test_settings_wifi
+	@echo "[HOST_CC] tests/test_wifi_mgr.c -> $(OUT_DIR)/tests/test_wifi_mgr"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-DBT_WIFI_MOCK_SYS=1 -DBT_WIFI_CTRL_DIR='"/tmp/test_btd_wifi_ctrl"' -DBT_WIFI_IFACE='"wlan0"' \
+		-Iapps/settings_ui/src/pages/system \
+		tests/test_wifi_mgr.c apps/settings_ui/src/pages/system/wifi_mgr.c \
+		-o $(OUT_DIR)/tests/test_wifi_mgr -lpthread
+	@$(OUT_DIR)/tests/test_wifi_mgr
+	@echo "[HOST_CC] tests/test_bootboost.c -> $(OUT_DIR)/tests/test_bootboost"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/bootboost/src \
+		tests/test_bootboost.c apps/bootboost/src/bootboost_ctl.c \
+		-o $(OUT_DIR)/tests/test_bootboost
+	@$(OUT_DIR)/tests/test_bootboost
 	@echo "[HOST_CC] tests/test_btparse.c -> $(OUT_DIR)/tests/test_btparse"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/dac/src \
@@ -470,7 +490,7 @@ verify-glibc:
 	if [ "$$found" -eq 0 ]; then \
 		echo "[verify-glibc] No target ELF binaries in $(OUT_DIR)/{bin,lib,dist} yet (skeleton OK)"; \
 	fi; \
-	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui $(OUT_DIR)/bin/brick_gamepad; do \
+	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui $(OUT_DIR)/bin/brick_gamepad $(OUT_DIR)/bin/brick_bootboost; do \
 		if [ -f "$$no_alsa" ]; then \
 			echo "[verify-deps] Checking $$no_alsa (ZERO libasound)..."; \
 			$(READELF) -d "$$no_alsa" | grep NEEDED || true; \

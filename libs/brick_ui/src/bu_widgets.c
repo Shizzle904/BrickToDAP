@@ -447,10 +447,10 @@ void bu_modal_open(BuModal *m, BuModalKind kind, const char *title, const char *
     snprintf(m->primary_label, sizeof(m->primary_label), "%s",
              primary_label ? primary_label : bu_tr("确认", "Confirm"));
     snprintf(m->secondary_label, sizeof(m->secondary_label), "%s",
-             secondary_label ? secondary_label : bu_tr("取消", "Cancel"));
+             secondary_label ? secondary_label : "");
     m->tertiary_label[0] = '\0';
-    m->button_count = 2;
-    m->selected_idx = (kind == BU_MODAL_POWEROFF) ? 1 : 0; /* Safe default: Cancel on poweroff */
+    m->button_count = (secondary_label && secondary_label[0]) ? 2 : 1;
+    m->selected_idx = (m->button_count == 2 && kind == BU_MODAL_POWEROFF) ? 1 : 0; /* Safe default: Cancel on poweroff */
     m->open_ms = bp_now_ms();
 }
 
@@ -468,8 +468,8 @@ void bu_modal_open_poweroff(BuModal *m) {
 
 BuModalResult bu_modal_handle_input(BuModal *m, const BpInputEvent *ev) {
     if (!m || !m->open || !ev) return BU_MODAL_RES_PENDING;
-    int n = (m->button_count == 3) ? 3 : 2;
-    if (ev->kind == BP_EV_DIR_PRESS) {
+    int n = (m->button_count == 3) ? 3 : ((m->button_count == 1) ? 1 : 2);
+    if (ev->kind == BP_EV_DIR_PRESS && n > 1) {
         if (ev->btn == BP_BTN_LEFT || ev->btn == BP_BTN_UP) {
             m->selected_idx = (m->selected_idx - 1 + n) % n;
         } else if (ev->btn == BP_BTN_RIGHT || ev->btn == BP_BTN_DOWN) {
@@ -482,6 +482,7 @@ BuModalResult bu_modal_handle_input(BuModal *m, const BpInputEvent *ev) {
         }
         if (ev->btn == BP_BTN_A) {
             m->open = 0;
+            if (n == 1) return BU_MODAL_RES_PRIMARY;
             if (n == 3) {
                 if (m->selected_idx == 0) return BU_MODAL_RES_PRIMARY;
                 if (m->selected_idx == 1) return BU_MODAL_RES_TERTIARY;
@@ -517,7 +518,7 @@ void bu_modal_render(const BuModal *m, uint32_t now_ms) {
     bu_draw_modal_backdrop(ev.alpha_mul);
 
     int is3 = (m->button_count == 3);
-    int mw = is3 ? 660 : 560, mh = is3 ? 270 : 260;
+    int mw = is3 ? 660 : 560, mh = is3 ? 270 : 280;
     int mx = (BU_SCREEN_W - mw) / 2;
     int my = (BU_SCREEN_H - mh) / 2;
     int ax, ay, aw, ah;
@@ -552,6 +553,13 @@ void bu_modal_render(const BuModal *m, uint32_t now_ms) {
             if (!sel) bu_draw_round_outline(bx, by, btn_w, btn_h, 10, 1, th->colors[BU_COL_CARD_BORDER]);
             bu_draw_text_vcenter(BU_FONT_M, lbls[i], bx, by, btn_h, btn_w, BU_ALIGN_CENTER, tcol);
         }
+    } else if (m->button_count == 1) {
+        int btn_w = 240, btn_h = 52;
+        int bx = ax + (aw - btn_w) / 2;
+        int by = ay + ah - btn_h - 26;
+        bu_fill_round_rect(bx, by, btn_w, btn_h, 10, th->colors[BU_COL_ACCENT]);
+        bu_draw_text_vcenter(BU_FONT_M, m->primary_label, bx, by, btn_h, btn_w,
+                             BU_ALIGN_CENTER, th->colors[BU_COL_BG]);
     } else {
         int btn_w = 210, btn_h = 52;
         int by = ay + ah - btn_h - 26;

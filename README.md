@@ -282,6 +282,7 @@ docker run --rm -v "$PWD:/work" \
 - DAC 控制模式：`F1` 默认是亮度键，按下只调亮度。想让它发给电脑，请先在「系统设置」里把 `F1` 改成别的动作。
 - 没有上机测过：Jellyfin 与 Sonata 的下载、Kikoeru 在重启掌机或断网后的续传、蓝牙接收对特殊曲名和多个播放器的处理及反向控制、手柄重新配对后的摇杆和扳机、DAC 控制模式的 `F1` / `F2`、本版安装包的安装流程。
 - 没有充分实测：DAC 模式里的 IR 卷积、Kikoeru 里的新风格和 IR 卷积、自适应降频的长时间播放、充电时的长时间深度休眠、其他型号的 USB DAC。
+- Wi-Fi 7 / WPA3 兼容性：本机无线芯片（XR829）仅支持 2.4GHz 802.11b/g/n 与 WPA2-PSK，不支持纯 WPA3（SAE）或强制 PMF（802.11w）；连接部分 Wi-Fi 7 路由器的 2.4GHz WPA2/WPA3 混合热点时，在 40MHz（HT40）与 Wi-Fi 7 / TWT / U-APSD 省电特性下也可能出现发送队列阻塞或自动断连。建议在路由器后台将 2.4GHz 设为 20MHz 频宽、关闭强制 PMF 与 2.4G Wi-Fi 7/TWT，或启用 2.4G 兼容 / IoT 专用 SSID。
 
 ### 📝 版本记录
 
@@ -403,6 +404,7 @@ The first build downloads and compiles zlib, the FFmpeg decoder libraries, libso
 - DAC control mode: `F1` is the brightness key by default and is not sent to the computer. Give `F1` another action in Settings first.
 - Not tested on hardware: downloads in Jellyfin and Sonata; resuming Kikoeru downloads after a device reboot or a network loss; unusual track titles, several players and playback control with the Bluetooth receiver; gamepad sticks and triggers after pairing again; `F1` / `F2` in DAC control mode; installing this version's package.
 - Not fully tested on hardware: the IR convolver in DAC mode; the new styles and the convolver in Kikoeru; long sessions with adaptive clocking; long deep sleep while charging; other USB DAC models.
+- Wi-Fi 7 / WPA3 compatibility: the onboard radio (XR829) supports 2.4GHz 802.11b/g/n and WPA2-PSK only; pure WPA3 (SAE) and required PMF (802.11w) are unsupported. With some Wi-Fi 7 routers on a 2.4GHz WPA2/WPA3 mixed SSID, 40MHz (HT40) and Wi-Fi 7 / TWT / U-APSD power-saving features can also trigger TX queue stalls or automatic disconnects. Set 2.4GHz to 20MHz with PMF optional/off and disable 2.4GHz Wi-Fi 7/TWT, or use a dedicated 2.4GHz IoT / compatibility SSID.
 
 ### 📝 Changelog
 

@@ -23,6 +23,10 @@ if [ -d "$STARTS_DIR" ]; then
     done
 fi
 
+if [ -f /mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh ]; then
+    sh /mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh restore_all || true
+fi
+
 killall -CONT led_daemon.sh trimui_scened 2>/dev/null || true
 killall brick_osd brick_idle 2>/dev/null || true
 killall -CONT trimui_osdd 2>/dev/null || true

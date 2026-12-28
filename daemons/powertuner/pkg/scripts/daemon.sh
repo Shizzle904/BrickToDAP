@@ -15,6 +15,21 @@ find_pid() {
             esac
         fi
     fi
+    if command -v pidof >/dev/null 2>&1; then
+        for p in $(pidof powertuner_daemon 2>/dev/null); do
+            if [ -r "/proc/$p/cmdline" ]; then
+                argv0=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | head -n 1)
+                case "$argv0" in
+                    *powertuner_daemon)
+                        echo "$p" > "$PIDF"
+                        printf '%s' "$p"
+                        return 0
+                        ;;
+                esac
+            fi
+        done
+        return 1
+    fi
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ "$pid" = "$$" ] && continue

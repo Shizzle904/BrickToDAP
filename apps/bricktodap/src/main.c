@@ -29,6 +29,11 @@ static int run_mtp_namespace(const char *music_dir) {
     return 1;
 }
 
+static int osd_ready_for_toast(void) {
+    return (access("/tmp/brick_osd.pid", F_OK) == 0 ||
+            access("/mnt/SDCARD/System/bricktodap/use_stock_osd", F_OK) == 0);
+}
+
 static void find_usbmusic_script(char *out, size_t n) {
     static const char *const CANDIDATES[] = {
         "/mnt/SDCARD/System/bricktodap/scripts/usbmusic.sh",
@@ -394,6 +399,7 @@ static int desk_launch(const BtAppEntry *app, const char *arg1, const HvCard *lo
     home_view_card_glyph(look, glyph);
     int has = from_card && desk_origin(app->id, &from);
     snprintf(g_desk.back_id, sizeof(g_desk.back_id), "%s", app->id);
+    bi_powertuner_adapt_boost(1608000, 1500);
     bi_powertuner_adapt(0, 0, 0); /* the app being started speaks for itself */
     int rc = app_launch_handoff(app, arg1, has ? &from : NULL, glyph);
     g_desk.back = 1;
@@ -497,6 +503,7 @@ int main(int argc, char **argv) {
     }
 
     if (bp_init(BP_INIT_ALL_UI | BP_INIT_LED) != 0) return 1;
+    bi_powertuner_adapt_boost(1608000, 1500);
     if (bu_gfx_init("BrickToDAP") != 0) {
         bp_shutdown();
         return 1;
@@ -556,10 +563,24 @@ int main(int argc, char **argv) {
     BpLedConfig led_cfg;
     (void)bp_led_config_load(NULL, &led_cfg);
     BpLedConfig prev_led_cfg = led_cfg;
+    time_t led_conf_mtime = 0;
+    off_t  led_conf_size = -1;
+    {
+        struct stat lst;
+        if (stat("/mnt/SDCARD/System/bricktodap/led.conf", &lst) == 0) {
+            led_conf_mtime = lst.st_mtime;
+            led_conf_size  = lst.st_size;
+        }
+    }
+    int prev_wifi_up = sys_st.wifi_up;
+    int pending_wifi_toast = 0; /* 1=connected, 2=disconnected */
+    uint32_t pending_wifi_toast_ms = 0;
     int led_screen_off_zeroed = 0;
     int led_low_bat_off = 0;
     int scr_off_cached = bp_is_screen_off();
     int prev_toast_active = 0;
+    int held_dir = -1;
+    uint32_t next_repeat_ms = 0;
     uint32_t dim_drawn_sig = 0;
     int running = 1;
     int dirty = 1;
@@ -587,6 +608,12 @@ int main(int argc, char **argv) {
         int timeout = scr_off_cached ? 1000
                     : ((!anim_pending && !led_anim_now && !toast_active) ? 500 : 32);
         if (home_frame_ms > 0 && home_frame_ms < timeout) timeout = home_frame_ms;
+        if (held_dir >= 0 && !scr_off_cached && !bp_dim_is_active()) {
+            int32_t due = (int32_t)(next_repeat_ms - loop_now);
+            if (due < 1) due = 1;
+            if (due > 25) due = 25;
+            if (timeout > due) timeout = due;
+        }
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         uint32_t now = bp_now_ms();
         /* Adaptive clock: the desktop needs little, and a burst while keys are pressed */
@@ -653,6 +680,17 @@ int main(int argc, char **argv) {
                 mtp_active = cur_mtp;
                 dirty = 1;
             }
+            if (pending_wifi_toast && !scr_off_cached) {
+                if (osd_ready_for_toast()) {
+                    (void)bi_osd_wifi_toast_send(pending_wifi_toast == 1 ? "connected" : "disconnected",
+                                                 pending_wifi_toast == 1 ? bu_tr("Wi-Fi 已连接", "Wi-Fi Connected")
+                                                                         : bu_tr("Wi-Fi 已断开", "Wi-Fi Disconnected"),
+                                                 2000);
+                    pending_wifi_toast = 0;
+                } else if ((uint32_t)(now - pending_wifi_toast_ms) >= 15000u) {
+                    pending_wifi_toast = 0;
+                }
+            }
             if (has_player != prev_has_player ||
                 route_st.effective != prev_route_st.effective ||
                 bt_st.connected != prev_bt_st.connected ||
@@ -683,7 +721,31 @@ int main(int argc, char **argv) {
             snprintf(prev_tte, sizeof(prev_tte), "%s", tte_str);
             bp_poll_sys_status(&sys_st);
             read_egauge_tte_str(&sys_st, tte_str, sizeof(tte_str));
-            (void)bp_led_config_load(NULL, &led_cfg);
+            {
+                struct stat lst;
+                if (stat("/mnt/SDCARD/System/bricktodap/led.conf", &lst) == 0 &&
+                    (lst.st_mtime != led_conf_mtime || lst.st_size != led_conf_size)) {
+                    led_conf_mtime = lst.st_mtime;
+                    led_conf_size  = lst.st_size;
+                    (void)bp_led_config_load(NULL, &led_cfg);
+                }
+            }
+            if (!scr_off_cached && sys_st.wifi_up != prev_wifi_up) {
+                if (osd_ready_for_toast()) {
+                    (void)bi_osd_wifi_toast_send(sys_st.wifi_up ? "connected" : "disconnected",
+                                                 sys_st.wifi_up ? bu_tr("Wi-Fi 已连接", "Wi-Fi Connected")
+                                                                : bu_tr("Wi-Fi 已断开", "Wi-Fi Disconnected"),
+                                                 2000);
+                    pending_wifi_toast = 0;
+                } else {
+                    pending_wifi_toast = sys_st.wifi_up ? 1 : 2;
+                    pending_wifi_toast_ms = now;
+                }
+                prev_wifi_up = sys_st.wifi_up;
+            } else if (scr_off_cached) {
+                prev_wifi_up = sys_st.wifi_up;
+                pending_wifi_toast = 0;
+            }
             if (memcmp(&led_cfg, &prev_led_cfg, sizeof(led_cfg)) != 0 ||
                 sys_st.bat_pct != prev_sys.bat_pct) {
                 prev_led_cfg = led_cfg;
@@ -721,7 +783,14 @@ int main(int argc, char **argv) {
                 dirty = 1;
                 continue;
             }
-            if (bp_is_screen_off()) continue;
+            if (bp_is_screen_off()) { held_dir = -1; continue; }
+
+            if (ev->kind == BP_EV_DIR_PRESS) {
+                held_dir = (int)ev->btn;
+                next_repeat_ms = now + 260u;
+            } else if (ev->kind == BP_EV_DIR_RELEASE && held_dir == (int)ev->btn) {
+                held_dir = -1;
+            }
 
             if (ev->kind == BP_EV_PRESS || ev->kind == BP_EV_DIR_PRESS) {
                 last_key_ms = now;
@@ -920,6 +989,7 @@ int main(int argc, char **argv) {
                 } else if (btn == BP_BTN_MENU) {
                     open_quick_menu(&quick_menu, mtp_active);
                 } else if (btn == BP_BTN_X) {
+                    held_dir = -1;
                     int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                     if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                         running = 0;
@@ -946,6 +1016,7 @@ int main(int argc, char **argv) {
                 } else if (btn == BP_BTN_A && home_sel >= 0 && home_sel < HV_ITEM_COUNT) {
                     const HvCard *card = &home_cards[home_sel];
                     if (card->kind == HV_K_SETTINGS) {
+                        held_dir = -1;
                         int lrc = perform_launch_settings_ui("system", 1, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                             running = 0;
@@ -960,6 +1031,7 @@ int main(int argc, char **argv) {
                     } else {
                         int idx = app_registry_find_by_id(apps, app_count, card->app_id);
                         if (idx >= 0) {
+                            held_dir = -1;
                             int lrc = perform_launch_app(&apps[idx], &dirty, &led_cfg, &last_led_ms);
                             if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
                                 running = 0;
@@ -976,6 +1048,41 @@ int main(int argc, char **argv) {
                 }
                 dirty = 1;
             }
+        }
+
+        if (held_dir >= 0 && !scr_off_cached && !bp_is_screen_off() && !bp_dim_is_active() &&
+            (int32_t)(now - next_repeat_ms) >= 0) {
+            BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held_dir, .value = 1 };
+            if (confirm_modal.open) {
+                (void)bu_modal_handle_input(&confirm_modal, &rep);
+            } else if (quick_menu.open) {
+                int act = -1;
+                (void)bu_menu_handle_input(&quick_menu, &rep, &act);
+            } else if (card_ed.open) {
+                if (hc_editor_input(&card_ed, &rep, apps, app_count)) {
+                    hc_build(home_cards, apps, app_count);
+                }
+            } else if (all_apps_open && app_count > 0) {
+                int cols = all_apps_cols();
+                if (cols == 1) {
+                    if (rep.btn == BP_BTN_UP)   all_apps_sel = (all_apps_sel - 1 + app_count) % app_count;
+                    if (rep.btn == BP_BTN_DOWN) all_apps_sel = (all_apps_sel + 1) % app_count;
+                } else {
+                    if (rep.btn == BP_BTN_UP && all_apps_sel - 2 >= 0) all_apps_sel -= 2;
+                    else if (rep.btn == BP_BTN_DOWN && all_apps_sel + 2 < app_count) all_apps_sel += 2;
+                    else if (rep.btn == BP_BTN_DOWN && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count &&
+                             all_apps_sel + 2 >= app_count) all_apps_sel += 1;
+                    else if (rep.btn == BP_BTN_LEFT && (all_apps_sel % 2) == 1) all_apps_sel -= 1;
+                    else if (rep.btn == BP_BTN_RIGHT && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count)
+                        all_apps_sel += 1;
+                }
+            } else {
+                home_sel = home_view_nav(home_sel, rep.btn);
+            }
+            last_key_ms = now;
+            bi_powertuner_adapt_boost(1200000, 1500);
+            next_repeat_ms = now + 65u;
+            dirty = 1;
         }
 
         /* Drive physical 14-LEDs strictly from SettingsUI led.conf (30Hz for animations, 0.5Hz for static) */

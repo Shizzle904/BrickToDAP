@@ -153,7 +153,17 @@ int bp_wifi_is_connected(void) {
     return up;
 }
 
+static char s_rfkill_soft[160] = "";
+
 int bp_wifi_is_blocked(void) {
+    if (s_rfkill_soft[0]) {
+        int v = 0;
+        if (bp_sysfs_read_int(s_rfkill_soft, &v) == 0) {
+            return (v != 0) ? 1 : 0;
+        }
+        s_rfkill_soft[0] = '\0';
+    }
+
     glob_t g;
     int blocked = 0;
     if (glob("/sys/class/rfkill/rfkill*/type", 0, NULL, &g) == 0) {
@@ -165,6 +175,7 @@ int bp_wifi_is_blocked(void) {
             char *tail = strrchr(sp, '/');
             if (tail) {
                 snprintf(tail + 1, sizeof(sp) - (size_t)(tail + 1 - sp), "soft");
+                if (!s_rfkill_soft[0]) snprintf(s_rfkill_soft, sizeof(s_rfkill_soft), "%s", sp);
                 int v = 0;
                 if (bp_sysfs_read_int(sp, &v) == 0 && v != 0) {
                     blocked = 1;
@@ -178,6 +189,10 @@ int bp_wifi_is_blocked(void) {
 }
 
 void bp_wifi_set_blocked(int blocked) {
+    if (s_rfkill_soft[0]) {
+        if (bp_sysfs_write(s_rfkill_soft, blocked ? "1" : "0") == 0) return;
+        s_rfkill_soft[0] = '\0';
+    }
     glob_t g;
     if (glob("/sys/class/rfkill/rfkill*/type", 0, NULL, &g) == 0) {
         for (size_t i = 0; i < g.gl_pathc; i++) {
@@ -188,7 +203,9 @@ void bp_wifi_set_blocked(int blocked) {
             char *tail = strrchr(sp, '/');
             if (tail) {
                 snprintf(tail + 1, sizeof(sp) - (size_t)(tail + 1 - sp), "soft");
-                bp_sysfs_write(sp, blocked ? "1" : "0");
+                if (bp_sysfs_write(sp, blocked ? "1" : "0") == 0 && !s_rfkill_soft[0]) {
+                    snprintf(s_rfkill_soft, sizeof(s_rfkill_soft), "%s", sp);
+                }
             }
         }
         globfree(&g);

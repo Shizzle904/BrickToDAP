@@ -13,25 +13,22 @@ export BRICK_CONFIG_DIR="$SYS_DIR"
 
 echo "=== boot_brickcore $(date 2>/dev/null || echo boot) ===" > "$LOG_FILE"
 
-stop_legacy_daemon() {
-    name="$1"
-    for p in /proc/[0-9]*; do
-        pid="${p#/proc/}"
-        [ -r "$p/cmdline" ] || continue
-        cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)
-        case "$cmd" in
-            */Apps/*"/$name"*)
-                echo "[boot] Stopping legacy $name (pid=$pid)" >> "$LOG_FILE"
-                kill -TERM "$pid" 2>/dev/null || true
-                ;;
-        esac
+if [ -f "$DAEMONS_DIR/powertuner/scripts/osd.sh" ]; then
+    echo "[boot] Starting brick_osd..." >> "$LOG_FILE"
+    sh "$DAEMONS_DIR/powertuner/scripts/osd.sh" boot >> "$LOG_FILE" 2>&1 || true
+fi
+
+stop_legacy_daemons() {
+    for f in $(grep -lE '/Apps/.*/(usbaudio_daemon|btaudio_daemon|powertuner_daemon|tailscaled)' /proc/[0-9]*/cmdline 2>/dev/null); do
+        pid="${f#/proc/}"
+        pid="${pid%/cmdline}"
+        [ "$pid" = "$$" ] && continue
+        echo "[boot] Stopping legacy daemon (pid=$pid)" >> "$LOG_FILE"
+        kill -TERM "$pid" 2>/dev/null || true
     done
 }
 
-stop_legacy_daemon usbaudio_daemon
-stop_legacy_daemon btaudio_daemon
-stop_legacy_daemon powertuner_daemon
-stop_legacy_daemon tailscaled
+stop_legacy_daemons
 
 if ! pidof dropbear >/dev/null 2>&1 && [ -f /mnt/SDCARD/System/starts/sshd_boot.sh ]; then
     echo "[boot] Starting BrickTools SSH (sshd_boot.sh)..." >> "$LOG_FILE"
@@ -39,28 +36,23 @@ if ! pidof dropbear >/dev/null 2>&1 && [ -f /mnt/SDCARD/System/starts/sshd_boot.
 fi
 
 if [ -x "$DAEMONS_DIR/usbaudio/scripts/daemon.sh" ]; then
-    echo "[boot] Starting usbaudio_daemon..." >> "$LOG_FILE"
-    "$DAEMONS_DIR/usbaudio/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 || true
+    echo "[boot] Starting usbaudio_daemon (async)..." >> "$LOG_FILE"
+    ( trap '' HUP; "$DAEMONS_DIR/usbaudio/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 < /dev/null || true ) &
 fi
 
 if [ -x "$DAEMONS_DIR/powertuner/scripts/daemon.sh" ]; then
-    echo "[boot] Starting powertuner_daemon..." >> "$LOG_FILE"
-    "$DAEMONS_DIR/powertuner/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 || true
-fi
-
-if [ -f "$DAEMONS_DIR/powertuner/scripts/osd.sh" ]; then
-    echo "[boot] Starting brick_osd..." >> "$LOG_FILE"
-    sh "$DAEMONS_DIR/powertuner/scripts/osd.sh" boot >> "$LOG_FILE" 2>&1 || true
+    echo "[boot] Starting powertuner_daemon (async)..." >> "$LOG_FILE"
+    ( trap '' HUP; "$DAEMONS_DIR/powertuner/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 < /dev/null || true ) &
 fi
 
 if [ -f "$DAEMONS_DIR/powertuner/scripts/idle.sh" ]; then
-    echo "[boot] Starting brick_idle..." >> "$LOG_FILE"
-    sh "$DAEMONS_DIR/powertuner/scripts/idle.sh" boot >> "$LOG_FILE" 2>&1 || true
+    echo "[boot] Starting brick_idle (async)..." >> "$LOG_FILE"
+    ( trap '' HUP; sh "$DAEMONS_DIR/powertuner/scripts/idle.sh" boot >> "$LOG_FILE" 2>&1 < /dev/null || true ) &
 fi
 
 if [ -x "$DAEMONS_DIR/btaudio/scripts/daemon.sh" ]; then
-    echo "[boot] Starting btaudio_daemon (async hook)..." >> "$LOG_FILE"
-    ( trap '' HUP; "$DAEMONS_DIR/btaudio/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 < /dev/null || true ) &
+    echo "[boot] Starting btaudio_daemon (async staggered)..." >> "$LOG_FILE"
+    ( trap '' HUP; sleep 1; "$DAEMONS_DIR/btaudio/scripts/daemon.sh" boot >> "$LOG_FILE" 2>&1 < /dev/null || true ) &
 fi
 
 if [ -x "$DAEMONS_DIR/tailscale/scripts/daemon.sh" ]; then

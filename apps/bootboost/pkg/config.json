@@ -1,0 +1,9 @@
+{
+    "label": "开机加速",
+    "icon": "icon.png",
+    "launch": "launch.sh",
+    "description": "安全关闭冗余原厂开机服务与修复等待，支持一键复原 / Reversible stock boot optimizations",
+    "brick_category": "tools",
+    "brick_splash": true,
+    "brick_order": 14
+}
