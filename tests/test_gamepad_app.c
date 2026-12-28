@@ -23,6 +23,7 @@ static char          m_menu_dump[512];
 /* ---- Mock BT HID backend ---- */
 int  bt_hid_start(const char *name) { (void)name; m_start_calls++; m_bt.state = BT_HID_READY; return 0; }
 void bt_hid_stop(void) { m_stop_calls++; m_bt.state = BT_HID_STOPPED; }
+void bt_hid_set_notify_fd(int fd) { (void)fd; }
 void bt_hid_status(BtHidStatus *out) { *out = m_bt; }
 void bt_hid_send_report(const PadHidPacket *pkt) {
     if (m_tx_count < 64) m_tx_log[m_tx_count] = *pkt;
@@ -69,6 +70,7 @@ void bp_keep_awake_release(const char *t) { (void)t; }
 int  bp_is_screen_off(void) { return m_screen_off; }
 void bp_screen_wake(void) { m_screen_off = 0; }
 int  bp_powerkey_get_fd(void) { return -1; }
+int  bp_powerkey_is_down(void) { return 0; }
 BpPowerKeyEvent bp_powerkey_poll(uint32_t t) { (void)t; return BP_PWRKEY_NONE; }
 void bp_poll_sys_status(BpSysStatus *o) { memset(o, 0, sizeof(*o)); o->bat_pct = 88; snprintf(o->clock_str, sizeof(o->clock_str), "12:00"); }
 int  bp_system_deep_sleep(void) { return 0; }

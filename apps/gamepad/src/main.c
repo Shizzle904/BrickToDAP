@@ -68,6 +68,16 @@ static struct {
     int ui_n, want_menu, fn_changed, fn_on, activity, redraw;
 } s_in;
 static int s_notify[2] = { -1, -1 };
+static int s_in_wake[2] = { -1, -1 };
+
+static void wake_input_thread(void) {
+#ifndef BRICK_GAMEPAD_NO_HW_INPUT
+    if (s_in_wake[1] >= 0) {
+        ssize_t r = write(s_in_wake[1], "", 1);
+        (void)r;
+    }
+#endif
+}
 
 /* Caller holds s_in_mu. Returns 1 if the main thread has something to handle. */
 static int input_pump(void) {
@@ -116,17 +126,27 @@ static void *input_thread(void *arg) {
 
     while (!s_in_quit) {
         pthread_mutex_lock(&s_in_mu);
-        struct pollfd pfd = { .fd = pad_hw_fd(), .events = POLLIN };
+        int js_fd = pad_hw_fd();
+        int fn_needed = (s_cfg.fn_mode != PAD_FN_NONE || s_cfg.dpad_mode == PAD_DPAD_FN_SWITCH);
         /* MENU hold/pulse and UI auto-repeat are timer driven, hence the shorter timeout only when active. */
         int timeout_ms;
         if (s_fsm.passthrough) {
-            timeout_ms = (s_fsm.menu_down || s_fsm.menu_pulse_until != 0) ? 16 : 100;
+            timeout_ms = (s_fsm.menu_down || s_fsm.menu_pulse_until != 0) ? 16 : (fn_needed ? 250 : -1);
         } else {
-            timeout_ms = (s_fsm.ui_held_dir >= 0) ? 30 : 120;
+            timeout_ms = (s_fsm.ui_held_dir >= 0) ? 30 : (fn_needed ? 400 : -1);
         }
         pthread_mutex_unlock(&s_in_mu);
 
-        (void)poll(&pfd, pfd.fd >= 0 ? 1 : 0, timeout_ms);
+        struct pollfd pfds[2];
+        int nfds = 0;
+        if (js_fd >= 0)        pfds[nfds++] = (struct pollfd){ .fd = js_fd,        .events = POLLIN };
+        int wake_idx = -1;
+        if (s_in_wake[0] >= 0) { wake_idx = nfds; pfds[nfds++] = (struct pollfd){ .fd = s_in_wake[0], .events = POLLIN }; }
+        (void)poll(pfds, (nfds_t)nfds, timeout_ms);
+        if (wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
+            uint8_t drain[32];
+            while (read(s_in_wake[0], drain, sizeof(drain)) > 0) {}
+        }
 
         pthread_mutex_lock(&s_in_mu);
         int notify = input_pump();
@@ -194,6 +214,7 @@ static int menu_handle(const BpInputEvent *ev, int *out_blank_now) {
             s_cfg = next;
             pad_cfg_save(NULL, &s_cfg);
             if (mode_changed) send_release_all();
+            wake_input_thread();
         }
     }
     return 0;
@@ -247,6 +268,21 @@ int main(int argc, char **argv) {
     (void)pad_hw_open();
 
     bp_keep_awake_acquire("gamepad");
+#ifndef BRICK_GAMEPAD_NO_HW_INPUT
+    if (pipe(s_notify) == 0) {
+        for (int i = 0; i < 2; i++) {
+            (void)fcntl(s_notify[i], F_SETFL, O_NONBLOCK);
+            (void)fcntl(s_notify[i], F_SETFD, FD_CLOEXEC);
+        }
+        bt_hid_set_notify_fd(s_notify[1]);
+    }
+    if (pipe(s_in_wake) == 0) {
+        for (int i = 0; i < 2; i++) {
+            (void)fcntl(s_in_wake[i], F_SETFL, O_NONBLOCK);
+            (void)fcntl(s_in_wake[i], F_SETFD, FD_CLOEXEC);
+        }
+    }
+#endif
     bt_hid_start(s_cfg.bt_name);
 
     BpSysStatus sys;
@@ -257,12 +293,6 @@ int main(int argc, char **argv) {
     int was_connected = 0;
 
 #ifndef BRICK_GAMEPAD_NO_HW_INPUT
-    if (pipe(s_notify) == 0) {
-        for (int i = 0; i < 2; i++) {
-            (void)fcntl(s_notify[i], F_SETFL, O_NONBLOCK);
-            (void)fcntl(s_notify[i], F_SETFD, FD_CLOEXEC);
-        }
-    }
     if (pthread_create(&s_in_thr, NULL, input_thread, NULL) != 0) running = 0;
     int input_started = running;
 #endif
@@ -292,7 +322,9 @@ int main(int argc, char **argv) {
         pthread_mutex_lock(&s_in_mu);
         int popup = s_menu.open || power.open || leave.open || s_in.want_menu;
         int passthrough = (s_bt.state == BT_HID_CONNECTED) && !popup;
+        int prev_passthrough = s_fsm.passthrough;
         pad_fsm_set_passthrough(&s_fsm, passthrough, now);
+        if (passthrough != prev_passthrough) wake_input_thread();
 
         /* 2. Power key handling (short press: safe /dev/disp blank while wireless pad stays live) */
         BpPowerKeyEvent pk = bp_powerkey_poll(now);
@@ -459,8 +491,20 @@ int main(int argc, char **argv) {
             if (bu_anim_take_pending()) dirty = 1;
         }
 
-        /* 7. Wait for queued input or the power key; key latency does not depend on this loop. */
-        int wait_ms = dirty ? 1 : 60;
+        /* 7. Wait for queued input, BT state changes, or the power key; key latency does not depend on this loop. */
+        int wait_ms;
+        if (dirty) {
+            wait_ms = 1;
+        } else if (toast || bp_powerkey_is_down()) {
+            wait_ms = 60;
+        } else if (bp_is_screen_off()) {
+            wait_ms = 4000;
+        } else {
+            uint32_t since_sys = now - last_sys;
+            wait_ms = (since_sys >= 4000u) ? 50 : (int)(4000u - since_sys);
+            if (wait_ms < 50) wait_ms = 50;
+            if (wait_ms > 4000) wait_ms = 4000;
+        }
 #ifdef BRICK_GAMEPAD_NO_HW_INPUT
         if (s_bt.state == BT_HID_CONNECTED) wait_ms = dirty ? 1 : 16;
 #endif
@@ -472,13 +516,19 @@ int main(int argc, char **argv) {
 
 #ifndef BRICK_GAMEPAD_NO_HW_INPUT
     s_in_quit = 1;
+    wake_input_thread();
     if (input_started) pthread_join(s_in_thr, NULL);
 #endif
     send_release_all();
     bi_powertuner_adapt(0, 0, 0);
+    bt_hid_set_notify_fd(-1);
     bt_hid_stop();
     pad_hw_close();
     bp_keep_awake_release("gamepad");
+    for (int i = 0; i < 2; i++) {
+        if (s_notify[i] >= 0) { close(s_notify[i]); s_notify[i] = -1; }
+        if (s_in_wake[i] >= 0) { close(s_in_wake[i]); s_in_wake[i] = -1; }
+    }
     bu_gfx_shutdown();
     bp_shutdown();
     if (poweroff) bp_system_poweroff();

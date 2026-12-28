@@ -259,16 +259,63 @@ static void run_system_tool(const char *abs1, const char *abs2, const char *name
     }
 }
 
-void bp_system_poweroff(void) {
+static void run_power_action(const char *abs1, const char *abs2, const char *name) {
+    static const char k_script[] =
+        "p=\"$1\"; a1=\"$2\"; a2=\"$3\"; nm=\"$4\"\n"
+        "i=0\n"
+        "while [ \"$i\" -lt 15 ] && kill -0 \"$p\" 2>/dev/null; do\n"
+        "    sleep 0.1 2>/dev/null || sleep 1\n"
+        "    i=$((i + 1))\n"
+        "done\n"
+        "killall -TERM bricktodap powertuner_daemon usbaudio_daemon btaudio_daemon brick_osd brick_idle tailscaled 2>/dev/null || true\n"
+        "i=0\n"
+        "while [ \"$i\" -lt 10 ]; do\n"
+        "    pidof bricktodap powertuner_daemon usbaudio_daemon btaudio_daemon brick_osd brick_idle tailscaled >/dev/null 2>&1 || break\n"
+        "    sleep 0.1 2>/dev/null || sleep 1\n"
+        "    i=$((i + 1))\n"
+        "done\n"
+        "killall -KILL bricktodap powertuner_daemon usbaudio_daemon btaudio_daemon brick_osd brick_idle tailscaled 2>/dev/null || true\n"
+        "sync\n"
+        "umount /mnt/SDCARD 2>/dev/null || mount -o remount,ro /mnt/SDCARD 2>/dev/null || true\n"
+        "[ -x \"$a1\" ] && exec \"$a1\"\n"
+        "[ -x \"$a2\" ] && exec \"$a2\"\n"
+        "exec \"$nm\"\n";
+
     bp_shutdown();
+    int flag_fd = open("/tmp/bricktodap_shutting_down", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (flag_fd >= 0) close(flag_fd);
     sync();
-    run_system_tool("/sbin/poweroff", "/bin/poweroff", "poweroff");
+
+    char pid_str[32];
+    snprintf(pid_str, sizeof(pid_str), "%ld", (long)getpid());
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        run_system_tool(abs1, abs2, name);
+        return;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        pid_t gpid = fork();
+        if (gpid == 0) {
+            for (int fd = 3; fd <= 64; fd++) close(fd);
+            int rc = chdir("/");
+            (void)rc;
+            execl("/bin/sh", "sh", "-c", k_script, "sh", pid_str, abs1, abs2, name, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+}
+
+void bp_system_poweroff(void) {
+    run_power_action("/sbin/poweroff", "/bin/poweroff", "poweroff");
 }
 
 void bp_system_reboot(void) {
-    bp_shutdown();
-    sync();
-    run_system_tool("/sbin/reboot", "/bin/reboot", "reboot");
+    run_power_action("/sbin/reboot", "/bin/reboot", "reboot");
 }
 
 int bp_system_deep_sleep(void) {

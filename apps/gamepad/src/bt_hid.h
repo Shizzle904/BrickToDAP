@@ -75,6 +75,7 @@ int bt_parse_paired_devices(const char *text, BtPairedHost *out, int max_n);
 /* Lifecycle & asynchronous HID server control */
 int  bt_hid_start(const char *bt_name);
 void bt_hid_stop(void);
+void bt_hid_set_notify_fd(int fd);
 void bt_hid_status(BtHidStatus *out);
 void bt_hid_send_report(const PadHidPacket *pkt);
 void bt_hid_set_discoverable(int on, int window_sec);

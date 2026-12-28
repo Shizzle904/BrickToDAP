@@ -256,6 +256,8 @@ typedef struct {
     dbus_bool_t     (*connection_send)(DBusConnection *, DBusMessage *, uint32_t *);
     void            (*connection_flush)(DBusConnection *);
     dbus_bool_t     (*connection_read_write_dispatch)(DBusConnection *, int);
+    dbus_bool_t     (*connection_get_unix_fd)(DBusConnection *, int *);
+    int             (*connection_get_dispatch_status)(DBusConnection *);
     DBusMessage    *(*message_new_method_call)(const char *, const char *, const char *, const char *);
     DBusMessage    *(*message_new_method_return)(DBusMessage *);
     void            (*message_unref)(DBusMessage *);
@@ -299,6 +301,9 @@ static int dbus_api_load(void) {
     LOAD_SYM(message_iter_open_container,          "dbus_message_iter_open_container");
     LOAD_SYM(message_iter_close_container,         "dbus_message_iter_close_container");
 #undef LOAD_SYM
+    /* Optional: enables event-driven poll() instead of periodic polling. */
+    *(void **)(&s_dbus.connection_get_unix_fd) = dlsym(s_dbus.dl, "dbus_connection_get_unix_fd");
+    *(void **)(&s_dbus.connection_get_dispatch_status) = dlsym(s_dbus.dl, "dbus_connection_get_dispatch_status");
     return 0;
 }
 
@@ -468,6 +473,7 @@ static struct {
     int             running;
     int             quit;
     int             wake_pipe[2];
+    int             notify_fd;
     char            bt_name[32];
     int             tx_fd;   /* Interrupt channel published to bt_hid_send_report, -1 = none */
 
@@ -484,6 +490,7 @@ static struct {
 } s_srv = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
     .wake_pipe = { -1, -1 },
+    .notify_fd = -1,
     .tx_fd = -1
 };
 
@@ -491,6 +498,16 @@ static void wake_server(void) {
     if (s_srv.wake_pipe[1] >= 0) {
         uint8_t b = 1;
         ssize_t r = write(s_srv.wake_pipe[1], &b, 1);
+        (void)r;
+    }
+}
+
+static void notify_ui(void) {
+    pthread_mutex_lock(&s_srv.mu);
+    int fd = s_srv.notify_fd;
+    pthread_mutex_unlock(&s_srv.mu);
+    if (fd >= 0) {
+        ssize_t r = write(fd, "", 1);
         (void)r;
     }
 }
@@ -559,6 +576,7 @@ static void refresh_paired_locked_outside(void) {
     memcpy(s_srv.st.paired, list, sizeof(list));
     s_srv.st.paired_count = n;
     pthread_mutex_unlock(&s_srv.mu);
+    notify_ui();
 }
 
 static void trust_and_lookup_host(const char *mac, char *name_out, size_t name_cap) {
@@ -638,6 +656,7 @@ static void close_client(int *ctrl_fd, int *intr_fd) {
         s_srv.st.state = s_srv.st.discoverable ? BT_HID_PAIRING : BT_HID_READY;
     }
     pthread_mutex_unlock(&s_srv.mu);
+    notify_ui();
 }
 
 static time_t mono_sec(void) {
@@ -656,10 +675,12 @@ static void *server_thread(void *arg) {
         s_srv.st.state = BT_HID_FAILED;
         s_srv.st.error_code = rc;
         pthread_mutex_unlock(&s_srv.mu);
+        notify_ui();
         return NULL;
     }
 
     DBusConnection *dbus_conn = NULL;
+    int dbus_fd = -1;
     if (dbus_api_load() == 0) {
         DbusErrBuf err;
         s_dbus.error_init(&err);
@@ -669,6 +690,8 @@ static void *server_thread(void *arg) {
             if (dbus_register_hid_and_agent(dbus_conn, s_srv.bt_name) != 0) {
                 s_dbus.connection_unref(dbus_conn);
                 dbus_conn = NULL;
+            } else if (s_dbus.connection_get_unix_fd) {
+                if (!s_dbus.connection_get_unix_fd(dbus_conn, &dbus_fd)) dbus_fd = -1;
             }
         }
     }
@@ -684,6 +707,7 @@ static void *server_thread(void *arg) {
         s_srv.st.state = BT_HID_FAILED;
         s_srv.st.error_code = 10; /* PSM 17/19 bind failed */
         pthread_mutex_unlock(&s_srv.mu);
+        notify_ui();
         return NULL;
     }
 
@@ -691,6 +715,7 @@ static void *server_thread(void *arg) {
     pthread_mutex_lock(&s_srv.mu);
     s_srv.st.state = BT_HID_READY;
     pthread_mutex_unlock(&s_srv.mu);
+    notify_ui();
 
     int cli_ctrl = -1, cli_intr = -1;
     time_t discov_until = 0;
@@ -706,6 +731,7 @@ static void *server_thread(void *arg) {
         s_srv.cmd = CMD_NONE;
 
         /* Update discoverable countdown */
+        int discov_notify = 0;
         if (discov_until > 0) {
             time_t now = mono_sec();
             if (now >= discov_until) {
@@ -714,11 +740,17 @@ static void *server_thread(void *arg) {
                 s_srv.st.discoverable_left_s = 0;
                 if (s_srv.st.state == BT_HID_PAIRING) s_srv.st.state = BT_HID_READY;
                 want_cmd = CMD_DISCOVERABLE_OFF;
+                discov_notify = 1;
             } else {
-                s_srv.st.discoverable_left_s = (int)(discov_until - now);
+                int new_left = (int)(discov_until - now);
+                if (new_left != s_srv.st.discoverable_left_s) {
+                    s_srv.st.discoverable_left_s = new_left;
+                    discov_notify = 1;
+                }
             }
         }
         pthread_mutex_unlock(&s_srv.mu);
+        if (discov_notify) notify_ui();
         if (quit) break;
 
         if (want_cmd == CMD_DISCOVERABLE_ON) {
@@ -731,6 +763,7 @@ static void *server_thread(void *arg) {
             s_srv.st.discoverable_left_s = win;
             if (s_srv.st.state == BT_HID_READY) s_srv.st.state = BT_HID_PAIRING;
             pthread_mutex_unlock(&s_srv.mu);
+            notify_ui();
         } else if (want_cmd == CMD_DISCOVERABLE_OFF) {
             (void)run_shell_rc("sh ./btpad.sh discoverable off >>/tmp/brick_gamepad_bt.log 2>&1");
             discov_until = 0;
@@ -739,6 +772,7 @@ static void *server_thread(void *arg) {
             s_srv.st.discoverable_left_s = 0;
             if (s_srv.st.state == BT_HID_PAIRING) s_srv.st.state = BT_HID_READY;
             pthread_mutex_unlock(&s_srv.mu);
+            notify_ui();
         } else if (want_cmd == CMD_DISCONNECT) {
             close_client(&cli_ctrl, &cli_intr);
             (void)run_shell_rc("sh ./btpad.sh disconnect >>/tmp/brick_gamepad_bt.log 2>&1");
@@ -755,6 +789,7 @@ static void *server_thread(void *arg) {
             s_srv.st.state = BT_HID_CONNECTING;
             snprintf(s_srv.st.host_mac, sizeof(s_srv.st.host_mac), "%s", want_mac);
             pthread_mutex_unlock(&s_srv.mu);
+            notify_ui();
 
             int cfd = l2cap_connect_psm(want_mac, L2CAP_PSM_HID_CTRL);
             int ifd = (cfd >= 0) ? l2cap_connect_psm(want_mac, L2CAP_PSM_HID_INTR) : -1;
@@ -782,6 +817,7 @@ static void *server_thread(void *arg) {
             s_srv.st.discoverable = 0;
             s_srv.st.discoverable_left_s = 0;
             pthread_mutex_unlock(&s_srv.mu);
+            notify_ui();
 
             /* Inquiry/page scans steal air time from the live link, so end the pairing window. */
             if (discov_until > 0) {
@@ -793,6 +829,7 @@ static void *server_thread(void *arg) {
             pthread_mutex_lock(&s_srv.mu);
             if (cli_intr >= 0) snprintf(s_srv.st.host_name, sizeof(s_srv.st.host_name), "%s", hname);
             pthread_mutex_unlock(&s_srv.mu);
+            notify_ui();
         }
 
         /* Retry reports that hit a congested link (the normal path sends from the caller). */
@@ -805,6 +842,11 @@ static void *server_thread(void *arg) {
 
         if (dbus_conn) {
             s_dbus.connection_read_write_dispatch(dbus_conn, 0);
+            if (s_dbus.connection_get_dispatch_status) {
+                for (int di = 0; di < 16 && s_dbus.connection_get_dispatch_status(dbus_conn) == 0; di++) {
+                    s_dbus.connection_read_write_dispatch(dbus_conn, 0);
+                }
+            }
         }
 
         int have_dirty = 0;
@@ -812,14 +854,24 @@ static void *server_thread(void *arg) {
         have_dirty = (cli_intr >= 0) && (s_srv.dirty_rpt[0] || s_srv.dirty_rpt[1] || s_srv.dirty_rpt[2]);
         pthread_mutex_unlock(&s_srv.mu);
 
-        struct pollfd pfds[5];
+        struct pollfd pfds[6];
         pfds[0] = (struct pollfd){ .fd = s_srv.wake_pipe[0], .events = POLLIN };
         pfds[1] = (struct pollfd){ .fd = srv_ctrl,           .events = POLLIN };
         pfds[2] = (struct pollfd){ .fd = srv_intr,           .events = POLLIN };
         pfds[3] = (struct pollfd){ .fd = cli_ctrl,           .events = cli_ctrl >= 0 ? POLLIN : 0 };
         pfds[4] = (struct pollfd){ .fd = cli_intr,           .events = cli_intr >= 0 ? (POLLIN | (have_dirty ? POLLOUT : 0)) : 0 };
+        pfds[5] = (struct pollfd){ .fd = dbus_fd,            .events = dbus_fd >= 0 ? POLLIN : 0 };
 
-        int prc = poll(pfds, 5, 50);
+        int poll_ms;
+        if (dbus_conn && dbus_fd < 0) {
+            poll_ms = discov_until > 0 ? 200 : 500;
+        } else if (discov_until > 0) {
+            poll_ms = 1000;
+        } else {
+            poll_ms = -1;
+        }
+
+        int prc = poll(pfds, 6, poll_ms);
         if (prc <= 0) continue;
 
         if (pfds[0].revents & POLLIN) {
@@ -958,6 +1010,12 @@ void bt_hid_stop(void) {
     }
     if (s_srv.wake_pipe[0] >= 0) { close(s_srv.wake_pipe[0]); s_srv.wake_pipe[0] = -1; }
     if (s_srv.wake_pipe[1] >= 0) { close(s_srv.wake_pipe[1]); s_srv.wake_pipe[1] = -1; }
+}
+
+void bt_hid_set_notify_fd(int fd) {
+    pthread_mutex_lock(&s_srv.mu);
+    s_srv.notify_fd = fd;
+    pthread_mutex_unlock(&s_srv.mu);
 }
 
 void bt_hid_status(BtHidStatus *out) {

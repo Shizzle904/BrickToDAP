@@ -90,6 +90,11 @@ SYS_DIR="/mnt/SDCARD/System/bricktodap"
 BIN="$SYS_DIR/bricktodap"
 CHK="$SYS_DIR/brick_boot_check"
 
+if [ -f /tmp/bricktodap_shutting_down ]; then
+    sleep 30
+    exit 0
+fi
+
 if [ -f /tmp/bricktodap_stock_mode ]; then
     killall brick_osd brick_idle 2>/dev/null; killall -CONT trimui_osdd 2>/dev/null || true
     [ -x "$STOCK" ] && exec "$STOCK" "$@"
@@ -165,6 +170,10 @@ done
 killall -STOP trimui_scened 2>/dev/null || true
 "$BIN" >> /tmp/bricktodap.log 2>&1
 RC=$?
+if [ -f /tmp/bricktodap_shutting_down ]; then
+    sleep 30
+    exit 0
+fi
 while read -r pid; do
     [ -n "$pid" ] && kill -CONT "$pid" 2>/dev/null
 done < "$STOPPED"
