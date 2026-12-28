@@ -2288,6 +2288,8 @@ static void reload_local_tracks_after_delete(int work_id) {
     refresh_local_cache();
 }
 
+static void handle_press(int bt);
+
 /* Power key menu and sleep timer. In the background there is no SDL video, js0 or LED claim,
  * and the sound card stays closed: the next resume re-opens it. Returns after wake. */
 static void kikoeru_deep_sleep(void) {
@@ -2313,6 +2315,9 @@ static void kikoeru_deep_sleep(void) {
         apply_usb_audio_route(1);
         show_toast(rc == 0 ? TR("已从深度休眠唤醒", "Woke from Deep Sleep")
                            : TR("未能进入深度休眠", "Deep sleep failed"));
+        /* The FN lever did not move, so no change event will come: without this the keys stay
+         * locked behind a screen that was just brought back to full brightness. */
+        if (bp_input_fn_state()) handle_press(BT_FN);
     }
     g_ui_dirty = 1;
 }
