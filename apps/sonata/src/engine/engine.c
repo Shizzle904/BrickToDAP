@@ -80,6 +80,13 @@ void engine_audio_cb(void *ud, Uint8 *stream, int len) {
     unsigned int native_dsd_fmt = g_eng.out_native_dsd_fmt;
     int rate = g_eng.out_rate;
     int cap = g_eng.ring_cap_frames;
+    /* Paused and faded out: plain silence and nothing else, as cheap as a paused device. */
+    if (g_eng.paused && !g_eng.audio_reopening && g_eng.fade.g <= 0.0f && native_dsd_fmt == 0u) {
+        g_eng.dbg_last_us = 0;
+        pthread_mutex_unlock(&g_eng.mu);
+        memset(stream, 0, (size_t)len);
+        return;
+    }
     int want = (bpf > 0) ? (len / bpf) : 0;
     float *cb_f32 = g_eng.cb_f32_buf;
     int cb_cap = g_eng.cb_f32_cap;
