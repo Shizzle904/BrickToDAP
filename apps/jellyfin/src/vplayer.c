@@ -218,7 +218,8 @@ static void audio_cb(void *userdata, Uint8 *stream, int len) {
 
     pthread_mutex_lock(&mu);
     int muting = paused || s_mute;
-    int left = muting ? ba_fade_frames_left(&s_fade, g_vp_arate) : need;
+    /* Bluetooth is not faded: its own latency hides the ramp, so it stops at once. */
+    int left = muting ? (bt_dev ? 0 : ba_fade_frames_left(&s_fade, g_vp_arate)) : need;
     if (!active || stop_flag || !first_shown || (muting && left == 0)) {
         memset(out, 0, (size_t)len);
         s_fade.g = 0.0f;
@@ -241,7 +242,8 @@ static void audio_cb(void *userdata, Uint8 *stream, int len) {
         aframes_play += take;
         last_audio_cb_mono = mono_now();
         pthread_cond_signal(&cv_aspace);
-        ba_fade_run_s16(&s_fade, out, take, muting ? 0.0f : 1.0f, g_vp_arate);
+        if (bt_dev) s_fade.g = 0.0f;
+        else ba_fade_run_s16(&s_fade, out, take, muting ? 0.0f : 1.0f, g_vp_arate);
     }
     if (take < need && (!muting || take == 0)) s_fade.g = 0.0f;
     if (take < need) {

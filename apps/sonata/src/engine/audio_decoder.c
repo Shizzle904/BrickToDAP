@@ -718,7 +718,7 @@ static int decode_track(int gen, int *io_pos, double seek, int exact, int fresh,
         sk.tb = fc->streams[si]->time_base;
         sk.rate = swr_out_rate;
     }
-    if (exact || fresh) {
+    if (exact || (fresh && !g_eng.bt_dev)) {
         /* Start of a re-render, skip or seek: fade in (before any DSD modulation). */
         sk.fade_len = swr_out_rate * (exact ? TUBE_FADE_IN_MS : BA_FADE_MS) / 1000;
         if (sk.fade_len < 1) sk.fade_len = 1;

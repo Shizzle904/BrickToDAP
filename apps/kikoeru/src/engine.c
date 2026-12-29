@@ -1348,8 +1348,8 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
             rd_pos += n;
         }
     }
-    if (active_native_dsd || (cur_valid && cur.is_dop)) {
-        s_fade.g = 0.0f;                        /* bit streams are never scaled */
+    if (active_native_dsd || bt_dev || (cur_valid && cur.is_dop)) {
+        s_fade.g = 0.0f;        /* bit streams are never scaled; Bluetooth stops at once */
     } else {
         int muting = paused || audio_reopening;
         if (n > 0) ba_fade_run_f32(&s_fade, cb_f32_buf, n, muting ? 0.0f : 1.0f, cur_rate_cb);
@@ -2045,7 +2045,7 @@ static int decode_track(int gen, int idx, double seek, int fresh) {
             }
             int fx_n = fx_render(&fxt, (float *)(void *)pcm_buf, (int)frames);
             /* a skip or seek fades in (in PCM, before any DSD modulation) */
-            if (fresh && fx_n > 0) ba_fade_run_f32(&fade_in, (float *)(void *)pcm_buf, fx_n, 1.0f, ff_rate);
+            if (fresh && !bt_dev && fx_n > 0) ba_fade_run_f32(&fade_in, (float *)(void *)pcm_buf, fx_n, 1.0f, ff_rate);
             if (fx_n <= 0) {
                 /* all of it was tube latency */
             } else if (os) {
@@ -2247,7 +2247,7 @@ static void *decoder_main(void *arg) {
 static int ring_drop_locked(void) {
     static float tail[2 * (384000 * BA_FADE_MS / 1000)];
     int keep = 0;
-    if (!paused && !audio_reopening && ring_buf && cur_valid && out_native_dsd_fmt == 0u &&
+    if (!paused && !audio_reopening && !bt_dev && ring_buf && cur_valid && out_native_dsd_fmt == 0u &&
         !cur.is_dop && !cur.is_native_dsd) {
         keep = (int)((int64_t)out_rate * BA_FADE_MS / 1000);
         if (keep > (int)(sizeof(tail) / RING_BPF)) keep = (int)(sizeof(tail) / RING_BPF);
@@ -2750,7 +2750,7 @@ void engine_seek_to(double target_sec) {
                 int64_t avail = wr_pos - rd_pos;
                 if (delta_frames >= 0 && nmarks == 0 && delta_frames < avail - 4096) {
                     int64_t fade = (int64_t)out_rate * BA_FADE_MS / 1000;
-                    if (!paused && !cur.is_dop && !cur.is_native_dsd && fade <= delta_frames) {
+                    if (!paused && !bt_dev && !cur.is_dop && !cur.is_native_dsd && fade <= delta_frames) {
                         /* blend the old position into the new one */
                         for (int64_t i = 0; i < fade; i++) {
                             float a = (float)(i + 1) / (float)(fade + 1), from[2], to[2];

@@ -183,8 +183,8 @@ void engine_audio_cb(void *ud, Uint8 *stream, int len) {
         if (stop_hit) break;
     }
 
-    if (native_dsd_fmt != 0u || (g_eng.cur_valid && g_eng.cur.is_dop)) {
-        g_eng.fade.g = 0.0f;                        /* bit streams are never scaled */
+    if (native_dsd_fmt != 0u || g_eng.bt_dev || (g_eng.cur_valid && g_eng.cur.is_dop)) {
+        g_eng.fade.g = 0.0f;        /* bit streams are never scaled; Bluetooth stops at once */
     } else {
         int muting = g_eng.paused || g_eng.audio_reopening;
         if (n > 0) ba_fade_run_f32(&g_eng.fade, cb_f32, n, muting ? 0.0f : 1.0f, rate);
@@ -281,7 +281,7 @@ int engine_next_pos_locked(int pos) {
 
 /* Frames of the old audio a skip or seek may still play while they fade out. */
 static int64_t tail_frames_locked(void) {
-    if (g_eng.paused || g_eng.audio_reopening || !g_eng.ring_buf || !g_eng.cur_valid ||
+    if (g_eng.paused || g_eng.audio_reopening || g_eng.bt_dev || !g_eng.ring_buf || !g_eng.cur_valid ||
         g_eng.out_native_dsd_fmt != 0u || g_eng.cur.is_dop || g_eng.cur.is_native_dsd) return 0;
     int64_t keep = (int64_t)g_eng.out_rate * BA_FADE_MS / 1000;
     if (keep > g_eng.wr_pos - g_eng.rd_pos) keep = g_eng.wr_pos - g_eng.rd_pos;
