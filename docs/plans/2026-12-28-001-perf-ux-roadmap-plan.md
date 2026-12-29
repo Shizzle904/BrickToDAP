@@ -146,24 +146,27 @@
 
 ### P2.2 Kikoeru & Jellyfin 传输层重构（`http.c`）
 
-- **现状核实**：`apps/jellyfin/src/http.c` 已具备 `g_http_abort`（L48）、2× 指数扩容（L493）与 206 `Content-Range` 校验（L1815）；`apps/kikoeru/src/http.c` 缺少这三项，且 `sr_fill()`（L391）仍是精确 `realloc(sr->buf, sr->len + n)`。双端均硬编码 `Connection: close`，均未启用 `gzip`，下载 `fopen` 默认 4 KB 缓冲直写 FAT32。
+- **现状核实**：`apps/jellyfin/src/http.c` 已具备 `g_http_abort`（L48）、2× 指数扩容（L493）、206 `Content-Range` 校验（L1815）与 `303`/interim `1xx` 处理；`apps/kikoeru/src/http.c` 缺少这些项，且 `sr_fill()`（L391）仍是精确 `realloc(sr->buf, sr->len + n)`。双端均硬编码 `Connection: close`，均未启用 `gzip`，下载 `fopen` 默认 4 KB 缓冲直写 FAT32，且跨域重定向链 `A → B → A` 未恢复原始认证头。
 - **待改项**：
-  1. 双端实现轻量 **同源 HTTP/1.1 Keep-Alive 连接复用池**（含失效自动重连）；
-  2. 将 `g_http_abort`、2× 指数扩容与 206 `Content-Range` 校验同步补齐至 `kikoeru/src/http.c`；
-  3. 双端接入系统已链接的 `zlib` 支持 `Accept-Encoding: gzip` 解压；
-  4. 下载落盘使用 `setvbuf` 设 256 KB 缓冲合并写 FAT32，降低小块写放大。
+  1. 双端实现轻量 **同源 HTTP/1.1 Keep-Alive 连接复用池**（含失效自动重连，`#31` T01）；
+  2. 将 `g_http_abort` + **全阶段总 Deadline（`#31` T04）**、2× 指数扩容（`#31` T02）、**206 `Content-Range` 起点校验（`#24`）**，以及 **`303 See Other` 重定向与最多 8 次 interim `1xx` 响应处理（`#26`）** 同步补齐至 `kikoeru/src/http.c`；
+  3. 双端接入系统已链接的 `zlib` 支持 `Accept-Encoding: gzip` 解压（`#31` T03）；
+  4. 下载落盘使用 `setvbuf` 设 256 KB 缓冲合并写 FAT32，降低小块写放大（`#31` T05）；
+  5. **跨域重定向恢复原始认证头（`#28`）**：双端 `http.c` 在 `A → B → A` 跨域重定向链中保存原始 origin 与初始认证头/Token，跨域时剥离、回到原 origin 时恢复。
 - **已搁置（用户确认）**：`https://`（TLS）支持暂缓（当前双端均未配置 HTTPS）。
 
 ### P2.3 Kikoeru 流媒体、下载与专属体验
 
 - **弱网流媒体修复**（`apps/kikoeru/src/engine.c`）
-  - **修复半路断流假 EOF 真 Bug**：`engine.c:2122` 在已出声后非零退出仍返回 `1`（误判正常播完直接跳下一首）；改为未接近曲尾且非零退出时返回可恢复断流码，带**当前已播精确时间戳**自动退避续播（最多重试 2–3 次）；
-  - ffmpeg 拉流补齐 `-rw_timeout 10000000`（10 s）；
-  - 结合 `http.c` 的 `abort` 标志让取消预取线程 `pthread_join`（L1179）快速退出，不再卡死解码线程。
+  - **修复半路断流假 EOF 真 Bug**：`engine.c:2122` 在已出声后非零退出仍返回 `1`（误判正常播完直接跳下一首）；改为未接近曲尾且非零退出时返回可恢复断流码，带**当前已播精确时间戳**自动退避续播（最多重试 2–3 次，`#31` S02）；
+  - ffmpeg 拉流补齐 `-rw_timeout 10000000`（10 s，`#31` S01）；
+  - 结合 `http.c` 的 `abort` 标志让取消预取线程 `pthread_join`（L1179）快速退出，不再卡死解码线程（`#31` S04）；
+  - **预取缓存池保留当前曲目索引（`#31` S03）**：支持在预取缓存池纳入/保留当前播放曲目，避免同曲回退或重放时重复拉流和重启 ffmpeg。
 - **下载队列优化**（`apps/kikoeru/src/download.c`）
-  - 将 `dl_init()` 内的同步 `scan_all_works_internal(1)` 迁入后台线程；
-  - worker 等待登录 Token / 网络就绪后再启动持久化队列（离线态暂停队列）；
-  - 网络瞬断增加指数退避自动重试（如 2 s / 5 s / 15 s），并合并批量元数据落盘减少 FAT32 写入。
+  - 将 `dl_init()` 内的同步 `scan_all_works_internal(1)` 迁入后台线程（`#31` S08）；
+  - worker 等待登录 Token / 网络就绪后再启动持久化队列（离线态暂停队列，`#31` S05）；
+  - 网络瞬断增加指数退避自动重试（如 2 s / 5 s / 15 s，`#31` S06），并合并批量元数据落盘减少 FAT32 写入（`#31` S07）；
+  - **修复下载队列压缩后运行中任务下标失效（`#25`）**：`run_single_job()` 与 `ProgressCtx` 改为按稳定 `job_id` 查找槽位，防止 `dl_clear_finished_jobs` / `prune_finished_jobs_locked` 前移数组导致进度/状态写错槽位。
 - **交互增强与主封面缓存（含 SD 卡寿命保护）**（`apps/kikoeru/src/main.c`）
   - 新增 **关键词 / RJ 号 / 社团 / 声优标签搜索**、**本地工作目录外挂 `.lrc/.vtt` 字幕自动识别**、**±10 s / ±30 s 快捷跳转**；
   - 主封面增加磁盘缓存时**必须加入 SD 卡读写与寿命保护限制**：写入前缩放/压缩并限制单文件体积上限；列表快速翻页做防抖（仅稳定停留或进入详情页后落盘，避免滑过即写）；命中缓存零重写/不频繁刷 mtime；淘汰采用高低水位滞回清理并严格节流 `prune` 频率，减少 FAT32 擦写与目录扫描。
@@ -179,10 +182,21 @@
   - 登录/设置页支持一键切换，连接当前地址失败时自动提示切换备用地址。
 - **离线缓存清理**：新增海报/离线缓存占用统计可视化与一键清理入口。
 - **不做项（用户确认）**：跳过 **倍速播放** 与 **跳过片头**。
+- **备忘**：`#29` 附带发现的直连音轨/字幕选择与 720p 档非标准尺寸已记入待办备忘；Cedar 硬解方案（`#29`/`#30`）归入 P3.7 独立专项。
+
+### P2.5 蓝牙音频音量控制与启动回连止血（`#23`）
+
+- **关联**：对应 P1 遗留观察项“Kikoeru 蓝牙音量偶发调不动”与 Gitea `#23`（均指向 `daemons/btaudio/src/daemon.c`）。
+- **待改项**：
+  - `alsa_mx_find_a2dp_elem()` 与 `apply_bt_volume_to_pcm()` 改为按当前 `pcm_path`/耳机 MAC 匹配 mixer control，不再盲选第一个 A2DP control；
+  - `apply_bt_volume_to_pcm()` 返回成功/失败结果，仅在写入成功时调用 `bt_vol_wrote()`，避免静默吞错；
+  - `alsa_mx_get_vol()` 在 mixer 未打开时补充 `bluealsa-cli` 读回兜底；
+  - 启动回连增加 BlueALSA/hook 就绪等待与有限次退避重试（替代单次 `max_attempts=1`）。
+- **边界备注**：多耳机无缝快切与电量显示仍归 P3.5；蓝牙 Sink 接收模式绝对音量属 `#9` 已知缺口，另行区分。
 
 ### P2 分批实施顺序（待 P1 合并后执行）
 
-1. **第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器）**：双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 + Kikoeru 补齐 `abort`/2×扩容/206 校验；Kikoeru `engine.c` 断流续播/`-rw_timeout`/异步取消预取 + `download.c` 后台扫盘/等登录/退避重试；Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切。
+1. **第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器 + 蓝牙音量/回连止血）**：双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 / 跨域认证头恢复（`#28`）+ Kikoeru 补齐 `abort` 与总 Deadline（`#31` T04）/ 2× 扩容 / 206 `Content-Range` 校验（`#24`）/ `303` 与 interim `1xx` 处理（`#26`）；Kikoeru `engine.c` 断流续播 / `-rw_timeout` / 异步取消预取 / 预取池保留当前曲目（`#31` S03）+ `download.c` 后台扫盘 / 等登录 / 退避重试 / 按 `job_id` 修复压缩下标失效（`#25`）；Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切；`daemons/btaudio/src/daemon.c` 音量控制与启动回连止血（`#23`）。
 2. **第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按内容哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测 + 长句跑马灯与紧凑皮肤双语排版（清掉 `docs/TODO.md`）。
 3. **第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
 
@@ -225,7 +239,7 @@
 ### P3.5 蓝牙多设备快切与耳机电量显示
 - 通过 HFP AT 指令或 GATT Battery Service 解析已连耳机/音箱电量并在状态栏与 OSD 展示；
 - 支持已配对列表内一键无缝切换目标耳机（先优雅断开旧设备再触发连接，自动恢复播控）；
-- 连接意外中断时启用短周期智能退避重连，避免无休止高频扫描耗电。
+- 连接意外中断时启用短周期智能退避重连，避免无休止高频扫描耗电（与 `#23` 后续非手动断连长期退避策略及多副耳机真机覆盖归并推进）。
 
 ### P3.6 听音仪式感与系统运维工具
 - **睡眠定时渐弱 + 自动深睡**：定时器最后 30 秒平滑淡出音量，归零后自动暂停并联动触发 S3 深度休眠，防止半夜醒来设备已耗尽电量。
@@ -233,6 +247,9 @@
 - **存储与缓存管家（SettingsUI 新页）**：可视化汇总 Sonata 缩略图缓存、Kikoeru/Jellyfin 海报与临时音频缓存、日志与 `.bak-*` 旧备份占用，支持分项一键清理释放 FAT32 空间。
 - **一键导出脱敏诊断包**：自动收集系统版本、守护进程状态、崩溃日志与关键配置（**强制自动脱敏密码/Token/内网地址**）打包至 SD 卡固定目录，方便反馈排障。
 - **安装脚本帧缓冲进度反馈**：在 `shared/scripts/install_bricktodap.sh` 执行期间向屏幕输出清晰阶段进度与提示，告别黑屏盲等重启。
+
+### P3.7 Jellyfin Cedar 硬件解码探索（`#29` / `#30`）
+- 分阶段路径：真机 FFmpeg/Cedar/V4L2 与 vendor library 能力探测 → 补齐 `JfItem` 视频 codec/profile/pixel format 元数据（含离线 `meta.json` 持久化）→ Cedar H.264 硬件解码接入 + 强制保留软件解码 fallback → 许可梳理与真机 CPU/丢帧/音画同步验收（HEVC/10-bit/AV1/零拷贝后置）。
 
 ---
 
