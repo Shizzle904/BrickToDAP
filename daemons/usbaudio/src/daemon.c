@@ -276,6 +276,27 @@ static int is_usbdsd_lock_active(void) {
     return 0;
 }
 
+/* Is a USB audio device physically there? The interfaces stay in sysfs while a player has
+ * detached snd-usb-audio for Native DSD, and vanish when the DAC is pulled out. */
+static int usb_audio_device_present(void) {
+    DIR *dir = opendir("/sys/bus/usb/devices");
+    if (!dir) return 1; /* cannot tell: keep trusting the player's lock */
+    int found = 0;
+    struct dirent *de;
+    while (!found && (de = readdir(dir)) != NULL) {
+        if (!strchr(de->d_name, ':')) continue; /* interfaces only */
+        char path[320];
+        snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/bInterfaceClass", de->d_name);
+        FILE *fp = fopen(path, "r");
+        if (!fp) continue;
+        char cls[8] = "";
+        if (fgets(cls, (int)sizeof(cls), fp) && strncmp(cls, "01", 2) == 0) found = 1;
+        fclose(fp);
+    }
+    closedir(dir);
+    return found;
+}
+
 static void osd_show_volume(int vol) {
     if (access("/tmp/trimui_osd", W_OK) != 0) return;
     FILE *fp = fopen("/tmp/trimui_osd/osd_toast_msg", "w");
@@ -1291,8 +1312,9 @@ int main(int argc, char **argv) {
             }
 
             card_idx = find_usb_card_index();
-            usbdsd_active = (card_idx < 0 && last_card >= 0 && is_usbdsd_lock_active());
-            if (!usbdsd_active && is_usbdsd_lock_active()) usbdsd_active = 1;
+            /* The lock alone would keep a pulled-out DAC "connected" for as long as the player
+             * holds it, and the player only learns of the unplug from us. */
+            usbdsd_active = is_usbdsd_lock_active() && (card_idx >= 0 || usb_audio_device_present());
 
         /* Unified audio route arbitration (usb > bt > builtin; honors manual_override when valid) */
         int bt_rc = bi_bt_state_read(&bt_st, &bt_cache);
