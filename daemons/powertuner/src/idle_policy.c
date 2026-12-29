@@ -88,3 +88,14 @@ int keymon_wd_tick(KeymonWatchdog *w, int alive, int paused, int64_t now_ms) {
     w->restarts++;
     return 1;
 }
+
+int keymon_stall_tick(KeymonStall *s, long pid, int64_t now_ms, int64_t limit_ms) {
+    if (pid <= 0 || pid != s->pid) {
+        s->pid = pid > 0 ? pid : 0;
+        s->since_ms = now_ms;
+        return 0;
+    }
+    if (now_ms - s->since_ms < limit_ms) return 0;
+    s->since_ms = now_ms;
+    return 1;
+}

@@ -265,7 +265,7 @@ host-tests:
 	@echo "[HOST_CC] tests/test_idle_policy.c -> $(OUT_DIR)/tests/test_idle_policy"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src -Ilibs/brick_platform/include \
-		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c libs/brick_platform/src/bp_idle_conf.c \
+		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c daemons/powertuner/src/keymon_health.c libs/brick_platform/src/bp_idle_conf.c \
 		-o $(OUT_DIR)/tests/test_idle_policy
 	@$(OUT_DIR)/tests/test_idle_policy
 	@echo "[HOST_CC] tests/test_adaptive_daemon.c -> $(OUT_DIR)/tests/test_adaptive_daemon"

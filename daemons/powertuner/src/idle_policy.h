@@ -46,4 +46,14 @@ typedef struct {
 void       keymon_wd_init(KeymonWatchdog *w);
 int        keymon_wd_tick(KeymonWatchdog *w, int alive, int paused, int64_t now_ms);
 
+/* Something that should be short-lived (a helper keymon waits on, keymon being stopped). */
+typedef struct {
+    long    pid;
+    int64_t since_ms;
+} KeymonStall;
+
+/* 1 once the same pid has been passed for limit_ms (and again after another limit_ms);
+ * pid 0 forgets it. */
+int        keymon_stall_tick(KeymonStall *s, long pid, int64_t now_ms, int64_t limit_ms);
+
 #endif

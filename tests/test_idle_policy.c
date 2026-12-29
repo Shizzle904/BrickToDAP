@@ -5,8 +5,53 @@
 #include <stdlib.h>
 #include "brick_platform.h"
 #include "idle_policy.h"
+#include "keymon_health.h"
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define MIN(n) ((int64_t)(n) * 60000)
+
+/* a child of this process standing in for what keymon starts */
+static pid_t spawn_sh(const char *script, const char *arg0) {
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", script, arg0, (char *)NULL);
+        _exit(127);
+    }
+    usleep(200000);
+    return pid;
+}
+
+static void test_keymon_health(void) {
+    KeymonStall st = { 0, 0 };
+    assert(keymon_stall_tick(&st, 41, 1000, 8000) == 0);
+    assert(keymon_stall_tick(&st, 41, 8999, 8000) == 0);
+    assert(keymon_stall_tick(&st, 41, 9000, 8000) == 1);
+    assert(keymon_stall_tick(&st, 41, 9001, 8000) == 0);    /* waits a full period again */
+    assert(keymon_stall_tick(&st, 42, 30000, 8000) == 0);   /* another command starts over */
+    assert(keymon_stall_tick(&st, 0, 31000, 8000) == 0);
+    assert(keymon_stall_tick(&st, 42, 60000, 8000) == 0);
+
+    pid_t other = spawn_sh("sleep 30; :", "f1key.sh");       /* a slow shortcut is left alone */
+    assert(keymon_helper_child(getpid()) == 0);
+    pid_t stuck = spawn_sh("sleep 30; : amixer", "sh");
+    assert(keymon_helper_child(getpid()) == stuck);
+    keymon_kill_helper(stuck);
+    int status = 0;
+    assert(waitpid(stuck, &status, 0) == stuck && WIFSIGNALED(status));
+    assert(keymon_helper_child(getpid()) == 0);
+    assert(waitpid(other, &status, WNOHANG) == 0);
+
+    assert(!keymon_deep_sleep_running());
+    pid_t sleeper = spawn_sh("sleep 30; :", "deep_sleep.sh");
+    assert(keymon_deep_sleep_running());
+    keymon_kill_helper(sleeper);
+    keymon_kill_helper(other);
+    assert(waitpid(sleeper, &status, 0) == sleeper);
+    assert(waitpid(other, &status, 0) == other);
+}
 
 int main(void) {
     IdleState s;
@@ -99,6 +144,8 @@ int main(void) {
     assert(keymon_wd_tick(&w, 1, 0, 65000) == 0 && w.fail_streak == 0);  /* >= 10s alive resets streak */
     assert(keymon_wd_tick(&w, 0, 0, 85000) == 1 && w.restarts == 6);     /* reset -> 2s backoff again */
     assert(w.next_retry_ms == 87000);
+
+    test_keymon_health();
 
     puts("test_idle_policy: OK");
     return 0;
