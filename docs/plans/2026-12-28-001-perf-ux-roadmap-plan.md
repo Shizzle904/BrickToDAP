@@ -144,7 +144,7 @@
   - `lyrics.c` 改为异步加载（消除切歌/渲染时同步开文件与 `avformat_open_input` 阻塞），并补齐 GBK / Shift-JIS / Big5 / UTF-8 自动编码探测；
   - `lyric_layout.c` + `skin_now.c` 为超宽长句补齐平滑横向滚动（Marquee），并优化磁带、花信等紧凑皮肤的双语当前句垂直空间分配。
 
-### P2.2 Kikoeru & Jellyfin 传输层重构（`http.c`）
+### [已完成] P2.2 Kikoeru & Jellyfin 传输层重构（`http.c`）
 
 - **现状核实**：`apps/jellyfin/src/http.c` 已具备 `g_http_abort`（L48）、2× 指数扩容（L493）、206 `Content-Range` 校验（L1815）与 `303`/interim `1xx` 处理；`apps/kikoeru/src/http.c` 缺少这些项，且 `sr_fill()`（L391）仍是精确 `realloc(sr->buf, sr->len + n)`。双端均硬编码 `Connection: close`，均未启用 `gzip`，下载 `fopen` 默认 4 KB 缓冲直写 FAT32，且跨域重定向链 `A → B → A` 未恢复原始认证头。
 - **待改项**：
@@ -184,7 +184,7 @@
 - **不做项（用户确认）**：跳过 **倍速播放** 与 **跳过片头**。
 - **备忘**：`#29` 附带发现的直连音轨/字幕选择与 720p 档非标准尺寸已记入待办备忘；Cedar 硬解方案（`#29`/`#30`）归入 P3.7 独立专项。
 
-### P2.5 蓝牙音频音量控制与启动回连止血（`#23`）
+### [已完成] P2.5 蓝牙音频音量控制与启动回连止血（`#23`）
 
 - **关联**：对应 P1 遗留观察项“Kikoeru 蓝牙音量偶发调不动”与 Gitea `#23`（均指向 `daemons/btaudio/src/daemon.c`）。
 - **待改项**：

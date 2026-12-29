@@ -652,6 +652,8 @@ static struct {
     fn_mx_get_pvol      get_pvol;
     snd_mixer_t        *handle;
     snd_mixer_elem_t   *elem;
+    char                target_mac[24];
+    char                target_name[64];
 } g_mx;
 
 static int alsa_mx_init_api(void) {
@@ -693,6 +695,8 @@ static void alsa_mx_close_handle(void) {
     }
     g_mx.handle = NULL;
     g_mx.elem = NULL;
+    g_mx.target_mac[0] = '\0';
+    g_mx.target_name[0] = '\0';
 }
 
 static void alsa_mx_shutdown(void) {
@@ -926,21 +930,71 @@ static int bt_daemon_preview_is_playing(void) {
     return __atomic_load_n(&g_prev_active, __ATOMIC_ACQUIRE) ? 1 : 0;
 }
 
-static snd_mixer_elem_t *alsa_mx_find_a2dp_elem(snd_mixer_t *h) {
+static int ci_contains(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static int alsa_mx_name_matches_dev(const char *elem_name, const char *dev_mac, const char *dev_name) {
+    if (!elem_name || !elem_name[0]) return 0;
+    if (dev_name && dev_name[0]) {
+        if (ci_contains(elem_name, dev_name)) return 1;
+        if (strlen(dev_name) >= 8) {
+            char prefix[12];
+            memcpy(prefix, dev_name, 8);
+            prefix[8] = '\0';
+            if (ci_contains(elem_name, prefix)) return 1;
+        }
+    }
+    if (dev_mac && dev_mac[0]) {
+        if (ci_contains(elem_name, dev_mac)) return 1;
+        char mac_us[24];
+        size_t j = 0;
+        for (size_t i = 0; dev_mac[i] && j + 1 < sizeof(mac_us); i++) {
+            mac_us[j++] = (dev_mac[i] == ':') ? '_' : dev_mac[i];
+        }
+        mac_us[j] = '\0';
+        if (ci_contains(elem_name, mac_us)) return 1;
+    }
+    return 0;
+}
+
+static snd_mixer_elem_t *alsa_mx_find_a2dp_elem(snd_mixer_t *h, const char *dev_mac, const char *dev_name) {
     if (!h) return NULL;
-    snd_mixer_elem_t *best = NULL;
+    snd_mixer_elem_t *only_a2dp = NULL;
+    snd_mixer_elem_t *matched_a2dp = NULL;
+    snd_mixer_elem_t *only_other = NULL;
+    int a2dp_count = 0;
+    int other_count = 0;
     for (snd_mixer_elem_t *e = g_mx.first_elem(h); e; e = g_mx.elem_next(e)) {
         if (!g_mx.has_pvol(e)) continue;
         const char *nm = g_mx.selem_name(e);
         if (nm && strstr(nm, "A2DP") != NULL) {
-            return e;
+            a2dp_count++;
+            if (!only_a2dp) only_a2dp = e;
+            if (!matched_a2dp && alsa_mx_name_matches_dev(nm, dev_mac, dev_name)) {
+                matched_a2dp = e;
+            }
+        } else {
+            other_count++;
+            if (!only_other) only_other = e;
         }
-        if (!best) best = e;
     }
-    return best;
+    if (matched_a2dp) return matched_a2dp;
+    if (a2dp_count == 1) return only_a2dp;
+    if (a2dp_count > 1) return NULL; /* multiple headsets: force pcm_path-exact CLI fallback */
+    return (other_count == 1) ? only_other : NULL;
 }
 
-static int alsa_mx_ensure_elem(void) {
+static int alsa_mx_ensure_elem(const char *dev_mac, const char *dev_name) {
+    if (g_mx.handle && g_mx.elem && dev_mac && dev_mac[0] &&
+        g_mx.target_mac[0] && strcasecmp(g_mx.target_mac, dev_mac) != 0) {
+        alsa_mx_close_handle();
+    }
     if (g_mx.handle && g_mx.elem) {
         /* Drain pending BlueALSA D-Bus PropertiesChanged / InterfacesAdded/Removed signals so
          * bluealsa-ctl's cached pcm->volume and elem->active never go stale or silently skip writes. */
@@ -949,7 +1003,9 @@ static int alsa_mx_ensure_elem(void) {
             if (ev < 0) {
                 alsa_mx_close_handle();
             } else if (ev > 0) {
-                g_mx.elem = alsa_mx_find_a2dp_elem(g_mx.handle);
+                g_mx.elem = alsa_mx_find_a2dp_elem(g_mx.handle,
+                                                  dev_mac && dev_mac[0] ? dev_mac : g_mx.target_mac,
+                                                  dev_name && dev_name[0] ? dev_name : g_mx.target_name);
                 if (!g_mx.elem) alsa_mx_close_handle();
             }
         }
@@ -965,20 +1021,22 @@ static int alsa_mx_ensure_elem(void) {
         g_mx.close(h);
         return 0;
     }
-    snd_mixer_elem_t *best = alsa_mx_find_a2dp_elem(h);
+    snd_mixer_elem_t *best = alsa_mx_find_a2dp_elem(h, dev_mac, dev_name);
     if (!best) {
         g_mx.close(h);
         return 0;
     }
     g_mx.handle = h;
     g_mx.elem = best;
+    snprintf(g_mx.target_mac, sizeof(g_mx.target_mac), "%s", dev_mac ? dev_mac : "");
+    snprintf(g_mx.target_name, sizeof(g_mx.target_name), "%s", dev_name ? dev_name : "");
     return 1;
 }
 
-static int alsa_mx_set_vol(int ba_vol, int mute_on, int force_fresh) {
+static int alsa_mx_set_vol(const char *dev_mac, const char *dev_name, int ba_vol, int mute_on, int force_fresh) {
     if (force_fresh) alsa_mx_close_handle();
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (!alsa_mx_ensure_elem()) return -1;
+        if (!alsa_mx_ensure_elem(dev_mac, dev_name)) return -1;
         int rc = g_mx.set_pvol_all(g_mx.elem, (long)ba_vol);
         if (rc == 0) {
             if (g_mx.has_psw && g_mx.set_psw_all && g_mx.has_psw(g_mx.elem)) {
@@ -995,10 +1053,9 @@ static int alsa_mx_set_vol(int ba_vol, int mute_on, int force_fresh) {
     return -1;
 }
 
-/* Left channel as BlueALSA holds it now (0..127), -1 when the mixer is not open. */
-static int alsa_mx_get_vol(void) {
-    if (!g_mx.handle || !g_mx.elem || !g_mx.get_pvol) return -1;
-    if (!alsa_mx_ensure_elem()) return -1;
+/* Left channel as BlueALSA holds it now (0..127), -1 when the mixer is unavailable. */
+static int alsa_mx_get_vol(const char *dev_mac, const char *dev_name) {
+    if (!alsa_mx_ensure_elem(dev_mac, dev_name) || !g_mx.get_pvol) return -1;
     long v = -1;
     if (g_mx.get_pvol(g_mx.elem, 0 /* SND_MIXER_SCHN_FRONT_LEFT */, &v) != 0) return -1;
     return (int)v;
@@ -1543,24 +1600,52 @@ static void query_bluealsa_cli(BtSnapshot *st) {
     }
 }
 
-static void apply_bt_volume_to_pcm(const char *pcm_path, int sys_vol, int use_softvol, int force_fresh) {
-    if (!is_valid_dbus_path(pcm_path)) return;
+static int apply_bt_volume_to_pcm(const char *pcm_path, const char *dev_mac, const char *dev_name,
+                                  int sys_vol, int use_softvol, int force_fresh) {
+    if (!is_valid_dbus_path(pcm_path)) return -1;
     if (sys_vol < 0) sys_vol = 0;
     if (sys_vol > 20) sys_vol = 20;
     int ba_vol = use_softvol ? k_bt_vol_map[sys_vol] : bt_vol_avrcp_map[sys_vol];
     /* Fast zero-fork in-process ALSA mixer write (<0.3ms, zero stutter even at 600 MHz) */
-    if (alsa_mx_set_vol(ba_vol, sys_vol == 0, force_fresh) == 0) {
-        return;
+    if (alsa_mx_set_vol(dev_mac, dev_name, ba_vol, sys_vol == 0, force_fresh) == 0) {
+        return 0;
     }
-    /* Fallback to bluealsa-cli if ctl.bluealsa is momentarily unavailable */
-    if (access(BTAUDIO_RT_CLI, X_OK) != 0) return;
-    char cmd[448], out[128];
+    /* Fallback to bluealsa-cli if ctl.bluealsa is unavailable or ambiguous across multiple headsets */
+    if (access(BTAUDIO_RT_CLI, X_OK) != 0) return -1;
+    char cmd[320], out[128];
     snprintf(cmd, sizeof(cmd),
-             "LD_LIBRARY_PATH=/tmp/btaudio_rt/lib:/usr/lib:/usr/lib64 '%s' volume '%s' %d >/dev/null 2>&1; "
+             "LD_LIBRARY_PATH=/tmp/btaudio_rt/lib:/usr/lib:/usr/lib64 '%s' volume '%s' %d >/dev/null 2>&1",
+             BTAUDIO_RT_CLI, pcm_path, ba_vol);
+    int vrc = run_cmd_capture(cmd, out, sizeof(out));
+    if (vrc != 0) return -1;
+    snprintf(cmd, sizeof(cmd),
              "LD_LIBRARY_PATH=/tmp/btaudio_rt/lib:/usr/lib:/usr/lib64 '%s' mute '%s' %s >/dev/null 2>&1",
-             BTAUDIO_RT_CLI, pcm_path, ba_vol,
              BTAUDIO_RT_CLI, pcm_path, (sys_vol == 0) ? "on" : "off");
-    run_cmd_capture(cmd, out, sizeof(out));
+    (void)run_cmd_capture(cmd, out, sizeof(out));
+    return 0;
+}
+
+static int bt_cli_get_vol(const char *pcm_path, uint64_t now_ms) {
+    static uint64_t s_last_ms = 0;
+    static char s_last_pcm[128] = "";
+    if (!is_valid_dbus_path(pcm_path) || access(BTAUDIO_RT_CLI, X_OK) != 0) return -1;
+    if (strcmp(s_last_pcm, pcm_path) == 0 && s_last_ms != 0 && now_ms - s_last_ms < 1500u) {
+        return -1;
+    }
+    s_last_ms = now_ms;
+    snprintf(s_last_pcm, sizeof(s_last_pcm), "%s", pcm_path);
+    char cmd[320], out[128];
+    snprintf(cmd, sizeof(cmd),
+             "LD_LIBRARY_PATH=/tmp/btaudio_rt/lib:/usr/lib:/usr/lib64 '%s' volume '%s' 2>/dev/null",
+             BTAUDIO_RT_CLI, pcm_path);
+    if (run_cmd_capture(cmd, out, sizeof(out)) != 0) return -1;
+    const char *p = strstr(out, "L:");
+    if (p) p += 2;
+    else p = out;
+    while (*p && (*p < '0' || *p > '9')) p++;
+    if (!*p) return -1;
+    int v = atoi(p);
+    return (v >= 0 && v <= 127) ? v : -1;
 }
 
 static uint64_t bt_mono_ms(void) {
@@ -1653,18 +1738,23 @@ static int bt_is_output(void) {
 /* Runs every 100-200 ms while linked: system volume -> headset, headset buttons -> system volume,
  * and hand the speaker/DAC its own volume back afterwards. force = the transport is new. */
 static void sync_bt_volume_from_shmvar(const BtSnapshot *st, int force) {
+    static uint64_t s_vol_retry_after_ms = 0;
     int v = -1;
     if (shmvar_read_vol(&v) != 0) return;
 
     int linked = st && st->connected && st->pcm_path[0] && st->dev_mac[0];
     if (!linked || !bt_is_output()) {
+        s_vol_retry_after_ms = 0;
         vol_leave(linked);
         vol_save(0);
         return;
     }
 
     uint64_t now = bt_mono_ms();
-    if (force) bt_vol_rearm(&g_vol, now);
+    if (force) {
+        s_vol_retry_after_ms = 0;
+        bt_vol_rearm(&g_vol, now);
+    }
 
     int enter = bt_vol_enter(&g_vol, st->dev_mac, v, now);
     if (enter >= 0) {
@@ -1676,8 +1766,12 @@ static void sync_bt_volume_from_shmvar(const BtSnapshot *st, int force) {
 
     int write = bt_vol_system(&g_vol, v);
     if (!write) {
+        int cur_avrcp = alsa_mx_get_vol(st->dev_mac, st->dev_name);
+        if (cur_avrcp < 0) {
+            cur_avrcp = bt_cli_get_vol(st->pcm_path, now);
+        }
         int level = -1;
-        BtVolAction act = bt_vol_report(&g_vol, alsa_mx_get_vol(), now, &level);
+        BtVolAction act = bt_vol_report(&g_vol, cur_avrcp, now, &level);
         if (act == BT_VOL_REASSERT) {
             write = 1;
         } else if (act == BT_VOL_ADOPT && level != v) {
@@ -1686,10 +1780,16 @@ static void sync_bt_volume_from_shmvar(const BtSnapshot *st, int force) {
             dlog("Volume: headset changed it to %d/20", level);
         }
     }
-    if (write) {
-        apply_bt_volume_to_pcm(st->pcm_path, g_vol.sys, st->soft_volume, force);
-        int sent = st->soft_volume ? k_bt_vol_map[g_vol.sys] : bt_vol_avrcp_map[g_vol.sys];
-        bt_vol_wrote(&g_vol, sent, now);
+    if (write && now >= s_vol_retry_after_ms) {
+        if (apply_bt_volume_to_pcm(st->pcm_path, st->dev_mac, st->dev_name, g_vol.sys, st->soft_volume, force) == 0) {
+            int sent = st->soft_volume ? k_bt_vol_map[g_vol.sys] : bt_vol_avrcp_map[g_vol.sys];
+            bt_vol_wrote(&g_vol, sent, now);
+            s_vol_retry_after_ms = 0;
+        } else {
+            g_vol.written = -1;
+            s_vol_retry_after_ms = now + 500u;
+            dlog("Volume: write failed for %s (sys=%d/20), will retry", st->dev_mac, g_vol.sys);
+        }
     }
     vol_save(0);
 }
@@ -2548,6 +2648,7 @@ int main(int argc, char **argv) {
     int prev_snap_valid = 0;
     int boot_reconnect_pending = 0;
     uint32_t boot_reconnect_at_s = 0;
+    uint32_t boot_reconnect_deadline_s = 0;
     BtSnapshot prev_snap;
     memset(&prev_snap, 0, sizeof(prev_snap));
     BtPairedDev cached_paired[BT_MAX_PAIRED];
@@ -2626,8 +2727,10 @@ int main(int argc, char **argv) {
         if (st.hci0_up && !prev_hci0_up && is_valid_bt_mac(g_last_mac) && !hci0_has_acl_link()) {
             boot_reconnect_pending = 1;
             boot_reconnect_at_s = now_s + 2u;
+            boot_reconnect_deadline_s = now_s + 20u;
         } else if (!st.hci0_up) {
             boot_reconnect_pending = 0;
+            boot_reconnect_deadline_s = 0;
         }
         prev_btd_pid = btd_pid;
         snprintf(st.bt_chip, sizeof(st.bt_chip), "XR829_BT");
@@ -2705,14 +2808,18 @@ int main(int argc, char **argv) {
             boot_reconnect_pending = 0;
         }
         if (boot_reconnect_pending && now_s >= boot_reconnect_at_s) {
-            boot_reconnect_pending = 0;
-            if (st.hci0_up && st.bluealsa_running && !st.connected && !hci0_has_acl_link() &&
-                !__atomic_load_n(&g_bt_op_active, __ATOMIC_ACQUIRE) &&
-                __atomic_load_n(&g_bt_op_gen, __ATOMIC_ACQUIRE) == 0 &&
-                is_valid_bt_mac(g_last_mac)) {
-                const char *lbl = find_paired_label(&st, g_last_mac);
-                dlog("One-shot gentle boot/adapter-up reconnect -> %s", g_last_mac);
-                launch_bt_op(BT_OP_CONNECT, g_last_mac, NULL, lbl, 1, 1);
+            if (st.hci0_up && (!st.bluealsa_running || btd_pid <= 0) && now_s < boot_reconnect_deadline_s) {
+                boot_reconnect_at_s = now_s + 2u;
+            } else {
+                boot_reconnect_pending = 0;
+                if (st.hci0_up && st.bluealsa_running && btd_pid > 0 && !st.connected && !hci0_has_acl_link() &&
+                    !__atomic_load_n(&g_bt_op_active, __ATOMIC_ACQUIRE) &&
+                    __atomic_load_n(&g_bt_op_gen, __ATOMIC_ACQUIRE) == 0 &&
+                    is_valid_bt_mac(g_last_mac)) {
+                    const char *lbl = find_paired_label(&st, g_last_mac);
+                    dlog("Boot/adapter-up reconnect (up to 3 attempts) -> %s", g_last_mac);
+                    launch_bt_op(BT_OP_CONNECT, g_last_mac, NULL, lbl, 3, 1);
+                }
             }
         }
         /* BT-Q2 (A): immediate pause on A2DP disconnect, never auto-resume on reconnect */

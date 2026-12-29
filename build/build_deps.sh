@@ -3,7 +3,7 @@
 # Runs INSIDE the tg5040-toolchain container; build/docker-build.sh calls it.
 # Every step is skipped when its output already exists. Needs network access on first run.
 #   build/deps/install       aarch64: zlib, FFmpeg (audio decoders), libsoxr, r8brain
-#   build/deps/host_install  build host: libsoxr, r8brain (for `make host-tests`)
+#   build/deps/host_install  build host: zlib, libsoxr, r8brain (for `make host-tests`)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,12 +34,20 @@ unpack() {
   rm -rf "$2"; mkdir -p "$2"; tar xf "$1" -C "$2" --strip-components=1
 }
 
-# ---- zlib ----
-if [ ! -f "$PREFIX/lib/libz.a" ]; then
+# ---- zlib (target + host) ----
+if [ ! -f "$PREFIX/lib/libz.a" ] || [ ! -f "$HOST_PREFIX/lib/libz.a" ]; then
   fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz https://zlib.net/zlib-1.3.1.tar.gz
-  unpack zlib-1.3.1.tar.gz zlib-1.3.1
-  (cd zlib-1.3.1 && CC="$CC" AR="$AR" RANLIB="$RANLIB" \
-     CFLAGS="-O2 -fPIC" ./configure --prefix="$PREFIX" --static && make -j"$(nproc)" && make install)
+  if [ ! -f "$PREFIX/lib/libz.a" ]; then
+    unpack zlib-1.3.1.tar.gz zlib-1.3.1
+    (cd zlib-1.3.1 && CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+       CFLAGS="-O2 -fPIC" ./configure --prefix="$PREFIX" --static && make -j"$(nproc)" && make install)
+  fi
+  if [ ! -f "$HOST_PREFIX/lib/libz.a" ] && command -v gcc >/dev/null 2>&1; then
+    unpack zlib-1.3.1.tar.gz zlib-1.3.1-host
+    (cd zlib-1.3.1-host && unset CROSS_COMPILE CC CXX AR RANLIB CFLAGS CXXFLAGS LDFLAGS CPPFLAGS \
+       && CC=gcc AR=ar RANLIB=ranlib CFLAGS="-O2 -fPIC" ./configure --prefix="$HOST_PREFIX" --static \
+       && make -j"$(nproc)" && make install)
+  fi
 fi
 
 # ---- FFmpeg: minimal static decoders + cover art ----

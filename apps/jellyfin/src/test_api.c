@@ -2,10 +2,16 @@
 #include "http.h"
 #include "jellyfin.h"
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <zlib.h>
 
 static int abort_after_4k_cb(uint64_t downloaded, uint64_t total, void *ud) {
     (void)total;
@@ -157,8 +163,168 @@ static void test_unit(void) {
     printf("[PASS] unit tests\n");
 }
 
+static int jf_read_hdr_req(int fd, char *buf, size_t cap) {
+    size_t len = 0;
+    while (len + 1 < cap) {
+        ssize_t n = recv(fd, buf + len, cap - 1 - len, 0);
+        if (n <= 0) return -1;
+        len += (size_t)n;
+        buf[len] = '\0';
+        if (strstr(buf, "\r\n\r\n")) return (int)len;
+    }
+    return -1;
+}
+
+static struct {
+    int lfd_a, lfd_b, port_a, port_b;
+    int accepts_a;
+    int saw_auth_on_b;
+    int saw_auth_back_on_a;
+    uint8_t gz_buf[256];
+    size_t gz_len;
+} g_jfhttp;
+
+static void *jf_srv_b(void *arg) {
+    (void)arg;
+    struct sockaddr_in ca;
+    socklen_t cl = sizeof(ca);
+    int fd = accept(g_jfhttp.lfd_b, (struct sockaddr *)&ca, &cl);
+    if (fd >= 0) {
+        char req[2048];
+        if (jf_read_hdr_req(fd, req, sizeof(req)) > 0) {
+            if (strstr(req, "Authorization:") != NULL || strstr(req, "X-MediaBrowser-Token:") != NULL) {
+                g_jfhttp.saw_auth_on_b = 1;
+            }
+            char resp[512];
+            int rn = snprintf(resp, sizeof(resp),
+                              "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/back\r\n"
+                              "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                              g_jfhttp.port_a);
+            (void)send(fd, resp, (size_t)rn, MSG_NOSIGNAL);
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static void *jf_srv_a(void *arg) {
+    (void)arg;
+    for (;;) {
+        struct sockaddr_in ca;
+        socklen_t cl = sizeof(ca);
+        int fd = accept(g_jfhttp.lfd_a, (struct sockaddr *)&ca, &cl);
+        if (fd < 0) break;
+        g_jfhttp.accepts_a++;
+        for (;;) {
+            char req[2048];
+            if (jf_read_hdr_req(fd, req, sizeof(req)) <= 0) break;
+            if (strncmp(req, "GET /ka1 ", 9) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n3\r\none\r\n0\r\n\r\n";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+            } else if (strncmp(req, "GET /ka2 ", 9) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /gz ", 8) == 0) {
+                char hdr[256];
+                int hn = snprintf(hdr, sizeof(hdr),
+                                  "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                                  g_jfhttp.gz_len);
+                (void)send(fd, hdr, (size_t)hn, MSG_NOSIGNAL);
+                (void)send(fd, g_jfhttp.gz_buf, g_jfhttp.gz_len, MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /redir-a ", 13) == 0) {
+                char resp[512];
+                int rn = snprintf(resp, sizeof(resp),
+                                  "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/bounce\r\n"
+                                  "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                                  g_jfhttp.port_b);
+                (void)send(fd, resp, (size_t)rn, MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /back ", 10) == 0) {
+                if (strstr(req, "Authorization: Bearer tok-jf") != NULL) g_jfhttp.saw_auth_back_on_a = 1;
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nback";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else {
+                const char *r = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static void test_http_loopback(void) {
+    memset(&g_jfhttp, 0, sizeof(g_jfhttp));
+    g_jfhttp.lfd_a = socket(AF_INET, SOCK_STREAM, 0);
+    g_jfhttp.lfd_b = socket(AF_INET, SOCK_STREAM, 0);
+    assert(g_jfhttp.lfd_a >= 0 && g_jfhttp.lfd_b >= 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(bind(g_jfhttp.lfd_a, (struct sockaddr *)&sa, sizeof(sa)) == 0 && listen(g_jfhttp.lfd_a, 8) == 0);
+    assert(bind(g_jfhttp.lfd_b, (struct sockaddr *)&sa, sizeof(sa)) == 0 && listen(g_jfhttp.lfd_b, 8) == 0);
+    socklen_t alen = sizeof(sa);
+    getsockname(g_jfhttp.lfd_a, (struct sockaddr *)&sa, &alen);
+    g_jfhttp.port_a = ntohs(sa.sin_port);
+    alen = sizeof(sa);
+    getsockname(g_jfhttp.lfd_b, (struct sockaddr *)&sa, &alen);
+    g_jfhttp.port_b = ntohs(sa.sin_port);
+
+    const char *plain = "hello-gzip-jellyfin-payload";
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    assert(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+    zs.next_in = (Bytef *)plain;
+    zs.avail_in = (uInt)strlen(plain);
+    zs.next_out = g_jfhttp.gz_buf;
+    zs.avail_out = (uInt)sizeof(g_jfhttp.gz_buf);
+    assert(deflate(&zs, Z_FINISH) == Z_STREAM_END);
+    g_jfhttp.gz_len = (size_t)zs.total_out;
+    deflateEnd(&zs);
+
+    pthread_t ta, tb;
+    pthread_create(&ta, NULL, jf_srv_a, NULL);
+    pthread_create(&tb, NULL, jf_srv_b, NULL);
+
+    char url[256];
+    HttpResponse resp;
+
+    /* Chunked Keep-Alive reuse */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/ka1", g_jfhttp.port_a);
+    assert(http_request("GET", url, NULL, NULL, NULL, &resp) == 0 && resp.status == 200 && strcmp((char *)resp.body, "one") == 0);
+    http_response_free(&resp);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/ka2", g_jfhttp.port_a);
+    assert(http_request("GET", url, NULL, NULL, NULL, &resp) == 0 && resp.status == 200 && strcmp((char *)resp.body, "two") == 0);
+    http_response_free(&resp);
+    assert(g_jfhttp.accepts_a == 1);
+
+    /* gzip decompression */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/gz", g_jfhttp.port_a);
+    assert(http_request("GET", url, NULL, NULL, NULL, &resp) == 0 && resp.status == 200 && strcmp((char *)resp.body, plain) == 0);
+    http_response_free(&resp);
+
+    /* Cross-origin redirect A -> B -> A strips on B, restores on A */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/redir-a", g_jfhttp.port_a);
+    assert(http_request("GET", url, "tok-jf", NULL, NULL, &resp) == 0 && resp.status == 200 && strcmp((char *)resp.body, "back") == 0);
+    http_response_free(&resp);
+    assert(!g_jfhttp.saw_auth_on_b && g_jfhttp.saw_auth_back_on_a);
+
+    shutdown(g_jfhttp.lfd_a, SHUT_RDWR);
+    close(g_jfhttp.lfd_a);
+    shutdown(g_jfhttp.lfd_b, SHUT_RDWR);
+    close(g_jfhttp.lfd_b);
+    pthread_join(ta, NULL);
+    pthread_join(tb, NULL);
+}
+
 int main(void) {
     test_unit();
+    test_http_loopback();
 
     const char *srv = getenv("JF_SERVER");
     const char *usr = getenv("JF_USER");

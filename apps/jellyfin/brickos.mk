@@ -28,7 +28,7 @@ LIBS := $(OUT_DIR)/lib/libbrick_audio.a \
 	$(OUT_DIR)/lib/libbrick_ui.a \
 	$(OUT_DIR)/lib/libbrick_platform.a \
 	$(OUT_DIR)/lib/libbrick_ipc.a \
-	-lSDL2_ttf -lSDL2 -lGLESv2 -lm -lpthread -ldl
+	-lSDL2_ttf -lSDL2 -lGLESv2 -lz -lm -lpthread -ldl
 
 .PHONY: all package clean
 

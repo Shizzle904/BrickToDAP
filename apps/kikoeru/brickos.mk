@@ -11,14 +11,15 @@ CFLAGS := $(BASE_CFLAGS) \
 	-I$(ROOT_DIR)/libs/brick_ui/include \
 	-I$(ROOT_DIR)/libs/brick_audio/include \
 	-I$(ROOT_DIR)/libs/brick_audio/oversample \
-	-I$(ROOT_DIR)/libs/brick_ipc/include
+	-I$(ROOT_DIR)/libs/brick_ipc/include \
+	-I$(DEPS)/include
 
 APP_LIBS := \
 	$(OUT_DIR)/lib/libbrick_audio.a \
 	$(OUT_DIR)/lib/libbrick_ui.a \
 	$(OUT_DIR)/lib/libbrick_platform.a \
 	$(OUT_DIR)/lib/libbrick_ipc.a \
-	-L$(DEPS)/lib -lsoxr -lr8brain -lSDL2_ttf -lSDL2 -lm -lpthread -ldl \
+	-L$(DEPS)/lib -lsoxr -lr8brain -lSDL2_ttf -lSDL2 -lz -lm -lpthread -ldl \
 	-Wl,--wrap=fcntl64 -static-libstdc++ -static-libgcc
 
 SRCS := \

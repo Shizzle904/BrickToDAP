@@ -6,9 +6,11 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,13 +19,17 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #define HTTP_TIMEOUT_SEC   10
 #define HTTP_TIMEOUT_MS    10000
 #define HTTP_MAX_HDR_BYTES (64U * 1024U)
 #define HTTP_MAX_BODY_BYTES (64U * 1024U * 1024U)
 #define HTTP_MAX_REDIRECTS 3
+#define HTTP_POOL_SLOTS    4
+#define HTTP_POOL_TTL_MS   30000LL
 
 typedef struct {
     char host[256];
@@ -34,11 +40,184 @@ typedef struct {
 typedef struct {
     int fd;
     uint8_t *buf;
+    size_t cap;
     size_t len;
     size_t pos;
     int eof;
     int err;
+    int64_t deadline_ms;
 } SockReader;
+
+static volatile int g_http_abort = 0;
+
+void http_set_abort(int abort_flag)
+{
+    __atomic_store_n(&g_http_abort, abort_flag ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+int http_is_aborted(void)
+{
+    return __atomic_load_n(&g_http_abort, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+typedef struct {
+    int fd;
+    char host[256];
+    int port;
+    int64_t last_used_ms;
+} HttpPoolSlot;
+
+static pthread_mutex_t g_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static HttpPoolSlot g_pool[HTTP_POOL_SLOTS] = {
+    { -1, "", 0, 0 }, { -1, "", 0, 0 }, { -1, "", 0, 0 }, { -1, "", 0, 0 }
+};
+
+static int pool_fd_alive(int fd)
+{
+    struct pollfd pfd = { fd, POLLIN, 0 };
+    int prc = poll(&pfd, 1, 0);
+    if (prc < 0) return 0;
+    if (prc > 0) {
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return 0;
+        uint8_t b;
+        (void)recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+        return 0;
+    }
+    return 1;
+}
+
+static int pool_take(const char *host, int port)
+{
+    int64_t now = mono_ms();
+    int found = -1;
+    pthread_mutex_lock(&g_pool_mu);
+    for (int i = 0; i < HTTP_POOL_SLOTS; i++) {
+        if (g_pool[i].fd < 0) continue;
+        if (now - g_pool[i].last_used_ms > HTTP_POOL_TTL_MS) {
+            close(g_pool[i].fd);
+            g_pool[i].fd = -1;
+            continue;
+        }
+        if (found < 0 && g_pool[i].port == port && strcasecmp(g_pool[i].host, host) == 0) {
+            int fd = g_pool[i].fd;
+            g_pool[i].fd = -1;
+            if (pool_fd_alive(fd)) {
+                found = fd;
+            } else {
+                close(fd);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_pool_mu);
+    return found;
+}
+
+static void pool_put(const char *host, int port, int fd)
+{
+    if (fd < 0 || !host || !host[0] || !pool_fd_alive(fd)) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    int64_t now = mono_ms();
+    pthread_mutex_lock(&g_pool_mu);
+    int slot = -1;
+    int oldest_idx = 0;
+    int64_t oldest_ms = g_pool[0].last_used_ms;
+    for (int i = 0; i < HTTP_POOL_SLOTS; i++) {
+        if (g_pool[i].fd < 0) {
+            slot = i;
+            break;
+        }
+        if (g_pool[i].last_used_ms < oldest_ms) {
+            oldest_ms = g_pool[i].last_used_ms;
+            oldest_idx = i;
+        }
+    }
+    if (slot < 0) {
+        slot = oldest_idx;
+        close(g_pool[slot].fd);
+    }
+    g_pool[slot].fd = fd;
+    snprintf(g_pool[slot].host, sizeof(g_pool[slot].host), "%s", host);
+    g_pool[slot].port = port;
+    g_pool[slot].last_used_ms = now;
+    pthread_mutex_unlock(&g_pool_mu);
+}
+
+static int gunzip_body(const uint8_t *in, size_t in_len, uint8_t **out_buf, size_t *out_len)
+{
+    if (in_len == 0) {
+        uint8_t *empty = (uint8_t *)malloc(1);
+        if (!empty) return -1;
+        empty[0] = '\0';
+        *out_buf = empty;
+        *out_len = 0;
+        return 0;
+    }
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+        return -1;
+    }
+    size_t cap = in_len < 2048 ? 4096 : (in_len * 2);
+    if (cap > HTTP_MAX_BODY_BYTES + 1) cap = HTTP_MAX_BODY_BYTES + 1;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf) {
+        inflateEnd(&zs);
+        return -1;
+    }
+    zs.next_in = (Bytef *)in;
+    zs.avail_in = (uInt)(in_len > UINT_MAX ? UINT_MAX : in_len);
+    size_t total = 0;
+    int rc = Z_OK;
+    for (;;) {
+        if (total + 1 >= cap) {
+            if (cap >= HTTP_MAX_BODY_BYTES + 1) {
+                free(buf);
+                inflateEnd(&zs);
+                return -1;
+            }
+            size_t new_cap = cap * 2;
+            if (new_cap < cap || new_cap > HTTP_MAX_BODY_BYTES + 1) new_cap = HTTP_MAX_BODY_BYTES + 1;
+            uint8_t *nbuf = (uint8_t *)realloc(buf, new_cap);
+            if (!nbuf) {
+                free(buf);
+                inflateEnd(&zs);
+                return -1;
+            }
+            buf = nbuf;
+            cap = new_cap;
+        }
+        zs.next_out = buf + total;
+        size_t avail = cap - total - 1;
+        zs.avail_out = (uInt)(avail > UINT_MAX ? UINT_MAX : avail);
+        rc = inflate(&zs, Z_NO_FLUSH);
+        total = (size_t)zs.total_out;
+        if (rc == Z_STREAM_END) break;
+        if (rc != Z_OK) {
+            free(buf);
+            inflateEnd(&zs);
+            return -1;
+        }
+        if (zs.avail_in == 0 && zs.avail_out > 0) {
+            free(buf);
+            inflateEnd(&zs);
+            return -1;
+        }
+    }
+    inflateEnd(&zs);
+    buf[total] = '\0';
+    *out_buf = buf;
+    *out_len = total;
+    return 0;
+}
 
 static void set_error(HttpResponse *out, const char *msg)
 {
@@ -207,10 +386,16 @@ static int set_socket_timeouts(int fd)
     return 0;
 }
 
-static int connect_with_timeout(int fd, const struct sockaddr *addr, socklen_t addrlen)
+static int connect_with_timeout(int fd, const struct sockaddr *addr, socklen_t addrlen, int timeout_ms)
 {
     int flags;
     int rc;
+    int64_t deadline = mono_ms() + (timeout_ms > 0 ? timeout_ms : HTTP_TIMEOUT_MS);
+
+    if (http_is_aborted()) {
+        errno = ECANCELED;
+        return -1;
+    }
 
     flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) {
@@ -229,10 +414,21 @@ static int connect_with_timeout(int fd, const struct sockaddr *addr, socklen_t a
         for (;;) {
             struct pollfd pfd;
             int prc;
+            if (http_is_aborted()) {
+                errno = ECANCELED;
+                fcntl(fd, F_SETFL, flags);
+                return -1;
+            }
+            int64_t rem = deadline - mono_ms();
+            if (rem <= 0) {
+                errno = ETIMEDOUT;
+                fcntl(fd, F_SETFL, flags);
+                return -1;
+            }
             pfd.fd = fd;
             pfd.events = POLLOUT;
             pfd.revents = 0;
-            prc = poll(&pfd, 1, HTTP_TIMEOUT_MS);
+            prc = poll(&pfd, 1, rem > 200 ? 200 : (int)rem);
             if (prc < 0) {
                 if (errno == EINTR) {
                     continue;
@@ -241,9 +437,7 @@ static int connect_with_timeout(int fd, const struct sockaddr *addr, socklen_t a
                 return -1;
             }
             if (prc == 0) {
-                errno = ETIMEDOUT;
-                fcntl(fd, F_SETFL, flags);
-                return -1;
+                continue;
             }
             if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL | POLLOUT)) {
                 int so_err = 0;
@@ -278,10 +472,16 @@ static int dial_host(const char *host, int port, char *err, size_t err_sz)
     char port_str[16];
     int gai_rc;
 
+    if (http_is_aborted()) {
+        snprintf(err, err_sz, "Cancelled");
+        errno = ECANCELED;
+        return -1;
+    }
+
     /* Fast path for numeric IPv4 addresses */
     if (inet_pton(AF_INET, host, &ipv4) == 1) {
         struct sockaddr_in sin;
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (fd < 0) {
             snprintf(err, err_sz, "socket() failed: %s", strerror(errno));
             return -1;
@@ -290,7 +490,7 @@ static int dial_host(const char *host, int port, char *err, size_t err_sz)
         sin.sin_family = AF_INET;
         sin.sin_port = htons((uint16_t)port);
         sin.sin_addr = ipv4;
-        if (connect_with_timeout(fd, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
+        if (connect_with_timeout(fd, (struct sockaddr *)&sin, sizeof(sin), HTTP_TIMEOUT_MS) < 0) {
             snprintf(err, err_sz, "connect() failed: %s", strerror(errno));
             close(fd);
             return -1;
@@ -309,12 +509,17 @@ static int dial_host(const char *host, int port, char *err, size_t err_sz)
         return -1;
     }
 
+    int64_t overall_deadline = mono_ms() + HTTP_TIMEOUT_MS;
     for (rp = res; rp != NULL; rp = rp->ai_next) {
-        int fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+        if (http_is_aborted()) break;
+        int64_t rem = overall_deadline - mono_ms();
+        if (rem <= 0) break;
+        int attempt_ms = (rp->ai_next && rem > 5000) ? 5000 : (int)rem;
+        int fd = socket(rp->ai_family, rp->ai_socktype | SOCK_CLOEXEC, rp->ai_protocol);
         if (fd < 0) {
             continue;
         }
-        if (connect_with_timeout(fd, rp->ai_addr, rp->ai_addrlen) == 0) {
+        if (connect_with_timeout(fd, rp->ai_addr, rp->ai_addrlen, attempt_ms) == 0) {
             freeaddrinfo(res);
             return fd;
         }
@@ -330,8 +535,17 @@ static int send_all(int fd, const void *buf, size_t len)
 {
     const uint8_t *p = (const uint8_t *)buf;
     size_t sent = 0;
+    int64_t deadline = mono_ms() + HTTP_TIMEOUT_MS;
 
     while (sent < len) {
+        if (http_is_aborted()) {
+            errno = ECANCELED;
+            return -1;
+        }
+        if (mono_ms() > deadline) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
         ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) {
@@ -349,7 +563,25 @@ static int send_all(int fd, const void *buf, size_t len)
 
 static ssize_t recv_raw(int fd, void *buf, size_t cap)
 {
+    int64_t deadline = mono_ms() + HTTP_TIMEOUT_MS;
     for (;;) {
+        if (http_is_aborted()) {
+            errno = ECANCELED;
+            return -1;
+        }
+        int64_t rem = deadline - mono_ms();
+        if (rem <= 0) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        struct pollfd pfd = { fd, POLLIN, 0 };
+        int wait_ms = (rem > 200) ? 200 : (int)rem;
+        int prc = poll(&pfd, 1, wait_ms);
+        if (prc < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (prc == 0) continue;
         ssize_t n = recv(fd, buf, cap, 0);
         if (n < 0) {
             if (errno == EINTR) {
@@ -367,6 +599,11 @@ static int sr_fill(SockReader *sr)
     ssize_t n;
 
     if (sr->eof || sr->err) {
+        return -1;
+    }
+    if (sr->deadline_ms > 0 && mono_ms() > sr->deadline_ms) {
+        sr->err = 1;
+        errno = ETIMEDOUT;
         return -1;
     }
     n = recv_raw(sr->fd, tmp, sizeof(tmp));
@@ -388,12 +625,18 @@ static int sr_fill(SockReader *sr)
         sr->pos = 0;
     }
 
-    uint8_t *nbuf = (uint8_t *)realloc(sr->buf, sr->len + (size_t)n);
-    if (!nbuf) {
-        sr->err = 1;
-        return -1;
+    size_t need = sr->len + (size_t)n;
+    if (need > sr->cap) {
+        size_t new_cap = sr->cap ? sr->cap : 4096;
+        while (new_cap < need) new_cap *= 2;
+        uint8_t *nbuf = (uint8_t *)realloc(sr->buf, new_cap);
+        if (!nbuf) {
+            sr->err = 1;
+            return -1;
+        }
+        sr->buf = nbuf;
+        sr->cap = new_cap;
     }
-    sr->buf = nbuf;
     memcpy(sr->buf + sr->len, tmp, (size_t)n);
     sr->len += (size_t)n;
     return 1;
@@ -446,6 +689,11 @@ static int sr_read_exact(SockReader *sr, uint8_t *dst, size_t n)
     }
 
     while (got < n) {
+        if (sr->deadline_ms > 0 && mono_ms() > sr->deadline_ms) {
+            sr->err = 1;
+            errno = ETIMEDOUT;
+            return -1;
+        }
         ssize_t r = recv_raw(sr->fd, dst + got, n - got);
         if (r < 0) {
             sr->err = 1;
@@ -497,6 +745,14 @@ static int read_body_chunked(SockReader *sr, uint8_t **out_buf, size_t *out_len)
         }
 
         if (chunk_sz == 0) {
+            /* Consume optional trailers and terminating empty line for clean Keep-Alive reuse */
+            for (;;) {
+                if (sr_read_line(sr, line, sizeof(line)) < 0) {
+                    free(buf);
+                    return -1;
+                }
+                if (line[0] == '\0') break;
+            }
             break;
         }
         if (chunk_sz > HTTP_MAX_BODY_BYTES || len > HTTP_MAX_BODY_BYTES - (size_t)chunk_sz) {
@@ -607,6 +863,11 @@ static int read_body_until_eof(SockReader *sr, uint8_t **out_buf, size_t *out_le
 
     for (;;) {
         uint8_t tmp[4096];
+        if (sr->deadline_ms > 0 && mono_ms() > sr->deadline_ms) {
+            free(buf);
+            errno = ETIMEDOUT;
+            return -1;
+        }
         ssize_t n = recv_raw(sr->fd, tmp, sizeof(tmp));
         if (n < 0) {
             free(buf);
@@ -651,9 +912,14 @@ static int read_body_until_eof(SockReader *sr, uint8_t **out_buf, size_t *out_le
 
 typedef struct {
     int status;
+    int is_http10;
     int is_chunked;
+    int is_gzip;
+    int conn_close;
     int has_content_length;
     uint64_t content_length;
+    int has_content_range;
+    uint64_t content_range_start;
     char location[2048];
 } ParsedHeaders;
 
@@ -683,6 +949,7 @@ static int parse_headers(const char *hdr_text, size_t hdr_len, ParsedHeaders *ph
             if (line_len < 12 || strncasecmp(p, "HTTP/1.", 7) != 0) {
                 return -1;
             }
+            if (p[7] == '0') ph->is_http10 = 1;
             const char *sp = (const char *)memchr(p, ' ', line_len);
             if (!sp) {
                 return -1;
@@ -726,6 +993,20 @@ static int parse_headers(const char *hdr_text, size_t hdr_len, ParsedHeaders *ph
                             ph->content_length = (uint64_t)cl;
                         }
                     }
+                } else if (klen == 13 && strncasecmp(p, "Content-Range", 13) == 0) {
+                    if (vlen > 6 && strncasecmp(val, "bytes ", 6) == 0 && isdigit((unsigned char)val[6])) {
+                        char cr_buf[64];
+                        size_t clen = vlen < sizeof(cr_buf) - 1 ? vlen : sizeof(cr_buf) - 1;
+                        memcpy(cr_buf, val, clen);
+                        cr_buf[clen] = '\0';
+                        char *ep = NULL;
+                        errno = 0;
+                        unsigned long long start_off = strtoull(cr_buf + 6, &ep, 10);
+                        if (errno == 0 && ep && *ep == '-') {
+                            ph->has_content_range = 1;
+                            ph->content_range_start = (uint64_t)start_off;
+                        }
+                    }
                 } else if (klen == 17 && strncasecmp(p, "Transfer-Encoding", 17) == 0) {
                     char te_buf[128];
                     size_t copy_len = vlen < sizeof(te_buf) - 1 ? vlen : sizeof(te_buf) - 1;
@@ -733,6 +1014,22 @@ static int parse_headers(const char *hdr_text, size_t hdr_len, ParsedHeaders *ph
                     te_buf[copy_len] = '\0';
                     if (ci_strstr(te_buf, "chunked") != NULL) {
                         ph->is_chunked = 1;
+                    }
+                } else if (klen == 16 && strncasecmp(p, "Content-Encoding", 16) == 0) {
+                    char ce_buf[64];
+                    size_t copy_len = vlen < sizeof(ce_buf) - 1 ? vlen : sizeof(ce_buf) - 1;
+                    memcpy(ce_buf, val, copy_len);
+                    ce_buf[copy_len] = '\0';
+                    if (ci_strstr(ce_buf, "gzip") != NULL) {
+                        ph->is_gzip = 1;
+                    }
+                } else if (klen == 10 && strncasecmp(p, "Connection", 10) == 0) {
+                    char cn_buf[64];
+                    size_t copy_len = vlen < sizeof(cn_buf) - 1 ? vlen : sizeof(cn_buf) - 1;
+                    memcpy(cn_buf, val, copy_len);
+                    cn_buf[copy_len] = '\0';
+                    if (ci_strstr(cn_buf, "close") != NULL) {
+                        ph->conn_close = 1;
                     }
                 } else if (klen == 8 && strncasecmp(p, "Location", 8) == 0) {
                     size_t copy_len = vlen < sizeof(ph->location) - 1 ? vlen : sizeof(ph->location) - 1;
@@ -811,13 +1108,14 @@ static int build_redirect_url(const ParsedUrl *cur, const char *location, char *
     }
 }
 
-static int open_http_response(const char *method, const ParsedUrl *u,
-                              const char *bearer_token, const char *body,
-                              const char *content_type, uint64_t range_start,
-                              int *fd_out, uint8_t **hdr_buf_out,
-                              size_t *hdr_len_out, size_t *hdr_end_out,
-                              size_t *sep_len_out, ParsedHeaders *ph_out,
-                              char *err_out, size_t err_sz)
+static int open_http_response_ex(const char *method, const ParsedUrl *u,
+                                 const char *bearer_token, const char *body,
+                                 const char *content_type, uint64_t range_start,
+                                 int use_keepalive, int accept_gzip,
+                                 int *fd_out, uint8_t **hdr_buf_out, size_t *hdr_cap_out,
+                                 size_t *hdr_len_out, size_t *hdr_end_out,
+                                 size_t *sep_len_out, ParsedHeaders *ph_out,
+                                 char *err_out, size_t err_sz)
 {
     int fd;
     char *req_buf = NULL;
@@ -831,12 +1129,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
     size_t hdr_len = 0;
     size_t hdr_end = 0;
     size_t sep_len = 0;
-    int found_hdr = 0;
-
-    fd = dial_host(u->host, u->port, err_out, err_sz);
-    if (fd < 0) {
-        return -1;
-    }
 
     req_cap = 1024 + strlen(u->path) + strlen(u->host) +
               (bearer_token ? strlen(bearer_token) : 0) +
@@ -844,9 +1136,11 @@ static int open_http_response(const char *method, const ParsedUrl *u,
     req_buf = (char *)malloc(req_cap);
     if (!req_buf) {
         snprintf(err_out, err_sz, "Out of memory");
-        close(fd);
         return -1;
     }
+
+    const char *conn_hdr = use_keepalive ? "keep-alive" : "close";
+    const char *ae_line = accept_gzip ? "Accept-Encoding: gzip\r\n" : "";
 
     if (u->port == 80) {
         n = snprintf(req_buf, req_cap,
@@ -854,21 +1148,22 @@ static int open_http_response(const char *method, const ParsedUrl *u,
                      "Host: %s\r\n"
                      "User-Agent: KikoeruBrick/0.1\r\n"
                      "Accept: */*\r\n"
-                     "Connection: close\r\n",
-                     method, u->path, u->host);
+                     "%s"
+                     "Connection: %s\r\n",
+                     method, u->path, u->host, ae_line, conn_hdr);
     } else {
         n = snprintf(req_buf, req_cap,
                      "%s %s HTTP/1.1\r\n"
                      "Host: %s:%d\r\n"
                      "User-Agent: KikoeruBrick/0.1\r\n"
                      "Accept: */*\r\n"
-                     "Connection: close\r\n",
-                     method, u->path, u->host, u->port);
+                     "%s"
+                     "Connection: %s\r\n",
+                     method, u->path, u->host, u->port, ae_line, conn_hdr);
     }
     if (n < 0 || (size_t)n >= req_cap) {
         free(req_buf);
         snprintf(err_out, err_sz, "Request header too large");
-        close(fd);
         return -1;
     }
     req_len = (size_t)n;
@@ -877,7 +1172,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
         if (has_crlf(bearer_token)) {
             free(req_buf);
             snprintf(err_out, err_sz, "Invalid bearer token");
-            close(fd);
             return -1;
         }
         n = snprintf(req_buf + req_len, req_cap - req_len,
@@ -885,7 +1179,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
         if (n < 0 || (size_t)n >= req_cap - req_len) {
             free(req_buf);
             snprintf(err_out, err_sz, "Authorization header too large");
-            close(fd);
             return -1;
         }
         req_len += (size_t)n;
@@ -897,7 +1190,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
         if (n < 0 || (size_t)n >= req_cap - req_len) {
             free(req_buf);
             snprintf(err_out, err_sz, "Range header too large");
-            close(fd);
             return -1;
         }
         req_len += (size_t)n;
@@ -908,7 +1200,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
             if (has_crlf(content_type)) {
                 free(req_buf);
                 snprintf(err_out, err_sz, "Invalid Content-Type");
-                close(fd);
                 return -1;
             }
             n = snprintf(req_buf + req_len, req_cap - req_len,
@@ -916,7 +1207,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
             if (n < 0 || (size_t)n >= req_cap - req_len) {
                 free(req_buf);
                 snprintf(err_out, err_sz, "Content-Type header too large");
-                close(fd);
                 return -1;
             }
             req_len += (size_t)n;
@@ -926,7 +1216,6 @@ static int open_http_response(const char *method, const ParsedUrl *u,
         if (n < 0 || (size_t)n >= req_cap - req_len) {
             free(req_buf);
             snprintf(err_out, err_sz, "Content-Length header too large");
-            close(fd);
             return -1;
         }
         req_len += (size_t)n;
@@ -935,96 +1224,194 @@ static int open_http_response(const char *method, const ParsedUrl *u,
     if (req_len + 2 >= req_cap) {
         free(req_buf);
         snprintf(err_out, err_sz, "Request buffer overflow");
-        close(fd);
         return -1;
     }
     req_buf[req_len++] = '\r';
     req_buf[req_len++] = '\n';
 
-    if (send_all(fd, req_buf, req_len) < 0) {
-        snprintf(err_out, err_sz, "send() failed: %s", strerror(errno));
-        free(req_buf);
-        close(fd);
-        return -1;
-    }
-    free(req_buf);
-
-    if (body != NULL && body_len > 0) {
-        if (send_all(fd, body, body_len) < 0) {
-            snprintf(err_out, err_sz, "send() body failed: %s", strerror(errno));
-            close(fd);
-            return -1;
-        }
-    }
-
     hdr_buf = (uint8_t *)malloc(hdr_cap);
     if (!hdr_buf) {
+        free(req_buf);
         snprintf(err_out, err_sz, "Out of memory");
-        close(fd);
         return -1;
     }
 
-    for (;;) {
-        ssize_t r;
-        if (hdr_len >= hdr_cap) {
-            if (hdr_cap >= HTTP_MAX_HDR_BYTES) {
-                snprintf(err_out, err_sz, "Response headers too large");
+    for (int conn_try = 0; conn_try < 2; conn_try++) {
+        int reused = 0;
+        fd = -1;
+        if (use_keepalive && conn_try == 0) {
+            fd = pool_take(u->host, u->port);
+            if (fd >= 0) reused = 1;
+        }
+        if (fd < 0) {
+            fd = dial_host(u->host, u->port, err_out, err_sz);
+            if (fd < 0) {
+                free(req_buf);
                 free(hdr_buf);
-                close(fd);
                 return -1;
             }
-            size_t new_cap = hdr_cap * 2;
-            if (new_cap > HTTP_MAX_HDR_BYTES) {
-                new_cap = HTTP_MAX_HDR_BYTES;
-            }
-            uint8_t *nbuf = (uint8_t *)realloc(hdr_buf, new_cap);
-            if (!nbuf) {
-                snprintf(err_out, err_sz, "Out of memory");
-                free(hdr_buf);
-                close(fd);
-                return -1;
-            }
-            hdr_buf = nbuf;
-            hdr_cap = new_cap;
         }
 
-        r = recv_raw(fd, hdr_buf + hdr_len, hdr_cap - hdr_len);
-        if (r < 0) {
-            snprintf(err_out, err_sz, "recv() failed: %s", strerror(errno));
+        if (send_all(fd, req_buf, req_len) < 0) {
+            int saved = errno;
+            close(fd);
+            if (reused) continue;
+            snprintf(err_out, err_sz, "send() failed: %s", strerror(saved));
+            free(req_buf);
+            free(hdr_buf);
+            return -1;
+        }
+
+        if (body != NULL && body_len > 0) {
+            if (send_all(fd, body, body_len) < 0) {
+                int saved = errno;
+                close(fd);
+                if (reused) continue;
+                snprintf(err_out, err_sz, "send() body failed: %s", strerror(saved));
+                free(req_buf);
+                free(hdr_buf);
+                return -1;
+            }
+        }
+
+        hdr_len = 0;
+        hdr_end = 0;
+        sep_len = 0;
+        int retry_stale = 0;
+        int got_final_hdr = 0;
+        int64_t hdr_deadline = mono_ms() + HTTP_TIMEOUT_MS;
+        for (int interim = 0; interim < 8; interim++) {
+            int found_hdr = find_header_end(hdr_buf, hdr_len, &hdr_end, &sep_len);
+            while (!found_hdr) {
+                if (http_is_aborted()) {
+                    snprintf(err_out, err_sz, "Cancelled");
+                    free(req_buf);
+                    free(hdr_buf);
+                    close(fd);
+                    return -1;
+                }
+                if (mono_ms() > hdr_deadline) {
+                    snprintf(err_out, err_sz, "HTTP header timeout");
+                    free(req_buf);
+                    free(hdr_buf);
+                    close(fd);
+                    return -1;
+                }
+                if (hdr_len >= hdr_cap) {
+                    if (hdr_cap >= HTTP_MAX_HDR_BYTES) {
+                        snprintf(err_out, err_sz, "Response headers too large");
+                        free(req_buf);
+                        free(hdr_buf);
+                        close(fd);
+                        return -1;
+                    }
+                    size_t new_cap = hdr_cap * 2;
+                    if (new_cap > HTTP_MAX_HDR_BYTES) {
+                        new_cap = HTTP_MAX_HDR_BYTES;
+                    }
+                    uint8_t *nbuf = (uint8_t *)realloc(hdr_buf, new_cap);
+                    if (!nbuf) {
+                        snprintf(err_out, err_sz, "Out of memory");
+                        free(req_buf);
+                        free(hdr_buf);
+                        close(fd);
+                        return -1;
+                    }
+                    hdr_buf = nbuf;
+                    hdr_cap = new_cap;
+                }
+
+                ssize_t r = recv_raw(fd, hdr_buf + hdr_len, hdr_cap - hdr_len);
+                if (r < 0) {
+                    if (reused && hdr_len == 0 && !http_is_aborted()) {
+                        retry_stale = 1;
+                        break;
+                    }
+                    snprintf(err_out, err_sz, "recv() failed: %s", strerror(errno));
+                    free(req_buf);
+                    free(hdr_buf);
+                    close(fd);
+                    return -1;
+                }
+                if (r == 0) {
+                    if (reused && hdr_len == 0) retry_stale = 1;
+                    break;
+                }
+                hdr_len += (size_t)r;
+                if (find_header_end(hdr_buf, hdr_len, &hdr_end, &sep_len)) {
+                    found_hdr = 1;
+                    break;
+                }
+            }
+
+            if (retry_stale) break;
+
+            if (!found_hdr) {
+                snprintf(err_out, err_sz, "Incomplete HTTP response headers");
+                free(req_buf);
+                free(hdr_buf);
+                close(fd);
+                return -1;
+            }
+
+            if (parse_headers((const char *)hdr_buf, hdr_end, ph_out) < 0) {
+                snprintf(err_out, err_sz, "Malformed HTTP status line");
+                free(req_buf);
+                free(hdr_buf);
+                close(fd);
+                return -1;
+            }
+
+            if (ph_out->status >= 100 && ph_out->status < 200 && ph_out->status != 101) {
+                size_t adv = hdr_end + sep_len;
+                size_t rem = hdr_len - adv;
+                if (rem > 0) memmove(hdr_buf, hdr_buf + adv, rem);
+                hdr_len = rem;
+                continue;
+            }
+            got_final_hdr = 1;
+            break;
+        }
+
+        if (retry_stale) {
+            close(fd);
+            continue;
+        }
+
+        if (!got_final_hdr) {
+            snprintf(err_out, err_sz, "Too many interim 1xx HTTP responses");
+            free(req_buf);
             free(hdr_buf);
             close(fd);
             return -1;
         }
-        if (r == 0) {
-            break;
-        }
-        hdr_len += (size_t)r;
-        if (find_header_end(hdr_buf, hdr_len, &hdr_end, &sep_len)) {
-            found_hdr = 1;
-            break;
-        }
+
+        free(req_buf);
+        *fd_out = fd;
+        *hdr_buf_out = hdr_buf;
+        if (hdr_cap_out) *hdr_cap_out = hdr_cap;
+        *hdr_len_out = hdr_len;
+        *hdr_end_out = hdr_end;
+        *sep_len_out = sep_len;
+        return 0;
     }
 
-    if (!found_hdr) {
-        snprintf(err_out, err_sz, "Incomplete HTTP response headers");
-        free(hdr_buf);
-        close(fd);
-        return -1;
-    }
+    free(req_buf);
+    free(hdr_buf);
+    return -1;
+}
 
-    if (parse_headers((const char *)hdr_buf, hdr_end, ph_out) < 0) {
-        snprintf(err_out, err_sz, "Malformed HTTP status line");
-        free(hdr_buf);
-        close(fd);
-        return -1;
-    }
-
-    *fd_out = fd;
-    *hdr_buf_out = hdr_buf;
-    *hdr_len_out = hdr_len;
-    *hdr_end_out = hdr_end;
-    *sep_len_out = sep_len;
-    return 0;
+static int open_http_response(const char *method, const ParsedUrl *u,
+                              const char *bearer_token, const char *body,
+                              const char *content_type, uint64_t range_start,
+                              int *fd_out, uint8_t **hdr_buf_out,
+                              size_t *hdr_len_out, size_t *hdr_end_out,
+                              size_t *sep_len_out, ParsedHeaders *ph_out,
+                              char *err_out, size_t err_sz)
+{
+    return open_http_response_ex(method, u, bearer_token, body, content_type, range_start,
+                                 0, 0, fd_out, hdr_buf_out, NULL, hdr_len_out,
+                                 hdr_end_out, sep_len_out, ph_out, err_out, err_sz);
 }
 
 static int perform_single_http(const char *method, const ParsedUrl *u,
@@ -1034,14 +1421,16 @@ static int perform_single_http(const char *method, const ParsedUrl *u,
 {
     int fd = -1;
     uint8_t *hdr_buf = NULL;
+    size_t hdr_cap = 0;
     size_t hdr_len = 0;
     size_t hdr_end = 0;
     size_t sep_len = 0;
     SockReader sr;
 
-    if (open_http_response(method, u, bearer_token, body, content_type, 0,
-                           &fd, &hdr_buf, &hdr_len, &hdr_end, &sep_len,
-                           ph_out, out->error, sizeof(out->error)) < 0) {
+    if (open_http_response_ex(method, u, bearer_token, body, content_type, 0,
+                              1, 1,
+                              &fd, &hdr_buf, &hdr_cap, &hdr_len, &hdr_end, &sep_len,
+                              ph_out, out->error, sizeof(out->error)) < 0) {
         return -1;
     }
 
@@ -1049,13 +1438,15 @@ static int perform_single_http(const char *method, const ParsedUrl *u,
 
     /* If redirecting, skip body read and let caller follow Location */
     if (allow_redirect_skip &&
-        (ph_out->status == 301 || ph_out->status == 302 ||
+        (ph_out->status == 301 || ph_out->status == 302 || ph_out->status == 303 ||
          ph_out->status == 307 || ph_out->status == 308) &&
         ph_out->location[0] != '\0') {
         free(hdr_buf);
         close(fd);
         return 0;
     }
+
+    int can_keepalive = (!ph_out->is_http10 && !ph_out->conn_close);
 
     if (ph_out->status == 204 || ph_out->status == 304 || strcasecmp(method, "HEAD") == 0) {
         out->body = (uint8_t *)malloc(1);
@@ -1067,28 +1458,38 @@ static int perform_single_http(const char *method, const ParsedUrl *u,
         }
         out->body[0] = '\0';
         out->len = 0;
+        if (can_keepalive && hdr_len == hdr_end + sep_len) pool_put(u->host, u->port, fd);
+        else close(fd);
         free(hdr_buf);
-        close(fd);
         return 0;
     }
 
     memset(&sr, 0, sizeof(sr));
     sr.fd = fd;
     sr.buf = hdr_buf;
+    sr.cap = hdr_cap;
     sr.len = hdr_len;
     sr.pos = hdr_end + sep_len;
+    sr.deadline_ms = mono_ms() + 60000;
 
     int body_rc;
+    int framed = 0;
     if (ph_out->is_chunked) {
         body_rc = read_body_chunked(&sr, &out->body, &out->len);
+        framed = 1;
     } else if (ph_out->has_content_length) {
         body_rc = read_body_content_length(&sr, ph_out->content_length, &out->body, &out->len);
+        framed = 1;
     } else {
         body_rc = read_body_until_eof(&sr, &out->body, &out->len);
     }
 
+    if (body_rc == 0 && can_keepalive && framed && sr.pos == sr.len && !sr.eof && !sr.err) {
+        pool_put(u->host, u->port, fd);
+    } else {
+        close(fd);
+    }
     free(sr.buf);
-    close(fd);
 
     if (body_rc < 0) {
         set_error(out, "Failed to read HTTP response body");
@@ -1096,6 +1497,22 @@ static int perform_single_http(const char *method, const ParsedUrl *u,
         out->body = NULL;
         out->len = 0;
         return -1;
+    }
+
+    if (ph_out->is_gzip && out->body != NULL) {
+        uint8_t *unz = NULL;
+        size_t unz_len = 0;
+        if (gunzip_body(out->body, out->len, &unz, &unz_len) < 0) {
+            free(out->body);
+            out->body = NULL;
+            out->len = 0;
+            out->status = 0;
+            set_error(out, "Failed to decompress gzip response");
+            return -1;
+        }
+        free(out->body);
+        out->body = unz;
+        out->len = unz_len;
     }
 
     return 0;
@@ -1108,12 +1525,16 @@ int http_request(const char *method, const char *url, const char *bearer_token,
     char cur_method[16];
     const char *cur_body = body;
     const char *cur_ctype = content_type;
+    const char *orig_token = bearer_token;
     const char *cur_token = bearer_token;
+    ParsedUrl orig_pu;
+    int has_orig_pu = 0;
 
     if (!out) {
         return -1;
     }
     memset(out, 0, sizeof(*out));
+    memset(&orig_pu, 0, sizeof(orig_pu));
 
     if (!method || !method[0] || !url || !url[0]) {
         set_error(out, "Invalid method or URL");
@@ -1130,6 +1551,10 @@ int http_request(const char *method, const char *url, const char *bearer_token,
         if (parse_url(cur_url, &pu, out->error, sizeof(out->error)) < 0) {
             return -1;
         }
+        if (!has_orig_pu) {
+            orig_pu = pu;
+            has_orig_pu = 1;
+        }
 
         memset(&ph, 0, sizeof(ph));
         if (perform_single_http(cur_method, &pu, cur_token, cur_body, cur_ctype,
@@ -1137,7 +1562,7 @@ int http_request(const char *method, const char *url, const char *bearer_token,
             return -1;
         }
 
-        if ((ph.status == 301 || ph.status == 302 ||
+        if ((ph.status == 301 || ph.status == 302 || ph.status == 303 ||
              ph.status == 307 || ph.status == 308) &&
             ph.location[0] != '\0' && hop < HTTP_MAX_REDIRECTS) {
             char next_url[2304];
@@ -1151,11 +1576,12 @@ int http_request(const char *method, const char *url, const char *bearer_token,
                 http_response_free(out);
                 return -1;
             }
-            if (!same_origin(&pu, &next_pu)) {
-                cur_token = NULL;
-            }
-            if ((ph.status == 301 || ph.status == 302) && strcasecmp(cur_method, "POST") == 0) {
-                snprintf(cur_method, sizeof(cur_method), "GET");
+            cur_token = same_origin(&orig_pu, &next_pu) ? orig_token : NULL;
+            if (ph.status == 303 ||
+                ((ph.status == 301 || ph.status == 302) && strcasecmp(cur_method, "POST") == 0)) {
+                if (strcasecmp(cur_method, "HEAD") != 0) {
+                    snprintf(cur_method, sizeof(cur_method), "GET");
+                }
                 cur_body = NULL;
                 cur_ctype = NULL;
             }
@@ -1183,6 +1609,11 @@ static ssize_t recv_poll_cancel(int fd, void *buf, size_t cap,
         struct pollfd pfd;
         int prc;
 
+        if (http_is_aborted()) {
+            if (aborted_out) *aborted_out = 1;
+            errno = ECANCELED;
+            return -2;
+        }
         if (cb && cb(downloaded, total, ud) != 0) {
             if (aborted_out) *aborted_out = 1;
             return -2;
@@ -1517,8 +1948,12 @@ int http_download_file(const char *url, const char *bearer_token,
 
     snprintf(cur_url, sizeof(cur_url), "%s", url);
 
+    const char *orig_token = bearer_token;
     const char *cur_token = bearer_token;
+    ParsedUrl orig_pu;
+    int has_orig_pu = 0;
     int range_retried = 0;
+    memset(&orig_pu, 0, sizeof(orig_pu));
     for (int hop = 0; hop <= HTTP_MAX_REDIRECTS + 1; hop++) {
         ParsedUrl pu;
         ParsedHeaders ph;
@@ -1531,6 +1966,10 @@ int http_download_file(const char *url, const char *bearer_token,
         if (parse_url(cur_url, &pu, ebuf, esz) < 0) {
             return -1;
         }
+        if (!has_orig_pu) {
+            orig_pu = pu;
+            has_orig_pu = 1;
+        }
 
         memset(&ph, 0, sizeof(ph));
         if (open_http_response("GET", &pu, cur_token, NULL, NULL, existing_bytes,
@@ -1541,7 +1980,7 @@ int http_download_file(const char *url, const char *bearer_token,
 
         if (http_status_out) *http_status_out = ph.status;
 
-        if ((ph.status == 301 || ph.status == 302 ||
+        if ((ph.status == 301 || ph.status == 302 || ph.status == 303 ||
              ph.status == 307 || ph.status == 308) &&
             ph.location[0] != '\0' && hop < HTTP_MAX_REDIRECTS) {
             char next_url[2304];
@@ -1555,9 +1994,7 @@ int http_download_file(const char *url, const char *bearer_token,
             if (parse_url(next_url, &next_pu, ebuf, esz) < 0) {
                 return -1;
             }
-            if (!same_origin(&pu, &next_pu)) {
-                cur_token = NULL;
-            }
+            cur_token = same_origin(&orig_pu, &next_pu) ? orig_token : NULL;
             snprintf(cur_url, sizeof(cur_url), "%s", next_url);
             continue;
         }
@@ -1578,6 +2015,12 @@ int http_download_file(const char *url, const char *bearer_token,
             snprintf(ebuf, esz, "HTTP %d", ph.status);
             return -1;
         }
+        if (is_resume && (!ph.has_content_range || ph.content_range_start != existing_bytes)) {
+            free(hdr_buf);
+            close(fd);
+            snprintf(ebuf, esz, "Invalid Content-Range on 206");
+            return -1;
+        }
 
         FILE *fp = fopen(dst_path, is_resume ? "ab" : "wb");
         if (!fp) {
@@ -1591,6 +2034,7 @@ int http_download_file(const char *url, const char *bearer_token,
             }
             return -1;
         }
+        (void)setvbuf(fp, NULL, _IOFBF, 256 * 1024);
 
         int rc;
         size_t body_off = hdr_end + sep_len;

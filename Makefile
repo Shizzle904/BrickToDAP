@@ -348,32 +348,32 @@ host-tests:
 	@$(OUT_DIR)/tests/test_cue
 	@echo "[HOST_CC] apps/jellyfin/src/test_api.c -> $(OUT_DIR)/tests/test_jellyfin_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/jellyfin/src -Ilibs/brick_ipc/include \
+		-Iapps/jellyfin/src -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		apps/jellyfin/src/test_api.c \
 		apps/jellyfin/src/http.c \
 		apps/jellyfin/src/jellyfin.c \
 		libs/brick_ipc/src/*.c \
-		-o $(OUT_DIR)/tests/test_jellyfin_api -lm -lpthread
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_jellyfin_api -lz -lm -lpthread
 	@$(OUT_DIR)/tests/test_jellyfin_api
 	@echo "[HOST_CC] apps/kikoeru/src/test_api.c -> $(OUT_DIR)/tests/test_kikoeru_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/kikoeru/src -Ilibs/brick_ipc/include \
+		-Iapps/kikoeru/src -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		apps/kikoeru/src/test_api.c \
 		apps/kikoeru/src/http.c \
 		apps/kikoeru/src/kikoeru.c \
 		apps/kikoeru/src/download.c \
 		libs/brick_ipc/src/cJSON.c \
-		-o $(OUT_DIR)/tests/test_kikoeru_api -lm -lpthread
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_kikoeru_api -lz -lm -lpthread
 	@$(OUT_DIR)/tests/test_kikoeru_api
 	@echo "[HOST_CC] tests/test_dl_queue.c -> $(OUT_DIR)/tests/test_dl_queue"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/jellyfin/src -Ilibs/brick_platform/include -Ilibs/brick_ipc/include \
+		-Iapps/jellyfin/src -Ilibs/brick_platform/include -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		tests/test_dl_queue.c \
 		apps/jellyfin/src/download.c \
 		apps/jellyfin/src/http.c \
 		apps/jellyfin/src/jellyfin.c \
 		libs/brick_ipc/src/*.c \
-		-o $(OUT_DIR)/tests/test_dl_queue -lm -lpthread
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_dl_queue -lz -lm -lpthread
 	@$(OUT_DIR)/tests/test_dl_queue
 	@if [ -f "$(HOST_DEPS)/lib/libsoxr.a" ]; then \
 		echo "[HOST_CC] tests/test_oversample.c -> $(OUT_DIR)/tests/test_oversample"; \

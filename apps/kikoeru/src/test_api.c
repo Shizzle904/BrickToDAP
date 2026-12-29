@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
@@ -227,6 +228,252 @@ static int test_part_on_quit_and_cancel(void)
     return rc;
 }
 
+static int kiko_read_hdr_req(int fd, char *buf, size_t cap)
+{
+    size_t len = 0;
+    while (len + 1 < cap) {
+        ssize_t n = recv(fd, buf + len, cap - 1 - len, 0);
+        if (n <= 0) return -1;
+        len += (size_t)n;
+        buf[len] = '\0';
+        char *end = strstr(buf, "\r\n\r\n");
+        if (end) {
+            const char *cl = strstr(buf, "Content-Length:");
+            size_t body_need = 0;
+            if (cl) body_need = (size_t)strtoul(cl + 15, NULL, 10);
+            size_t have = len - (size_t)((end + 4) - buf);
+            while (have < body_need && len + 1 < cap) {
+                n = recv(fd, buf + len, cap - 1 - len, 0);
+                if (n <= 0) break;
+                len += (size_t)n;
+                have += (size_t)n;
+                buf[len] = '\0';
+            }
+            return (int)len;
+        }
+    }
+    return -1;
+}
+
+static struct {
+    int lfd_a, lfd_b, port_a, port_b;
+    int accepts_a;
+    int saw_auth_on_b;
+    int saw_auth_back_on_a;
+    int saw_gzip_accept;
+    int saw_303_get;
+    uint8_t gz_buf[256];
+    size_t gz_len;
+} g_khttp;
+
+static void *kiko_srv_b(void *arg)
+{
+    (void)arg;
+    struct sockaddr_in ca;
+    socklen_t cl = sizeof(ca);
+    int fd = accept(g_khttp.lfd_b, (struct sockaddr *)&ca, &cl);
+    if (fd >= 0) {
+        char req[2048];
+        if (kiko_read_hdr_req(fd, req, sizeof(req)) > 0) {
+            if (strstr(req, "Authorization:") != NULL) g_khttp.saw_auth_on_b = 1;
+            char resp[512];
+            int rn = snprintf(resp, sizeof(resp),
+                              "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/back\r\n"
+                              "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                              g_khttp.port_a);
+            (void)send(fd, resp, (size_t)rn, MSG_NOSIGNAL);
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static void *kiko_srv_a(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct sockaddr_in ca;
+        socklen_t cl = sizeof(ca);
+        int fd = accept(g_khttp.lfd_a, (struct sockaddr *)&ca, &cl);
+        if (fd < 0) break;
+        g_khttp.accepts_a++;
+        for (;;) {
+            char req[2048];
+            if (kiko_read_hdr_req(fd, req, sizeof(req)) <= 0) break;
+            if (strstr(req, "Accept-Encoding: gzip") != NULL) g_khttp.saw_gzip_accept = 1;
+            if (strncmp(req, "GET /ka1 ", 9) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\none";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+            } else if (strncmp(req, "GET /ka2 ", 9) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /gz ", 8) == 0) {
+                char hdr[256];
+                int hn = snprintf(hdr, sizeof(hdr),
+                                  "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                                  g_khttp.gz_len);
+                (void)send(fd, hdr, (size_t)hn, MSG_NOSIGNAL);
+                (void)send(fd, g_khttp.gz_buf, g_khttp.gz_len, MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "POST /c100 ", 11) == 0) {
+                const char *c = "HTTP/1.1 100 Continue\r\n\r\n"
+                                "HTTP/1.1 303 See Other\r\nLocation: /after303\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)send(fd, c, strlen(c), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /after303 ", 14) == 0) {
+                g_khttp.saw_303_get = 1;
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /redir-a ", 13) == 0) {
+                char resp[512];
+                int rn = snprintf(resp, sizeof(resp),
+                                  "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/bounce\r\n"
+                                  "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                                  g_khttp.port_b);
+                (void)send(fd, resp, (size_t)rn, MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /back ", 10) == 0) {
+                if (strstr(req, "Authorization: Bearer tok-kiko") != NULL) g_khttp.saw_auth_back_on_a = 1;
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nback";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /bad206 ", 12) == 0) {
+                const char *r = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else if (strncmp(req, "GET /good206 ", 13) == 0) {
+                const char *r = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nefgh";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            } else {
+                const char *r = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                break;
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static int test_kiko_http_loopback(void)
+{
+    memset(&g_khttp, 0, sizeof(g_khttp));
+    g_khttp.lfd_a = socket(AF_INET, SOCK_STREAM, 0);
+    g_khttp.lfd_b = socket(AF_INET, SOCK_STREAM, 0);
+    if (g_khttp.lfd_a < 0 || g_khttp.lfd_b < 0) return 1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(g_khttp.lfd_a, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(g_khttp.lfd_a, 8) != 0) return 1;
+    if (bind(g_khttp.lfd_b, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(g_khttp.lfd_b, 8) != 0) return 1;
+    socklen_t alen = sizeof(sa);
+    getsockname(g_khttp.lfd_a, (struct sockaddr *)&sa, &alen);
+    g_khttp.port_a = ntohs(sa.sin_port);
+    alen = sizeof(sa);
+    getsockname(g_khttp.lfd_b, (struct sockaddr *)&sa, &alen);
+    g_khttp.port_b = ntohs(sa.sin_port);
+
+    const char *plain = "hello-gzip-kikoeru-payload";
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return 1;
+    zs.next_in = (Bytef *)plain;
+    zs.avail_in = (uInt)strlen(plain);
+    zs.next_out = g_khttp.gz_buf;
+    zs.avail_out = (uInt)sizeof(g_khttp.gz_buf);
+    if (deflate(&zs, Z_FINISH) != Z_STREAM_END) { deflateEnd(&zs); return 1; }
+    g_khttp.gz_len = (size_t)zs.total_out;
+    deflateEnd(&zs);
+
+    pthread_t ta, tb;
+    pthread_create(&ta, NULL, kiko_srv_a, NULL);
+    pthread_create(&tb, NULL, kiko_srv_b, NULL);
+
+    char url[256];
+    HttpResponse resp;
+    int rc = 0;
+
+    /* 1) Keep-Alive reuse: 2 requests -> 1 TCP accept */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/ka1", g_khttp.port_a);
+    if (http_request("GET", url, NULL, NULL, NULL, &resp) != 0 || resp.status != 200 || strcmp((char *)resp.body, "one") != 0) rc = 1;
+    http_response_free(&resp);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/ka2", g_khttp.port_a);
+    if (http_request("GET", url, NULL, NULL, NULL, &resp) != 0 || resp.status != 200 || strcmp((char *)resp.body, "two") != 0) rc = 1;
+    http_response_free(&resp);
+    if (g_khttp.accepts_a != 1) {
+        fprintf(stderr, "[FAIL] kikoeru keep-alive expected 1 accept, got %d\n", g_khttp.accepts_a);
+        rc = 1;
+    }
+
+    /* 2) gzip decompression */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/gz", g_khttp.port_a);
+    if (http_request("GET", url, NULL, NULL, NULL, &resp) != 0 || resp.status != 200 ||
+        strcmp((char *)resp.body, plain) != 0 || !g_khttp.saw_gzip_accept) {
+        fprintf(stderr, "[FAIL] kikoeru gzip failed\n");
+        rc = 1;
+    }
+    http_response_free(&resp);
+
+    /* 3) 100 Continue + 303 See Other -> GET */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/c100", g_khttp.port_a);
+    if (http_request("POST", url, NULL, "{}", "application/json", &resp) != 0 ||
+        resp.status != 200 || strcmp((char *)resp.body, "ok") != 0 || !g_khttp.saw_303_get) {
+        fprintf(stderr, "[FAIL] kikoeru 100+303 failed\n");
+        rc = 1;
+    }
+    http_response_free(&resp);
+
+    /* 4) Cross-origin redirect A -> B -> A strips on B, restores on A */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/redir-a", g_khttp.port_a);
+    if (http_request("GET", url, "tok-kiko", NULL, NULL, &resp) != 0 ||
+        resp.status != 200 || strcmp((char *)resp.body, "back") != 0 ||
+        g_khttp.saw_auth_on_b || !g_khttp.saw_auth_back_on_a) {
+        fprintf(stderr, "[FAIL] kikoeru redirect auth restore failed (b=%d a=%d)\n",
+                g_khttp.saw_auth_on_b, g_khttp.saw_auth_back_on_a);
+        rc = 1;
+    }
+    http_response_free(&resp);
+
+    /* 5) 206 Content-Range start offset check */
+    const char *tmp_part = "/tmp/test_kiko_206.part";
+    FILE *pf = fopen(tmp_part, "wb");
+    if (pf) { fputs("abcd", pf); fclose(pf); }
+    int st = 0;
+    char eb[128] = "";
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/bad206", g_khttp.port_a);
+    if (http_download_file(url, NULL, tmp_part, NULL, NULL, &st, eb, sizeof(eb)) == 0) {
+        fprintf(stderr, "[FAIL] kikoeru bad206 was accepted\n");
+        rc = 1;
+    }
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d/good206", g_khttp.port_a);
+    if (http_download_file(url, NULL, tmp_part, NULL, NULL, &st, eb, sizeof(eb)) != 0) {
+        fprintf(stderr, "[FAIL] kikoeru good206 failed: %s\n", eb);
+        rc = 1;
+    } else {
+        char got[16] = "";
+        pf = fopen(tmp_part, "rb");
+        if (pf) { (void)fread(got, 1, 8, pf); fclose(pf); }
+        if (strcmp(got, "abcdefgh") != 0) {
+            fprintf(stderr, "[FAIL] kikoeru good206 content='%s'\n", got);
+            rc = 1;
+        }
+    }
+    unlink(tmp_part);
+
+    shutdown(g_khttp.lfd_a, SHUT_RDWR);
+    close(g_khttp.lfd_a);
+    shutdown(g_khttp.lfd_b, SHUT_RDWR);
+    close(g_khttp.lfd_b);
+    pthread_join(ta, NULL);
+    pthread_join(tb, NULL);
+    return rc;
+}
+
+
 static int run_offline_unit_tests(void)
 {
     char enc[64];
@@ -341,6 +588,7 @@ static int run_offline_unit_tests(void)
     }
 
     if (test_part_on_quit_and_cancel() != 0) return 1;
+    if (test_kiko_http_loopback() != 0) return 1;
 
     printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue)\n");
     return 0;
