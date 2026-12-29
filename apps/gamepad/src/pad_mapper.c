@@ -78,6 +78,11 @@ static void encode_gamepad(const PadCfg *cfg, const PadRawState *raw, PadHidPack
         if (m & PAD_BIT(BP_BTN_A)) btns |= (1u << 1);
         if (m & PAD_BIT(BP_BTN_Y)) btns |= (1u << 2);
         if (m & PAD_BIT(BP_BTN_X)) btns |= (1u << 3);
+    } else if (cfg->layout == PAD_LAYOUT_DINPUT) {
+        if (m & PAD_BIT(BP_BTN_Y)) btns |= (1u << 0);
+        if (m & PAD_BIT(BP_BTN_B)) btns |= (1u << 1);
+        if (m & PAD_BIT(BP_BTN_A)) btns |= (1u << 2);
+        if (m & PAD_BIT(BP_BTN_X)) btns |= (1u << 3);
     } else {
         /* Nintendo / Japanese handheld layout:
          * B0=A, B1=B, B2=X, B3=Y */
@@ -320,9 +325,23 @@ static const PadHelpItem k_help_nintendo[10] = {
     { "长按MENU","本机菜单",      "Hold: App Menu" },
 };
 
+static const PadHelpItem k_help_dinput[10] = {
+    { "↑↓←→",   "十字键 / 左摇杆", "D-Pad / L-Stick" },
+    { "Y / B",  "按钮 1 / 2",    "Button 1 / 2" },
+    { "A / X",  "按钮 3 / 4",    "Button 3 / 4" },
+    { "L1 R1",  "按钮 5 / 6",    "Button 5 / 6" },
+    { "L2 R2",  "按钮 7 / 8",    "Button 7 / 8" },
+    { "SELECT", "按钮 9",        "Button 9" },
+    { "START",  "按钮 10",       "Button 10" },
+    { "F1 F2",  "按钮 11 / 12",  "Button 11 / 12" },
+    { "MENU",   "短按 按钮 13",  "Tap: Button 13" },
+    { "长按MENU","本机菜单",      "Hold: App Menu" },
+};
+
 const PadHelpItem *pad_mapper_help(PadMode mode, PadLayout layout, int *out_count) {
     if (out_count) *out_count = 10;
     if (mode == PAD_MODE_MEDIA)    return k_help_media;
     if (mode == PAD_MODE_KEYBOARD) return k_help_keyboard;
+    if (layout == PAD_LAYOUT_DINPUT) return k_help_dinput;
     return layout == PAD_LAYOUT_NINTENDO ? k_help_nintendo : k_help_xbox;
 }

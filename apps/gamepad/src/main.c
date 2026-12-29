@@ -11,6 +11,7 @@
  * - Cleanly restores prior Bluetooth state & BrickToDAP btaudio hook on normal or crash exit.
  */
 #include "bt_hid.h"
+#include "bt_rssi.h"
 #include "cfg.h"
 #include "pad_input.h"
 #include "pad_mapper.h"
@@ -142,7 +143,7 @@ static void *input_thread(void *arg) {
 
 static void menu_open(void) {
     const char *modes[]   = { bu_tr("蓝牙手柄", "Gamepad"), bu_tr("媒体遥控", "Media Remote"), bu_tr("无线键盘", "Keyboard") };
-    const char *layouts[] = { bu_tr("Xbox / PC", "Xbox / PC"), bu_tr("任天堂 / 原生", "Nintendo") };
+    const char *layouts[] = { bu_tr("Xbox / PC", "Xbox / PC"), bu_tr("任天堂 / 原生", "Nintendo"), "DirectInput" };
     const char *dpads[]   = { bu_tr("十字键", "D-Pad"), bu_tr("模拟左摇杆", "Left Stick"), bu_tr("FN 拨杆切换", "FN Switch") };
     const char *fns[]     = { bu_tr("切左摇杆", "L-Stick Swap"), bu_tr("息屏继续操控", "Screen Off"), bu_tr("锁定防误触", "Hold Lock"), bu_tr("禁用", "Disabled") };
 
@@ -252,7 +253,7 @@ int main(int argc, char **argv) {
     BpSysStatus sys;
     bp_poll_sys_status(&sys);
     BuModal power = { 0 }, leave = { 0 };
-    uint32_t last_sys = bp_now_ms(), last_active = bp_now_ms();
+    uint32_t last_sys = bp_now_ms(), last_active = bp_now_ms(), last_rssi = 0;
     int held_awake = 1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
     int was_connected = 0, low_warned = 0;
 
@@ -398,6 +399,15 @@ int main(int argc, char **argv) {
             held_awake = awake;
         }
         bi_powertuner_adapt(600000, 2, !bp_is_screen_off());
+
+        /* Signal strength: every 3 s, only while linked and someone can see it */
+        if (s_bt.state != BT_HID_CONNECTED) {
+            pad_ui_set_signal(0, 0);
+        } else if (!bp_is_screen_off() && (uint32_t)(now - last_rssi) >= 3000u) {
+            int db = 0;
+            last_rssi = now;
+            if (pad_ui_set_signal(bt_rssi_read(s_bt.host_mac, &db) == 0, db)) dirty = 1;
+        }
 
         if ((uint32_t)(now - last_sys) >= 4000u) {
             last_sys = now;

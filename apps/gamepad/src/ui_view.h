@@ -15,6 +15,9 @@ void pad_ui_draw_waiting(const BtHidStatus *st, const PadCfg *cfg, int host_sel)
 void pad_ui_draw_connected(const BtHidStatus *st, const PadCfg *cfg,
                            const PadRawState *raw, int hold_locked);
 
+/* Link signal shown on the connected screen; returns 1 when what is shown changed. */
+int pad_ui_set_signal(int known, int db);
+
 /* Returns localized short label for the current control mode. */
 const char *pad_ui_mode_label(const PadCfg *cfg);
 

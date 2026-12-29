@@ -318,6 +318,21 @@ int main(int argc, char **argv) {
         assert(usb_opens == opens + 1 && st.dropouts == drops && st.overruns == lost);
         assert(fabsf(peak - 0.5f) < 0.01f && jump < 3.3f / (float)fmt[i][0] * 1000.f);
     }
+    c.style = 1; c.style_level = 2;             /* tape, strong: it changes the level of a plain tone */
+    engine_set_sound(&c);
+    run(0.6);
+    fresh();
+    run(0.6);
+    printf("  tape at 96 kHz: peak %.3f\n", peak);
+    assert(st.out_ok && fabsf(peak - 0.5f) > 0.005f);
+    pc_format(384000, 4);                       /* too fast for the styles: left alone */
+    run(0.8);
+    fresh();
+    run(0.6);
+    printf("  tape at 384 kHz: peak %.3f\n", peak);
+    assert(st.in_rate == 384000 && fabsf(peak - 0.5f) < 0.01f);
+    c.style = 0;
+    engine_set_sound(&c);
     engine_set_format(DAC_MODE_SOUND, 96000, 24);       /* back to a fixed one: the module no longer decides */
     pc_format(44100, 2);
     run(0.6);

@@ -150,7 +150,7 @@ host-tests:
 		-DBRICK_GAMEPAD_NO_HW_INPUT -DBRICK_GAMEPAD_MOCK_BT \
 		-Iapps/gamepad/src -Ilibs/brick_platform/include \
 		tests/test_gamepad.c apps/gamepad/src/hid_desc.c apps/gamepad/src/pad_mapper.c \
-		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/cfg.c \
+		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/bt_rssi.c apps/gamepad/src/cfg.c \
 		-o $(OUT_DIR)/tests/test_gamepad
 	@$(OUT_DIR)/tests/test_gamepad
 	@echo "[HOST_CC] tests/test_gamepad_app.c -> $(OUT_DIR)/tests/test_gamepad_app"
@@ -416,7 +416,7 @@ host-tests:
 		$(HOST_CC) $(HOST_CFLAGS) -DDAC_NOW_FILE='"c_now"' -DDAC_LINK_FILE='"link"' -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
 			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain tests/test_dac_engine.c tests/os_r8b_host_stub.c \
 			apps/dac/src/engine.c apps/dac/src/asrc.c apps/dac/src/btsink.c apps/dac/src/btparse.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
-			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c \
+			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c libs/brick_audio/src/style_fx.c \
 			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
 			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
 		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \

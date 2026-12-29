@@ -12,7 +12,7 @@ CFLAGS := $(BASE_CFLAGS) \
 	-I$(ROOT_DIR)/libs/brick_ipc/include
 
 LIB_FILES := $(addprefix $(OUT_DIR)/lib/lib,brick_ui.a brick_platform.a brick_ipc.a)
-OBJS := $(addprefix $(OBJ_DIR)/,main.o hid_desc.o pad_mapper.o pad_input.o bt_hid.o cfg.o ui_view.o)
+OBJS := $(addprefix $(OBJ_DIR)/,main.o hid_desc.o pad_mapper.o pad_input.o bt_hid.o bt_rssi.o cfg.o ui_view.o)
 
 .PHONY: all package clean
 

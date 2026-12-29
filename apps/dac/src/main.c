@@ -5,6 +5,7 @@
 #include "engine.h"
 #include "btsink.h"
 #include "panel.h"
+#include "style_fx.h"
 #include "remote.h"
 #include "brick_ipc.h"
 #include "brick_platform.h"
@@ -263,7 +264,9 @@ static void draw_playing(void) {
     bu_draw_text(BU_FONT_XS, bu_tr("音效", "Sound"), 612, 284, 384, BU_ALIGN_LEFT, accent);
     panel_eq_text(b, sizeof(b));
     effect_row(318, bu_tr("均衡器", "EQ"), b);
-    effect_row(358, bu_tr("电子管", "Tube"), snd->tube_on ? panel_tube_name(snd->tube_preset) : "");
+    effect_row(358, snd->style ? bu_tr("风格", "Style") : bu_tr("电子管", "Tube"),
+               snd->style ? style_name(snd->style, bu_lang_get() == BU_LANG_ZH)
+                          : snd->tube_on ? panel_tube_name(snd->tube_preset) : "");
     snprintf(b, sizeof(b), "%d Hz", snd->xf_fcut);
     effect_row(398, "Crossfeed", snd->xf_on ? b : "");
     if (s_st.out_ok && ((s_st.swr_rate > 0 && s_st.swr_rate != s_st.in_rate) || s_st.out_rate != s_st.in_rate))
@@ -546,7 +549,7 @@ static void cpu_floor(void) {
     if (s_st.receiving) {
         const BiSoundCfg *c = panel_sound();
         /* the convolver counts like Tube H2: one more stage at the input rate */
-        need = os_adaptive_dac_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter, c->tube_on || c->ir_on, s_st.in_rate, s_bt_app);
+        need = os_adaptive_dac_khz((OsOutMode)c->os_out, (OsFilter)c->os_filter, c->tube_on || c->style || c->ir_on, s_st.in_rate, s_bt_app);
     }
     bi_powertuner_adapt_steady(need, 2, 1);
     bi_powertuner_adapt_xruns(s_st.dropouts + s_st.overruns);

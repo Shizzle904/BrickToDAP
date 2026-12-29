@@ -17,6 +17,7 @@ typedef enum {
 typedef enum {
     PAD_LAYOUT_XBOX = 0,     /* Physical B->South(A), A->East(B), Y->West(X), X->North(Y) */
     PAD_LAYOUT_NINTENDO,     /* Physical A->Btn0, B->Btn1, X->Btn2, Y->Btn3 */
+    PAD_LAYOUT_DINPUT,       /* Old PC DirectInput order: Btn0=West, 1=South, 2=East, 3=North */
     PAD_LAYOUT_COUNT
 } PadLayout;
 

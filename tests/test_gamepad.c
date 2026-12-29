@@ -1,6 +1,7 @@
 /* Host-side unit tests for BrickGamepad core modules (zero BT/SDL hardware required). */
 #define _GNU_SOURCE
 #include "bt_hid.h"
+#include "bt_rssi.h"
 #include "cfg.h"
 #include "hid_desc.h"
 #include "pad_input.h"
@@ -68,6 +69,23 @@ static void test_gamepad_mapper(void) {
     assert((int8_t)out[0].data[5] == 127);  /* Left Stick Y */
 
     /* Nintendo layout maps physical A->bit0, B->bit1 */
+    /* DirectInput order differs from the other two only on the face buttons */
+    {
+        static const BpButton face[4] = { BP_BTN_Y, BP_BTN_B, BP_BTN_A, BP_BTN_X };
+        cfg.layout = PAD_LAYOUT_DINPUT;
+        for (int i = 0; i < 4; i++) {
+            PadMapperState m;
+            PadHidPacket out[3];
+            PadRawState r = { 1u << face[i], 0 };
+            pad_mapper_init(&m);
+            assert(pad_mapper_encode(&m, &cfg, &r, out) >= 1);
+            assert(out[0].data[1] == (1u << i) && out[0].data[2] == 0);
+        }
+        const uint8_t ev[10] = { 0x04, 0x0E, 7, 1, 0x05, 0x14, 0, 0x2A, 0x00, 0xF6 };
+        int db = 0;
+        assert(bt_rssi_parse(ev, sizeof(ev), 0x2A, &db) == 0 && db == -10);
+        assert(bt_rssi_parse(ev, sizeof(ev), 0x2B, &db) != 0 && bt_rssi_parse(ev, 9, 0x2A, &db) != 0);
+    }
     cfg.layout = PAD_LAYOUT_NINTENDO;
     raw.fn_on = 0;
     raw.btn_mask = BIT(BP_BTN_A) | BIT(BP_BTN_F1) | BIT(BP_BTN_F2);
