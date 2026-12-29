@@ -262,7 +262,7 @@ static void build(void *u, int stage, int row, BuChainView *v) {
     char os_help[420] = "";
     switch (stage) {
     case ST_TUBE:
-        add(v, SND_TUBE_ON, bu_tr("开关", "Tube Glow"), 0);
+        add(v, SND_TUBE_ON, bu_tr("胆味", "Tube Glow"), 0);
         add(v, SND_TUBE_TONE, bu_tr("预设", "Preset"), !s_eff.tube_on);
         add(v, SND_TUBE_MATCH, bu_tr("响度补偿", "Loudness Match"), !s_eff.tube_on);
         add(v, SND_STYLE, bu_tr("风格", "Style"), 0);
@@ -318,7 +318,7 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         }
         break;
     case ST_EQ:
-        add(v, SND_EQ_ON, bu_tr("开关", "EQ"), 0);
+        add(v, SND_EQ_ON, bu_tr("均衡器", "EQ"), 0);
         add(v, SND_EQ_PRESET, bu_tr("预设", "Preset"), !eq_on);
         add(v, SND_IR_ON, bu_tr("卷积 (IR)", "Convolver (IR)"), 0);
         add(v, SND_IR_FILE, bu_tr("IR 文件", "IR File"), !s_eff.ir_on);
