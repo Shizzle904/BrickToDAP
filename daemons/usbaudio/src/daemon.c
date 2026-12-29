@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <eq_common.h>
+#include <hp_balance.h>
 #include "brick_ipc.h"
 #include "cJSON.h"
 
@@ -663,6 +664,24 @@ static void jack_open_if_needed(void) {
     closedir(dir);
 }
 
+/* Headphone attenuation and balance for the EQ plugin: the saved choice plus the jack state. */
+static HpBal g_hp_bal;
+
+static void hp_bal_load(void) {
+    char dir[512], path[600];
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir)) != 0) return;
+    snprintf(path, sizeof(path), "%s/" HP_BAL_CFG, dir);
+    hp_cfg_load(path, &g_hp_bal);
+}
+
+static void hp_publish(void) {
+    static char last[32];
+    char line[32];
+    int n = hp_publish_format(line, sizeof(line), g_hp_bal, g_hp_plugged);
+    if (strcmp(line, last) == 0) return;
+    if (bi_write_file_atomic(HP_BAL_FILE, line, (size_t)n) == 0) memcpy(last, line, sizeof(last));
+}
+
 static void get_card_name(int card_idx, char *buf, size_t sz) {
     char *longname = NULL;
     if (snd_card_get_longname(card_idx, &longname) == 0 && longname) {
@@ -1235,6 +1254,8 @@ int main(int argc, char **argv) {
     jack_open_if_needed();
     volkey_open_if_needed();
     cmd_fifo_init();
+    hp_bal_load();
+    hp_publish();
 
     DaemonState st;
     memset(&st, 0, sizeof(st));
@@ -1303,6 +1324,8 @@ int main(int argc, char **argv) {
             if (access(USBEQ_RELOAD_FLAG, F_OK) == 0) {
                 unlink(USBEQ_RELOAD_FLAG);
                 load_settings_and_push_shm(&cfg);
+                hp_bal_load();
+                hp_publish();
                 st.usb_eq_enabled = cfg.eq_enabled ? 1 : 0;
                 st.builtin_eq_enabled = cfg.builtin_eq.eq_enabled ? 1 : 0;
                 st.bt_eq_enabled = cfg.bt_eq.eq_enabled ? 1 : 0;
@@ -1631,7 +1654,7 @@ int main(int argc, char **argv) {
                 }
                 if (need_hid_rescan) {
                     usleep(50000);
-                    if (g_jack_fd < 0) jack_open_if_needed();
+                    if (g_jack_fd < 0) { jack_open_if_needed(); hp_publish(); }
                     if (g_volkey_fd < 0) volkey_open_if_needed();
                     if (hid_rescan_usb_devices()) state_dirty = 1;
                 }
@@ -1675,6 +1698,7 @@ int main(int argc, char **argv) {
                                 int plugged = jev[k].value ? 1 : 0;
                                 if (plugged != g_hp_plugged) {
                                     g_hp_plugged = plugged;
+                                    hp_publish();
                                     log_msg("[JACK] 3.5mm Headphone %s", plugged ? "inserted" : "removed");
                                     bi_osd_device_toast_send("jack", "", plugged, 2000);
                                     state_dirty = 1;
