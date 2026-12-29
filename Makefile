@@ -274,6 +274,11 @@ host-tests:
 		tests/test_adaptive_daemon.c daemons/powertuner/src/adaptive.c daemons/powertuner/src/charge_limit.c libs/brick_ipc/src/*.c \
 		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_adaptive_daemon
 	@$(OUT_DIR)/tests/test_adaptive_daemon
+	@echo "[HOST_CC] tests/test_font_cache.c -> $(OUT_DIR)/tests/test_font_cache"
+	@$(HOST_CC) -std=c99 -O1 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Itests/stubs/sdl \
+		-Ilibs/brick_ui/include -Ilibs/brick_ui/src -Ilibs/brick_ipc/include -Ilibs/brick_platform/include \
+		tests/test_font_cache.c -no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -o $(OUT_DIR)/tests/test_font_cache
+	@$(OUT_DIR)/tests/test_font_cache
 	@echo "[HOST_CC] tests/test_charge_limit.c -> $(OUT_DIR)/tests/test_charge_limit"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src \
