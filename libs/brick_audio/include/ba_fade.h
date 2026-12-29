@@ -46,6 +46,7 @@ static inline void ba_fade_run_f32(BaFade *f, float *lr, int frames, float targe
     float step = ba_fade_step(rate);
     for (int i = 0; i < frames; i++) {
         float g = ba_fade_next(f, target, step);
+        if (g >= 1.0f) return;          /* the rest of the block stays as it is */
         lr[2 * i] *= g;
         lr[2 * i + 1] *= g;
     }
@@ -56,6 +57,7 @@ static inline void ba_fade_run_s16(BaFade *f, int16_t *lr, int frames, float tar
     float step = ba_fade_step(rate);
     for (int i = 0; i < frames; i++) {
         float g = ba_fade_next(f, target, step);
+        if (g >= 1.0f) return;
         lr[2 * i] = (int16_t)((float)lr[2 * i] * g);
         lr[2 * i + 1] = (int16_t)((float)lr[2 * i + 1] * g);
     }

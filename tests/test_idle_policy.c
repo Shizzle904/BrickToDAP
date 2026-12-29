@@ -44,6 +44,11 @@ static void test_keymon_health(void) {
     assert(keymon_helper_child(getpid()) == 0);
     assert(waitpid(other, &status, WNOHANG) == 0);
 
+    /* a helper that has exited but not been reaped is nothing to kill */
+    pid_t zombie = spawn_sh(": amixer", "sh");
+    assert(keymon_helper_child(getpid()) == 0);
+    assert(waitpid(zombie, &status, 0) == zombie);
+
     assert(!keymon_deep_sleep_running());
     pid_t sleeper = spawn_sh("sleep 30; :", "deep_sleep.sh");
     assert(keymon_deep_sleep_running());
