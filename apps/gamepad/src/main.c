@@ -391,6 +391,7 @@ int main(int argc, char **argv) {
                              s_bt.paired[s_host_sel].name);
                     bu_modal_open(&forget, BU_MODAL_CONFIRM, bu_tr("遗忘主机", "Forget host"), body,
                                   bu_tr("遗忘", "Forget"), bu_tr("取消", "Cancel"));
+                    forget.selected_idx = 1; /* a stray A must not forget the host */
                 }
             }
         }
