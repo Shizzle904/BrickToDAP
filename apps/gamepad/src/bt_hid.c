@@ -107,6 +107,17 @@ int bt_hidp_handle_ctrl(const uint8_t *in, size_t in_len,
     }
 }
 
+int bt_hid_retry_delay_s(int attempt) {
+    static const int first[] = { 2, 3, 5, 10, 15 };
+    if (attempt < 0 || attempt >= 24) return -1;   /* about ten minutes in all */
+    return attempt < 5 ? first[attempt] : 30;
+}
+
+/* A host that closes the link itself shows up as ECONNRESET; anything else was not asked for. */
+int bt_hid_drop_is_retryable(int err) {
+    return err != ECONNRESET;
+}
+
 int bt_mac_is_valid(const char *mac) {
     if (!mac || strlen(mac) != 17u) return 0;
     for (int i = 0; i < 17; i++) {
@@ -646,6 +657,35 @@ static time_t mono_sec(void) {
     return ts.tv_sec;
 }
 
+/* Set after a link is lost; the server thread pages the same host again. */
+typedef struct {
+    char   mac[18];    /* empty = nothing to do */
+    int    attempt;
+    time_t at;
+} Retry;
+
+static void retry_schedule(Retry *r) {
+    int d = bt_hid_retry_delay_s(r->attempt);
+    if (d < 0) r->mac[0] = '\0';
+    else r->at = mono_sec() + d;
+}
+
+/* Closes a link that failed on its own and, if it was fully up, arranges to reconnect. */
+static void drop_client(int *ctrl_fd, int *intr_fd, int err, Retry *r) {
+    char mac[18];
+    pthread_mutex_lock(&s_srv.mu);
+    int was_up = s_srv.st.state == BT_HID_CONNECTED;
+    snprintf(mac, sizeof(mac), "%s", s_srv.st.host_mac);
+    pthread_mutex_unlock(&s_srv.mu);
+    close_client(ctrl_fd, intr_fd);
+    fprintf(stderr, "[bt_hid] link closed, error %d\n", err);
+    if (was_up && bt_hid_drop_is_retryable(err) && bt_mac_is_valid(mac)) {
+        snprintf(r->mac, sizeof(r->mac), "%s", mac);
+        r->attempt = 0;
+        retry_schedule(r);
+    }
+}
+
 static void *server_thread(void *arg) {
     (void)arg;
     char cmd[192];
@@ -695,6 +735,7 @@ static void *server_thread(void *arg) {
     int cli_ctrl = -1, cli_intr = -1;
     time_t discov_until = 0;
     int just_connected = 0;
+    Retry retry = { "", 0, 0 };
 
     for (;;) {
         pthread_mutex_lock(&s_srv.mu);
@@ -720,6 +761,18 @@ static void *server_thread(void *arg) {
         }
         pthread_mutex_unlock(&s_srv.mu);
         if (quit) break;
+
+        /* Anything the user asks for ends the automatic retries; otherwise page when due. */
+        int retrying = 0;
+        if (want_cmd == CMD_CONNECT || want_cmd == CMD_DISCONNECT || want_cmd == CMD_FORGET ||
+            want_cmd == CMD_DISCOVERABLE_ON) {
+            retry.mac[0] = '\0';
+        } else if (want_cmd == CMD_NONE && retry.mac[0] && cli_ctrl < 0 && cli_intr < 0 &&
+                   discov_until == 0 && mono_sec() >= retry.at) {
+            want_cmd = CMD_CONNECT;
+            snprintf(want_mac, sizeof(want_mac), "%s", retry.mac);
+            retrying = 1;
+        }
 
         if (want_cmd == CMD_DISCOVERABLE_ON) {
             int win = want_int > 0 ? want_int : 180;
@@ -766,12 +819,17 @@ static void *server_thread(void *arg) {
                 if (ifd >= 0) close(ifd);
                 if (cfd >= 0) close(cfd);
                 close_client(&cli_ctrl, &cli_intr);
+                if (retrying) {
+                    retry.attempt++;
+                    retry_schedule(&retry);
+                }
             }
         }
 
         if (just_connected && cli_intr < 0) just_connected = 0; /* dropped before setup */
         if (just_connected) {
             just_connected = 0;
+            retry.mac[0] = '\0';
             char mac[18], hname[64];
             tune_link_latency(cli_intr);
             pthread_mutex_lock(&s_srv.mu);
@@ -871,7 +929,7 @@ static void *server_thread(void *arg) {
             ssize_t n = recv(cli_ctrl, rx, sizeof(rx), MSG_DONTWAIT);
             if (n <= 0) {
                 if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                    close_client(&cli_ctrl, &cli_intr);
+                    drop_client(&cli_ctrl, &cli_intr, n == 0 ? 0 : errno, &retry);
                 }
             } else {
                 PadHidPacket snap[3];
@@ -894,7 +952,7 @@ static void *server_thread(void *arg) {
             uint8_t rx[64];
             ssize_t n = recv(cli_intr, rx, sizeof(rx), MSG_DONTWAIT);
             if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                close_client(&cli_ctrl, &cli_intr);
+                drop_client(&cli_ctrl, &cli_intr, n == 0 ? 0 : errno, &retry);
             }
         }
     }

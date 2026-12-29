@@ -67,6 +67,10 @@ int bt_hidp_handle_ctrl(const uint8_t *in, size_t in_len,
                         int *out_unplug);
 
 /* Validates "XX:XX:XX:XX:XX:XX" MAC format (returns 1 if valid). */
+/* Seconds before automatic reconnect number `attempt` (0-based), -1 = give up. */
+int bt_hid_retry_delay_s(int attempt);
+/* Whether a link that failed with this errno (0 = closed) should be re-established. */
+int bt_hid_drop_is_retryable(int err);
 int bt_mac_is_valid(const char *mac);
 
 /* Parses `bluetoothctl paired-devices` / `bluetoothctl devices` stdout into host entries. */

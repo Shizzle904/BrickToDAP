@@ -7,6 +7,7 @@
 #include "pad_mapper.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -259,7 +260,18 @@ static void test_cfg_roundtrip(void) {
     unlink(path);
 }
 
+static void test_reconnect_policy(void) {
+    assert(bt_hid_retry_delay_s(0) == 2 && bt_hid_retry_delay_s(5) == 30);
+    assert(bt_hid_retry_delay_s(-1) < 0 && bt_hid_retry_delay_s(24) < 0);
+    int total = 0;
+    for (int i = 0; bt_hid_retry_delay_s(i) >= 0; i++) total += bt_hid_retry_delay_s(i);
+    assert(total >= 480 && total <= 720);
+    assert(bt_hid_drop_is_retryable(ETIMEDOUT) && bt_hid_drop_is_retryable(0));
+    assert(!bt_hid_drop_is_retryable(ECONNRESET));   /* the host hung up */
+}
+
 int main(void) {
+    test_reconnect_policy();
     test_descriptor_and_sdp();
     test_gamepad_mapper();
     test_media_and_keyboard_mapper();
