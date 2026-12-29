@@ -855,6 +855,7 @@ typedef enum {
     MI_POWER_SUB,
     MI_REFRESH,
     MI_SYNC_PROG,
+    MI_SERVER,
     MI_SWITCH_ACCT,
     MI_EXIT_APP,
     /* Player menu */
@@ -1533,7 +1534,13 @@ static int jf_api_poll_results(void) {
             g_login_err[0] = '\0';
             enter_online_home();
         } else {
-            snprintf(g_login_err, sizeof(g_login_err), "%s", err[0] ? err : "连接失败");
+            if (g_cfg.server_count > 1) {
+                snprintf(g_login_err, sizeof(g_login_err),
+                         bu_tr("%s（按 L1/R1 切换备用服务器）", "%s (L1/R1 to switch server)"),
+                         err[0] ? err : "连接失败");
+            } else {
+                snprintf(g_login_err, sizeof(g_login_err), "%s", err[0] ? err : "连接失败");
+            }
             if (req.startup_fallback && g_offline_card_cnt > 0) {
                 auth_set_online(0);
                 g_tab = TAB_OFFLINE;
@@ -2285,6 +2292,11 @@ static void open_global_menu(void) {
                        lang_opts, 2, bu_lang_get() == BU_LANG_EN ? 1 : 0);
     bu_menu_add_item(&g_menu, MI_REFRESH, 1, bu_tr("刷新当前页面", "Refresh Page"), "");
     bu_menu_add_item(&g_menu, MI_SYNC_PROG, 1, bu_tr("同步离线进度", "Sync Progress"), "");
+    if (g_cfg.server_count > 1) {
+        char slbl[64];
+        snprintf(slbl, sizeof(slbl), "%d/%d", g_cfg.active_server + 1, g_cfg.server_count);
+        bu_menu_add_item(&g_menu, MI_SERVER, 1, bu_tr("切换服务器地址", "Switch Server"), slbl);
+    }
     bu_menu_add_item(&g_menu, MI_SWITCH_ACCT, 1, bu_tr("切换账号 / 登录", "Switch Account"), "");
     g_menu.open = 1;
 }
@@ -2442,6 +2454,19 @@ static void handle_menu_activated(int id) {
             snprintf(m, sizeof(m), bu_tr("已同步 %d 条离线进度", "Synced %d offline items"), s);
             show_toast(m);
             close_all_menus();
+            break;
+        }
+        case MI_SERVER: {
+            pthread_mutex_lock(&g_auth_mu);
+            jf_config_cycle_server(&g_cfg, 1);
+            JfConfig cfg = g_cfg;
+            pthread_mutex_unlock(&g_auth_mu);
+            jf_save_config("config.ini", &cfg);
+            close_all_menus();
+            char sm[160];
+            snprintf(sm, sizeof(sm), bu_tr("已切换至 %s", "Switched to %s"), cfg.server);
+            show_toast(sm);
+            try_auto_login_async(0);
             break;
         }
         case MI_SWITCH_ACCT: {
@@ -2856,8 +2881,13 @@ static void render_login(void) {
         }
 
         char srv_val[280], usr_val[160], pwd_val[64];
-        snprintf(srv_val, sizeof(srv_val), "%s",
-                 g_cfg.server[0] ? g_cfg.server : bu_tr("(点击输入 http://...)", "(Tap to enter)"));
+        if (g_cfg.server_count > 1) {
+            snprintf(srv_val, sizeof(srv_val), "[%d/%d] %s",
+                     g_cfg.active_server + 1, g_cfg.server_count, g_cfg.server);
+        } else {
+            snprintf(srv_val, sizeof(srv_val), "%s",
+                     g_cfg.server[0] ? g_cfg.server : bu_tr("(点击输入 http://...)", "(Tap to enter)"));
+        }
         snprintf(usr_val, sizeof(usr_val), "%s",
                  g_cfg.username[0] ? g_cfg.username : bu_tr("(未填写)", "(Empty)"));
         snprintf(pwd_val, sizeof(pwd_val), "%s",
@@ -3376,12 +3406,15 @@ static void render_player(void) {
     vplayer_get_state(&vp);
 
     if (vp.has_error) {
+        int can_direct = (!g_play_is_local && g_play_quality != JF_QUAL_DIRECT);
         bu_fill_round_rect(192, 314, 640, 140, 14, COL_ERR_BG);
         bu_draw_round_outline(192, 314, 640, 140, 14, 2, COL_ERR);
         jf_text_box(BU_FONT_M, vp.error[0] ? vp.error : bu_tr("播放失败", "Playback failed"),
                     212, 336, 600, 44, BU_ALIGN_CENTER, COL_WHITE);
-        jf_text_box(BU_FONT_S, bu_tr("按 B 返回", "Press B to go back"),
-                    212, 394, 600, 36, BU_ALIGN_CENTER, COL_GRAY);
+        jf_text_box(BU_FONT_S,
+                    can_direct ? bu_tr("按 A 切换原画直连重试 · 按 B 返回", "A: Retry DirectPlay · B: Back")
+                               : bu_tr("按 B 返回", "Press B to go back"),
+                    212, 394, 600, 36, BU_ALIGN_CENTER, can_direct ? COL_ACCENT : COL_GRAY);
     } else if (vp.buffering || g_seek_pending) {
         bu_fill_round_rect(342, 344, 340, 80, 12, COL_PANEL);
         bu_draw_round_outline(342, 344, 340, 80, 12, 2, COL_ACCENT);
@@ -3954,9 +3987,14 @@ int main(void) {
                 if (kres == BU_KBD_RES_SUBMITTED) {
                     if (g_kbd_target == KBD_LOGIN_SERVER) {
                         pthread_mutex_lock(&g_auth_mu);
-                        snprintf(g_cfg.server, sizeof(g_cfg.server), "%s", g_kbd.buf);
-                        size_t sl = strlen(g_cfg.server);
-                        while (sl > 0 && g_cfg.server[sl - 1] == '/') g_cfg.server[--sl] = '\0';
+                        int idx = jf_config_add_server(&g_cfg, g_kbd.buf);
+                        if (idx >= 0) {
+                            jf_config_select_server(&g_cfg, idx);
+                        } else {
+                            snprintf(g_cfg.server, sizeof(g_cfg.server), "%s", g_kbd.buf);
+                            size_t sl = strlen(g_cfg.server);
+                            while (sl > 0 && g_cfg.server[sl - 1] == '/') g_cfg.server[--sl] = '\0';
+                        }
                         JfConfig cfg = g_cfg;
                         pthread_mutex_unlock(&g_auth_mu);
                         jf_save_config("config.ini", &cfg);
@@ -4040,6 +4078,18 @@ int main(void) {
 
             if (g_scr == SCR_PLAYER) {
                 g_osd_until = now + 3500;
+                VPlayerState vp_err_chk;
+                vplayer_get_state(&vp_err_chk);
+                if (vp_err_chk.has_error) {
+                    if (btn == BP_BTN_A && !g_play_is_local && g_play_quality != JF_QUAL_DIRECT) {
+                        g_play_quality = JF_QUAL_DIRECT;
+                        show_toast(bu_tr("正在切换原画直连重试…", "Retrying with DirectPlay..."));
+                        start_video_at(g_play_base_sec);
+                    } else if (btn == BP_BTN_B) {
+                        stop_video_and_exit(g_play_from_eps);
+                    }
+                    continue;
+                }
                 if (g_next_countdown) {
                     if (btn == BP_BTN_A) { g_next_countdown = 0; switch_episode_offset(1); }
                     else if (btn == BP_BTN_B) { g_next_countdown = 0; stop_video_and_exit(g_play_from_eps); }
@@ -4103,6 +4153,20 @@ int main(void) {
                     g_login_row--;
                 } else if (btn == BP_BTN_DOWN && g_login_row < 5) {
                     g_login_row++;
+                } else if ((btn == BP_BTN_L1 || btn == BP_BTN_R1) && g_cfg.server_count > 1) {
+                    pthread_mutex_lock(&g_auth_mu);
+                    jf_config_cycle_server(&g_cfg, btn == BP_BTN_L1 ? -1 : 1);
+                    JfConfig cfg = g_cfg;
+                    pthread_mutex_unlock(&g_auth_mu);
+                    jf_save_config("config.ini", &cfg);
+                    try_auto_login_async(0);
+                } else if (g_login_row == 2 && (btn == BP_BTN_LEFT || btn == BP_BTN_RIGHT) && g_cfg.server_count > 1) {
+                    pthread_mutex_lock(&g_auth_mu);
+                    jf_config_cycle_server(&g_cfg, btn == BP_BTN_LEFT ? -1 : 1);
+                    JfConfig cfg = g_cfg;
+                    pthread_mutex_unlock(&g_auth_mu);
+                    jf_save_config("config.ini", &cfg);
+                    show_toast(cfg.server);
                 } else if (btn == BP_BTN_A) {
                     if (g_login_row == 0) {
                         char err[128];

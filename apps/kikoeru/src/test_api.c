@@ -4,6 +4,7 @@
 #include "http.h"
 #include "kikoeru.h"
 #include "download.h"
+#include "stream_policy.h"
 #include "brick_json_file.h"
 
 #include <arpa/inet.h>
@@ -456,7 +457,7 @@ static int test_kiko_http_loopback(void)
     } else {
         char got[16] = "";
         pf = fopen(tmp_part, "rb");
-        if (pf) { (void)fread(got, 1, 8, pf); fclose(pf); }
+        if (pf) { size_t nr = fread(got, 1, 8, pf); (void)nr; fclose(pf); }
         if (strcmp(got, "abcdefgh") != 0) {
             fprintf(stderr, "[FAIL] kikoeru good206 content='%s'\n", got);
             rc = 1;
@@ -473,6 +474,207 @@ static int test_kiko_http_loopback(void)
     return rc;
 }
 
+
+static struct {
+    int lfd;
+    int port;
+    int media_hits;
+} g_dl_p2_srv;
+
+static void *dl_p2_srv_fn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct sockaddr_in ca;
+        socklen_t cl = sizeof(ca);
+        int fd = accept(g_dl_p2_srv.lfd, (struct sockaddr *)&ca, &cl);
+        if (fd < 0) break;
+        char req[2048];
+        int rn = kiko_read_hdr_req(fd, req, sizeof(req));
+        if (rn > 0) {
+            if (strncmp(req, "GET /flaky ", 11) == 0 || strncmp(req, "GET /flaky?", 11) == 0) {
+                g_dl_p2_srv.media_hits++;
+                if (g_dl_p2_srv.media_hits < 3) {
+                    const char *r = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                } else {
+                    const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+                    (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                }
+            } else if (strncmp(req, "GET /slow ", 10) == 0 || strncmp(req, "GET /slow?", 10) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+                usleep(120 * 1000);
+                (void)send(fd, "world", 5, MSG_NOSIGNAL);
+            } else if (strncmp(req, "GET /hang ", 10) == 0) {
+                usleep(1500 * 1000);
+            } else if (strncmp(req, "GET /ping ", 10) == 0) {
+                const char *r = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+            } else {
+                const char *r = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)send(fd, r, strlen(r), MSG_NOSIGNAL);
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static volatile int g_test_thr_abort = 0;
+
+static void *dl_p2_abort_thr(void *arg)
+{
+    const char *url = (const char *)arg;
+    http_set_thread_abort_ptr(&g_test_thr_abort);
+    HttpResponse r;
+    int rc = http_request("GET", url, NULL, NULL, NULL, &r);
+    http_response_free(&r);
+    http_set_thread_abort_ptr(NULL);
+    return (void *)(intptr_t)rc;
+}
+
+static int test_stream_policy(void)
+{
+    /* S02: mid-stream drop => -2, near end => 1, zero audio => -1, exit_ok => 1 */
+    if (kikoeru_classify_stream_exit(1, 1, 1, 10.0, 100.0) != 1) return 1;
+    if (kikoeru_classify_stream_exit(1, 0, 0, 0.0, 100.0) != -1) return 1;
+    if (kikoeru_classify_stream_exit(1, 1, 0, 45.0, 100.0) != -2) return 1;
+    if (kikoeru_classify_stream_exit(1, 1, 0, 45.0, 0.0) != -2) return 1;
+    if (kikoeru_classify_stream_exit(1, 1, 0, 99.0, 100.0) != 1) return 1;
+    if (kikoeru_classify_stream_exit(0, 1, 0, 20.0, 100.0) != 1) return 1;
+    if (kikoeru_stream_retry_delay_ms(0) != 1000 ||
+        kikoeru_stream_retry_delay_ms(1) != 2000 ||
+        kikoeru_stream_retry_delay_ms(2) != 4000 ||
+        kikoeru_stream_retry_delay_ms(3) >= 0) return 1;
+    /* S03: prefetch list includes next track then current track, deduped */
+    int cands[8];
+    int n = kikoeru_prefetch_candidates(1, 5, 0, 3, cands, 8);
+    if (n != 4 || cands[0] != 2 || cands[1] != 1 || cands[2] != 3 || cands[3] != 4) return 1;
+    n = kikoeru_prefetch_candidates(2, 3, 1, 3, cands, 8);
+    if (n != 3 || cands[0] != 0 || cands[1] != 2 || cands[2] != 1) return 1;
+    n = kikoeru_prefetch_candidates(1, 4, 2, 3, cands, 8);
+    if (n != 1 || cands[0] != 1) return 1;
+    return 0;
+}
+
+static int test_dl_p2_enhancements(void)
+{
+    memset(&g_dl_p2_srv, 0, sizeof(g_dl_p2_srv));
+    g_dl_p2_srv.lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (g_dl_p2_srv.lfd < 0) return 1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(g_dl_p2_srv.lfd, (struct sockaddr *)&sa, sizeof(sa)) != 0 ||
+        listen(g_dl_p2_srv.lfd, 8) != 0) return 1;
+    socklen_t slen = sizeof(sa);
+    getsockname(g_dl_p2_srv.lfd, (struct sockaddr *)&sa, &slen);
+    g_dl_p2_srv.port = ntohs(sa.sin_port);
+
+    pthread_t srv_t;
+    pthread_create(&srv_t, NULL, dl_p2_srv_fn, NULL);
+
+    /* S04: thread-local abort cancels blocked request without blocking main thread */
+    char hang_url[128], ping_url[128];
+    snprintf(hang_url, sizeof(hang_url), "http://127.0.0.1:%d/hang", g_dl_p2_srv.port);
+    snprintf(ping_url, sizeof(ping_url), "http://127.0.0.1:%d/ping", g_dl_p2_srv.port);
+    g_test_thr_abort = 0;
+    pthread_t ab_t;
+    pthread_create(&ab_t, NULL, dl_p2_abort_thr, hang_url);
+    usleep(80 * 1000);
+    HttpResponse pr;
+    int ping_ok = (http_request("GET", ping_url, NULL, NULL, NULL, &pr) == 0 &&
+                   pr.status == 200 && strcmp((char *)pr.body, "pong") == 0);
+    http_response_free(&pr);
+    g_test_thr_abort = 1;
+    void *ab_rc = NULL;
+    pthread_join(ab_t, &ab_rc);
+    if (!ping_ok || (intptr_t)ab_rc == 0) {
+        fprintf(stderr, "[FAIL] S04 thread abort ping=%d ab_rc=%ld\n", ping_ok, (long)(intptr_t)ab_rc);
+        shutdown(g_dl_p2_srv.lfd, SHUT_RDWR); close(g_dl_p2_srv.lfd); pthread_join(srv_t, NULL);
+        return 1;
+    }
+
+    char dir[] = "/tmp/test_kiko_p2_XXXXXX";
+    if (!mkdtemp(dir)) {
+        shutdown(g_dl_p2_srv.lfd, SHUT_RDWR); close(g_dl_p2_srv.lfd); pthread_join(srv_t, NULL);
+        return 1;
+    }
+    setenv("KIKOERU_TEST_FAST_RETRY", "1", 1);
+
+    KikoeruConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.server, sizeof(cfg.server), "http://127.0.0.1:%d", g_dl_p2_srv.port);
+    snprintf(cfg.username, sizeof(cfg.username), "alice");
+    snprintf(cfg.download_dir, sizeof(cfg.download_dir), "%s", dir);
+
+    static TrackNode n_flaky, n_slow;
+    memset(&n_flaky, 0, sizeof(n_flaky));
+    n_flaky.type = NODE_AUDIO; n_flaky.track_index = 1; n_flaky.parent_idx = -1; n_flaky.first_child = -1;
+    snprintf(n_flaky.title, sizeof(n_flaky.title), "flaky.flac");
+    snprintf(n_flaky.stream_url, sizeof(n_flaky.stream_url), "%s/flaky", cfg.server);
+    memset(&n_slow, 0, sizeof(n_slow));
+    n_slow.type = NODE_AUDIO; n_slow.track_index = 2; n_slow.parent_idx = -1; n_slow.first_child = -1;
+    snprintf(n_slow.title, sizeof(n_slow.title), "slow.flac");
+    snprintf(n_slow.stream_url, sizeof(n_slow.stream_url), "%s/slow", cfg.server);
+
+    TrackTree t1 = { .nodes = &n_flaky, .count = 1 };
+    TrackTree t2 = { .nodes = &n_slow, .count = 1 };
+    WorkItem w1 = { .id = 30001 };
+    WorkItem w2 = { .id = 30002 };
+    snprintf(w1.title, sizeof(w1.title), "Flaky");
+    snprintf(w2.title, sizeof(w2.title), "Slow");
+
+    int rc = 1;
+    if (dl_init(&cfg, dir) == 0) {
+        int j1 = dl_enqueue_track(&w1, &t1, 0);
+        int j2 = dl_enqueue_track(&w2, &t2, 0);
+        /* S05: username set with empty token => jobs must remain QUEUED */
+        usleep(180 * 1000);
+        DlJobSnap snaps[4];
+        int jn = dl_get_jobs(snaps, 4);
+        int gated_ok = (jn == 2 && snaps[0].state == DL_ST_QUEUED && snaps[1].state == DL_ST_QUEUED);
+        /* Cancel j1 before releasing token, then clear finished jobs while j2 runs (#25) */
+        (void)dl_cancel_job(j1);
+        dl_set_token("tok-ready");
+        usleep(30 * 1000);
+        dl_clear_finished_jobs();
+        int j2_done = 0;
+        for (int i = 0; i < 200; i++) {
+            jn = dl_get_jobs(snaps, 4);
+            for (int k = 0; k < jn; k++) {
+                if (snaps[k].job_id == j2 && snaps[k].state == DL_ST_DONE) j2_done = 1;
+            }
+            if (j2_done) break;
+            usleep(20 * 1000);
+        }
+        /* S06: retry flaky download (503 -> 503 -> 200) */
+        int j3 = dl_enqueue_track(&w1, &t1, 0);
+        int j3_done = 0;
+        for (int i = 0; i < 200; i++) {
+            jn = dl_get_jobs(snaps, 4);
+            for (int k = 0; k < jn; k++) {
+                if (snaps[k].job_id == j3 && snaps[k].state == DL_ST_DONE) j3_done = 1;
+            }
+            if (j3_done) break;
+            usleep(20 * 1000);
+        }
+        dl_shutdown();
+        if (gated_ok && j2_done && j3_done && g_dl_p2_srv.media_hits == 3) {
+            rc = 0;
+        } else {
+            fprintf(stderr, "[FAIL] dl_p2 gated=%d j2_done=%d j3_done=%d hits=%d\n",
+                    gated_ok, j2_done, j3_done, g_dl_p2_srv.media_hits);
+        }
+    }
+    unsetenv("KIKOERU_TEST_FAST_RETRY");
+    shutdown(g_dl_p2_srv.lfd, SHUT_RDWR);
+    close(g_dl_p2_srv.lfd);
+    pthread_join(srv_t, NULL);
+    return rc;
+}
 
 static int run_offline_unit_tests(void)
 {
@@ -555,6 +757,8 @@ static int run_offline_unit_tests(void)
         fclose(fq);
 
         if (dl_init(&off_cfg, qdir) != 0) return 1;
+        /* S08: initial scan & orphan .part cleanup run on background thread */
+        for (int wi = 0; wi < 200 && access(p2, F_OK) == 0; wi++) usleep(10000);
         int keep_ok = (access(p1, F_OK) == 0);
         int clean_ok = (access(p2, F_OK) != 0);
         DlJobSnap snaps[4];
@@ -589,8 +793,13 @@ static int run_offline_unit_tests(void)
 
     if (test_part_on_quit_and_cancel() != 0) return 1;
     if (test_kiko_http_loopback() != 0) return 1;
+    if (test_stream_policy() != 0) {
+        fprintf(stderr, "[FAIL] test_stream_policy\n");
+        return 1;
+    }
+    if (test_dl_p2_enhancements() != 0) return 1;
 
-    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue)\n");
+    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue, p2 policy/http/dl)\n");
     return 0;
 }
 

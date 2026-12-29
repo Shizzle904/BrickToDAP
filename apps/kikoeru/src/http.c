@@ -49,15 +49,23 @@ typedef struct {
 } SockReader;
 
 static volatile int g_http_abort = 0;
+static _Thread_local const volatile int *tl_http_abort_ptr = NULL;
 
 void http_set_abort(int abort_flag)
 {
     __atomic_store_n(&g_http_abort, abort_flag ? 1 : 0, __ATOMIC_RELEASE);
 }
 
+void http_set_thread_abort_ptr(const volatile int *flag_ptr)
+{
+    tl_http_abort_ptr = flag_ptr;
+}
+
 int http_is_aborted(void)
 {
-    return __atomic_load_n(&g_http_abort, __ATOMIC_ACQUIRE) ? 1 : 0;
+    if (__atomic_load_n(&g_http_abort, __ATOMIC_ACQUIRE)) return 1;
+    if (tl_http_abort_ptr && __atomic_load_n(tl_http_abort_ptr, __ATOMIC_ACQUIRE)) return 1;
+    return 0;
 }
 
 static int64_t mono_ms(void)

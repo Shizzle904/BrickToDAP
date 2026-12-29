@@ -66,6 +66,8 @@ static pthread_mutex_t g_dl_fs_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t       g_dl_thr;
 static int             g_dl_started = 0;
 static int             g_dl_quit = 0;
+static volatile int    g_dl_worker_abort = 0;
+static int             g_initial_scan_done = 0;
 
 static char            g_dl_root[256] = "./downloads";
 static KikoeruClient   g_dl_cli;
@@ -73,6 +75,16 @@ static DlJob           g_jobs[DL_MAX_JOBS];
 static int             g_job_count = 0;
 static int             g_next_job_id = 1;
 static int             g_active_job_idx = -1;
+static int             g_active_job_id = -1;
+
+static int find_job_idx_by_id_locked(int job_id)
+{
+    if (job_id <= 0) return -1;
+    for (int i = 0; i < g_job_count; i++) {
+        if (g_jobs[i].job_id == job_id) return i;
+    }
+    return -1;
+}
 
 static DlWorkEntry    *g_works = NULL;
 static int             g_work_count = 0;
@@ -935,7 +947,7 @@ static void scan_all_works_internal(int clean_parts)
 /* ---------------- Worker Helpers ---------------- */
 
 typedef struct {
-    int      job_idx;
+    int      job_id;
     int      initialized;
     uint64_t last_lock_ms;
     uint64_t last_ms;
@@ -957,10 +969,11 @@ static int download_progress_cb(uint64_t downloaded, uint64_t total, void *userd
     ctx->last_lock_ms = now;
 
     pthread_mutex_lock(&g_dl_mu);
-    DlJob *j = &g_jobs[ctx->job_idx];
-    if (g_dl_quit || j->cancel_req) {
+    int jidx = find_job_idx_by_id_locked(ctx->job_id);
+    if (g_dl_quit || jidx < 0 || g_jobs[jidx].cancel_req) {
         cancel = 1;
     } else {
+        DlJob *j = &g_jobs[jidx];
         if (!ctx->initialized) {
             ctx->initialized = 1;
             ctx->prev_reported = downloaded;
@@ -1058,12 +1071,50 @@ static void collect_subtree_audio_indices(const TrackTree *tree, int node_idx,
     }
 }
 
-static void run_single_job(int job_idx)
+static int dl_is_retryable_http_err(int http_st)
+{
+    return (http_st == 0 || http_st == 408 || http_st == 429 || http_st >= 500);
+}
+
+static int dl_sleep_retry_ms(int job_id, int delay_ms)
+{
+    int waited = 0;
+    while (waited < delay_ms) {
+        pthread_mutex_lock(&g_dl_mu);
+        int jidx = find_job_idx_by_id_locked(job_id);
+        int stop = (g_dl_quit || jidx < 0 || g_jobs[jidx].cancel_req);
+        pthread_mutex_unlock(&g_dl_mu);
+        if (stop) return 1;
+        int step = (delay_ms - waited) < 100 ? (delay_ms - waited) : 100;
+        struct timespec ts = { 0, (long)step * 1000000L };
+        nanosleep(&ts, NULL);
+        waited += step;
+    }
+    return 0;
+}
+
+static void dl_flush_meta_doc(int work_id, DlMetaDoc *doc)
+{
+    doc->updated_at = (int64_t)time(NULL);
+    pthread_mutex_lock(&g_dl_fs_mu);
+    meta_doc_save(work_id, doc);
+    DlWorkEntry entry;
+    int has_ent = (evaluate_work_entry_fs(work_id, &entry) == 0);
+    pthread_mutex_unlock(&g_dl_fs_mu);
+    upsert_work_cache(&entry, has_ent);
+}
+
+static void run_single_job(int job_id)
 {
     DlJob local;
     KikoeruClient cli;
 
     pthread_mutex_lock(&g_dl_mu);
+    int job_idx = find_job_idx_by_id_locked(job_id);
+    if (job_idx < 0) {
+        pthread_mutex_unlock(&g_dl_mu);
+        return;
+    }
     g_jobs[job_idx].state = DL_ST_RUNNING;
     g_jobs[job_idx].error[0] = '\0';
     g_jobs[job_idx].done_tracks = 0;
@@ -1097,10 +1148,13 @@ static void run_single_job(int job_idx)
         }
         if (trc != 0) {
             pthread_mutex_lock(&g_dl_mu);
-            g_jobs[job_idx].state = DL_ST_FAILED;
-            safe_copy(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error),
-                      cli.last_error[0] ? cli.last_error : "获取目录失败");
-            queue_save_locked();
+            job_idx = find_job_idx_by_id_locked(job_id);
+            if (job_idx >= 0) {
+                g_jobs[job_idx].state = DL_ST_FAILED;
+                safe_copy(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error),
+                          cli.last_error[0] ? cli.last_error : "获取目录失败");
+                queue_save_locked();
+            }
             pthread_mutex_unlock(&g_dl_mu);
             kikoeru_track_tree_free(&local.tree);
             return;
@@ -1110,11 +1164,14 @@ static void run_single_job(int job_idx)
             if (matched >= 0) local.target_node_idx = matched;
         }
         pthread_mutex_lock(&g_dl_mu);
-        if (!g_jobs[job_idx].has_tree) {
-            track_tree_clone(&local.tree, &g_jobs[job_idx].tree);
-            g_jobs[job_idx].has_tree = 1;
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) {
+            if (!g_jobs[job_idx].has_tree) {
+                track_tree_clone(&local.tree, &g_jobs[job_idx].tree);
+                g_jobs[job_idx].has_tree = 1;
+            }
+            g_jobs[job_idx].target_node_idx = local.target_node_idx;
         }
-        g_jobs[job_idx].target_node_idx = local.target_node_idx;
         if (cli.token[0] != '\0') safe_copy(g_dl_cli.token, sizeof(g_dl_cli.token), cli.token);
         pthread_mutex_unlock(&g_dl_mu);
     }
@@ -1123,8 +1180,11 @@ static void run_single_job(int job_idx)
     int target_n = 0;
     if (!targets) {
         pthread_mutex_lock(&g_dl_mu);
-        g_jobs[job_idx].state = DL_ST_FAILED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "内存不足");
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) {
+            g_jobs[job_idx].state = DL_ST_FAILED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "内存不足");
+        }
         pthread_mutex_unlock(&g_dl_mu);
         kikoeru_track_tree_free(&local.tree);
         return;
@@ -1147,8 +1207,11 @@ static void run_single_job(int job_idx)
 
     if (target_n <= 0) {
         pthread_mutex_lock(&g_dl_mu);
-        g_jobs[job_idx].state = DL_ST_FAILED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "未找到可下载音频");
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) {
+            g_jobs[job_idx].state = DL_ST_FAILED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "未找到可下载音频");
+        }
         pthread_mutex_unlock(&g_dl_mu);
         free(targets);
         kikoeru_track_tree_free(&local.tree);
@@ -1156,7 +1219,8 @@ static void run_single_job(int job_idx)
     }
 
     pthread_mutex_lock(&g_dl_mu);
-    g_jobs[job_idx].total_tracks = target_n;
+    job_idx = find_job_idx_by_id_locked(job_id);
+    if (job_idx >= 0) g_jobs[job_idx].total_tracks = target_n;
     pthread_mutex_unlock(&g_dl_mu);
 
     char wdir[DL_MAX_PATH], tdir[DL_MAX_PATH], ldir[DL_MAX_PATH];
@@ -1165,8 +1229,11 @@ static void run_single_job(int job_idx)
         snprintf(ldir, sizeof(ldir), "%s/lrc", wdir) >= (int)sizeof(ldir) ||
         mkdir_p(tdir) != 0 || mkdir_p(ldir) != 0) {
         pthread_mutex_lock(&g_dl_mu);
-        g_jobs[job_idx].state = DL_ST_FAILED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "无法创建下载目录");
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) {
+            g_jobs[job_idx].state = DL_ST_FAILED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "无法创建下载目录");
+        }
         pthread_mutex_unlock(&g_dl_mu);
         free(targets);
         kikoeru_track_tree_free(&local.tree);
@@ -1179,8 +1246,11 @@ static void run_single_job(int job_idx)
     DlMetaDoc doc;
     if (meta_doc_from_tree(&local.work, &local.tree, &doc) != 0) {
         pthread_mutex_lock(&g_dl_mu);
-        g_jobs[job_idx].state = DL_ST_FAILED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "内存不足");
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) {
+            g_jobs[job_idx].state = DL_ST_FAILED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "内存不足");
+        }
         pthread_mutex_unlock(&g_dl_mu);
         free(targets);
         kikoeru_track_tree_free(&local.tree);
@@ -1200,17 +1270,26 @@ static void run_single_job(int job_idx)
 
     int cancelled = 0;
     int disk_full = 0;
+    int meta_dirty = 0;
+    int meta_dirty_count = 0;
+    uint64_t last_meta_save_ms = now_mono_ms();
     char last_err[160] = "";
+    int fast_retry = (getenv("KIKOERU_TEST_FAST_RETRY") && getenv("KIKOERU_TEST_FAST_RETRY")[0] == '1');
+    static const int k_retry_s[3] = { 2, 5, 15 };
 
     for (int ti = 0; ti < target_n; ti++) {
         int ni = targets[ti];
         DlMetaNode *mn = &doc.nodes[ni];
 
         pthread_mutex_lock(&g_dl_mu);
-        if (g_dl_quit || g_jobs[job_idx].cancel_req) cancelled = 1;
-        safe_copy(g_jobs[job_idx].cur_track_title, sizeof(g_jobs[job_idx].cur_track_title), mn->tn.title);
-        g_jobs[job_idx].cur_bytes = 0;
-        g_jobs[job_idx].cur_total_bytes = 0;
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (g_dl_quit || job_idx < 0 || g_jobs[job_idx].cancel_req) {
+            cancelled = 1;
+        } else {
+            safe_copy(g_jobs[job_idx].cur_track_title, sizeof(g_jobs[job_idx].cur_track_title), mn->tn.title);
+            g_jobs[job_idx].cur_bytes = 0;
+            g_jobs[job_idx].cur_total_bytes = 0;
+        }
         if (g_dl_cli.token[0] != '\0') safe_copy(cli.token, sizeof(cli.token), g_dl_cli.token);
         pthread_mutex_unlock(&g_dl_mu);
 
@@ -1247,17 +1326,22 @@ static void run_single_job(int job_idx)
                 kikoeru_lyric_list_free(&ll);
             }
 
-            doc.updated_at = (int64_t)time(NULL);
-            pthread_mutex_lock(&g_dl_fs_mu);
-            meta_doc_save(local.work.id, &doc);
-            DlWorkEntry entry;
-            int has_ent = (evaluate_work_entry_fs(local.work.id, &entry) == 0);
-            pthread_mutex_unlock(&g_dl_fs_mu);
-            upsert_work_cache(&entry, has_ent);
+            meta_dirty = 1;
+            meta_dirty_count++;
+            uint64_t now_m = now_mono_ms();
+            if (meta_dirty_count >= 8 || now_m - last_meta_save_ms >= 5000ULL) {
+                dl_flush_meta_doc(local.work.id, &doc);
+                meta_dirty = 0;
+                meta_dirty_count = 0;
+                last_meta_save_ms = now_m;
+            }
 
             pthread_mutex_lock(&g_dl_mu);
-            g_jobs[job_idx].skipped_tracks++;
-            g_jobs[job_idx].done_tracks++;
+            job_idx = find_job_idx_by_id_locked(job_id);
+            if (job_idx >= 0) {
+                g_jobs[job_idx].skipped_tracks++;
+                g_jobs[job_idx].done_tracks++;
+            }
             pthread_mutex_unlock(&g_dl_mu);
             continue;
         }
@@ -1265,28 +1349,38 @@ static void run_single_job(int job_idx)
         char dl_url[1280];
         refresh_url_token(mn->tn.stream_url, cli.token, dl_url, sizeof(dl_url));
 
-        ProgressCtx pctx;
-        memset(&pctx, 0, sizeof(pctx));
-        pctx.job_idx = job_idx;
-        pctx.last_ms = now_mono_ms();
-
         int http_st = 0;
         char err_buf[160] = "";
-        int drc = http_download_file(dl_url, cli.token, part_path,
-                                     download_progress_cb, &pctx,
-                                     &http_st, err_buf, sizeof(err_buf));
-        if (drc != 0 && drc != -2 && http_st == 401 && kikoeru_login(&cli) == 0) {
-            pthread_mutex_lock(&g_dl_mu);
-            safe_copy(g_dl_cli.token, sizeof(g_dl_cli.token), cli.token);
-            pthread_mutex_unlock(&g_dl_mu);
-
-            refresh_url_token(mn->tn.stream_url, cli.token, dl_url, sizeof(dl_url));
+        int drc = -1;
+        for (int attempt = 0; attempt <= 3; attempt++) {
+            ProgressCtx pctx;
             memset(&pctx, 0, sizeof(pctx));
-            pctx.job_idx = job_idx;
+            pctx.job_id = job_id;
             pctx.last_ms = now_mono_ms();
+
+            http_st = 0;
+            err_buf[0] = '\0';
             drc = http_download_file(dl_url, cli.token, part_path,
                                      download_progress_cb, &pctx,
                                      &http_st, err_buf, sizeof(err_buf));
+            if (drc == 0 || drc == -2) break;
+            if (http_st == 401 && kikoeru_login(&cli) == 0) {
+                pthread_mutex_lock(&g_dl_mu);
+                safe_copy(g_dl_cli.token, sizeof(g_dl_cli.token), cli.token);
+                pthread_mutex_unlock(&g_dl_mu);
+                refresh_url_token(mn->tn.stream_url, cli.token, dl_url, sizeof(dl_url));
+                continue;
+            }
+            if (strstr(err_buf, "空间不足") != NULL) break;
+            if (attempt < 3 && dl_is_retryable_http_err(http_st)) {
+                int delay_ms = fast_retry ? 20 : (k_retry_s[attempt] * 1000);
+                if (dl_sleep_retry_ms(job_id, delay_ms) != 0) {
+                    drc = -2;
+                    break;
+                }
+                continue;
+            }
+            break;
         }
 
         if (drc == -2) {
@@ -1302,7 +1396,8 @@ static void run_single_job(int job_idx)
             /* Keep part_path on network error so retrying the job resumes via HTTP Range 206 */
             safe_copy(last_err, sizeof(last_err), err_buf[0] ? err_buf : "下载失败");
             pthread_mutex_lock(&g_dl_mu);
-            g_jobs[job_idx].failed_tracks++;
+            job_idx = find_job_idx_by_id_locked(job_id);
+            if (job_idx >= 0) g_jobs[job_idx].failed_tracks++;
             pthread_mutex_unlock(&g_dl_mu);
             if (strstr(last_err, "空间不足") != NULL) {
                 unlink(part_path);
@@ -1316,7 +1411,8 @@ static void run_single_job(int job_idx)
             unlink(part_path);
             safe_copy(last_err, sizeof(last_err), strerror(errno));
             pthread_mutex_lock(&g_dl_mu);
-            g_jobs[job_idx].failed_tracks++;
+            job_idx = find_job_idx_by_id_locked(job_id);
+            if (job_idx >= 0) g_jobs[job_idx].failed_tracks++;
             pthread_mutex_unlock(&g_dl_mu);
             continue;
         }
@@ -1340,36 +1436,46 @@ static void run_single_job(int job_idx)
             kikoeru_lyric_list_free(&ll);
         }
 
-        doc.updated_at = (int64_t)time(NULL);
-        pthread_mutex_lock(&g_dl_fs_mu);
-        meta_doc_save(local.work.id, &doc);
-        DlWorkEntry entry;
-        int has_ent = (evaluate_work_entry_fs(local.work.id, &entry) == 0);
-        pthread_mutex_unlock(&g_dl_fs_mu);
-        upsert_work_cache(&entry, has_ent);
+        meta_dirty = 1;
+        meta_dirty_count++;
+        uint64_t now_m = now_mono_ms();
+        if (meta_dirty_count >= 8 || now_m - last_meta_save_ms >= 5000ULL) {
+            dl_flush_meta_doc(local.work.id, &doc);
+            meta_dirty = 0;
+            meta_dirty_count = 0;
+            last_meta_save_ms = now_m;
+        }
 
         pthread_mutex_lock(&g_dl_mu);
-        g_jobs[job_idx].done_tracks++;
+        job_idx = find_job_idx_by_id_locked(job_id);
+        if (job_idx >= 0) g_jobs[job_idx].done_tracks++;
         pthread_mutex_unlock(&g_dl_mu);
     }
 
+    if (meta_dirty) {
+        dl_flush_meta_doc(local.work.id, &doc);
+    }
+
     pthread_mutex_lock(&g_dl_mu);
-    g_jobs[job_idx].speed_bps = 0.0;
-    if (cancelled && g_dl_quit) {
-        /* Graceful shutdown: keep job QUEUED and keep .part for resume on next launch */
-        g_jobs[job_idx].state = DL_ST_QUEUED;
-        g_jobs[job_idx].cancel_req = 0;
-        g_jobs[job_idx].error[0] = '\0';
-    } else if (cancelled) {
-        g_jobs[job_idx].state = DL_ST_CANCELLED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "已取消");
-    } else if (disk_full || g_jobs[job_idx].failed_tracks > 0) {
-        g_jobs[job_idx].state = DL_ST_FAILED;
-        snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "%s",
-                 last_err[0] ? last_err : "部分音轨下载失败");
-    } else {
-        g_jobs[job_idx].state = DL_ST_DONE;
-        g_jobs[job_idx].error[0] = '\0';
+    job_idx = find_job_idx_by_id_locked(job_id);
+    if (job_idx >= 0) {
+        g_jobs[job_idx].speed_bps = 0.0;
+        if (cancelled && g_dl_quit) {
+            /* Graceful shutdown: keep job QUEUED and keep .part for resume on next launch */
+            g_jobs[job_idx].state = DL_ST_QUEUED;
+            g_jobs[job_idx].cancel_req = 0;
+            g_jobs[job_idx].error[0] = '\0';
+        } else if (cancelled) {
+            g_jobs[job_idx].state = DL_ST_CANCELLED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "已取消");
+        } else if (disk_full || g_jobs[job_idx].failed_tracks > 0) {
+            g_jobs[job_idx].state = DL_ST_FAILED;
+            snprintf(g_jobs[job_idx].error, sizeof(g_jobs[job_idx].error), "%s",
+                     last_err[0] ? last_err : "部分音轨下载失败");
+        } else {
+            g_jobs[job_idx].state = DL_ST_DONE;
+            g_jobs[job_idx].error[0] = '\0';
+        }
     }
     queue_save_locked();
     g_dl_gen++;
@@ -1383,34 +1489,57 @@ static void run_single_job(int job_idx)
 static void *dl_worker_fn(void *arg)
 {
     (void)arg;
+    http_set_thread_abort_ptr(&g_dl_worker_abort);
+
+    /* Move startup directory scan & orphan .part cleanup off the UI thread (#31 S08) */
+    scan_all_works_internal(1);
+    pthread_mutex_lock(&g_dl_mu);
+    g_initial_scan_done = 1;
+    pthread_cond_broadcast(&g_dl_cv);
+    pthread_mutex_unlock(&g_dl_mu);
+
     for (;;) {
         int next_idx = -1;
+        int next_job_id = -1;
         pthread_mutex_lock(&g_dl_mu);
         while (!g_dl_quit) {
-            for (int i = 0; i < g_job_count; i++) {
-                if (g_jobs[i].state == DL_ST_QUEUED) {
-                    next_idx = i;
-                    break;
+            /* Gate persisted queue until server & required login token are ready (#31 S05) */
+            int auth_ready = (g_dl_cli.cfg.server[0] != '\0') &&
+                             (g_dl_cli.cfg.username[0] == '\0' || g_dl_cli.token[0] != '\0');
+            if (auth_ready) {
+                for (int i = 0; i < g_job_count; i++) {
+                    if (g_jobs[i].state == DL_ST_QUEUED) {
+                        next_idx = i;
+                        next_job_id = g_jobs[i].job_id;
+                        break;
+                    }
                 }
             }
             if (next_idx >= 0) break;
             g_active_job_idx = -1;
+            g_active_job_id = -1;
             pthread_cond_wait(&g_dl_cv, &g_dl_mu);
         }
         if (g_dl_quit) {
             g_active_job_idx = -1;
+            g_active_job_id = -1;
             pthread_mutex_unlock(&g_dl_mu);
             break;
         }
         g_active_job_idx = next_idx;
+        g_active_job_id = next_job_id;
+        __atomic_store_n(&g_dl_worker_abort, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_dl_mu);
 
-        run_single_job(next_idx);
+        run_single_job(next_job_id);
 
         pthread_mutex_lock(&g_dl_mu);
         g_active_job_idx = -1;
+        g_active_job_id = -1;
+        __atomic_store_n(&g_dl_worker_abort, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_dl_mu);
     }
+    http_set_thread_abort_ptr(NULL);
     return NULL;
 }
 
@@ -1432,13 +1561,14 @@ int dl_init(const KikoeruConfig *cfg, const char *download_dir)
     g_job_count = 0;
     g_next_job_id = 1;
     g_active_job_idx = -1;
+    g_active_job_id = -1;
     g_dl_quit = 0;
+    g_initial_scan_done = 0;
+    __atomic_store_n(&g_dl_worker_abort, 0, __ATOMIC_RELEASE);
     mkdir_p(g_dl_root);
     /* Load persisted queue BEFORE scanning works so active .part files are preserved for resume. */
     queue_load_locked();
     pthread_mutex_unlock(&g_dl_mu);
-
-    scan_all_works_internal(1);
 
     if (pthread_create(&g_dl_thr, NULL, dl_worker_fn, NULL) != 0) {
         return -1;
@@ -1451,6 +1581,7 @@ void dl_shutdown(void)
 {
     pthread_mutex_lock(&g_dl_mu);
     g_dl_quit = 1;
+    __atomic_store_n(&g_dl_worker_abort, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < g_job_count; i++) {
         if (g_jobs[i].state == DL_ST_RUNNING || g_jobs[i].state == DL_ST_QUEUED) {
             g_jobs[i].cancel_req = 1;
@@ -1484,6 +1615,9 @@ void dl_set_token(const char *token)
 {
     pthread_mutex_lock(&g_dl_mu);
     safe_copy(g_dl_cli.token, sizeof(g_dl_cli.token), token ? token : "");
+    if (g_dl_cli.token[0] != '\0') {
+        pthread_cond_broadcast(&g_dl_cv);
+    }
     pthread_mutex_unlock(&g_dl_mu);
 }
 
@@ -1634,6 +1768,9 @@ int dl_cancel_job(int job_id)
                 found = 0;
             } else if (g_jobs[i].state == DL_ST_RUNNING) {
                 g_jobs[i].cancel_req = 1;
+                if (g_active_job_id == job_id) {
+                    __atomic_store_n(&g_dl_worker_abort, 1, __ATOMIC_RELEASE);
+                }
                 found = 0;
             }
             break;

@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include "engine.h"
 #include "http.h"
+#include "stream_policy.h"
 #include "brick_audio.h"
 #include "brick_ipc.h"
 #include "os_alsa_dsd.h"
@@ -171,7 +172,7 @@ typedef struct {
 
 typedef struct {
     int  count;
-    char urls[STREAM_PREFETCH_LOOKAHEAD][1024];
+    char urls[STREAM_PREFETCH_LOOKAHEAD + 1][1024];
 } PrefetchBatch;
 
 typedef struct {
@@ -931,7 +932,7 @@ static int pool_find_url_locked(const char *url) {
 
 static int cache_progress_cb(uint64_t downloaded, uint64_t total, void *ud) {
     FetchGuard *fg = (FetchGuard *)ud;
-    if (cache_cancel || quit) return 1;
+    if (__atomic_load_n(&cache_cancel, __ATOMIC_ACQUIRE) || __atomic_load_n(&quit, __ATOMIC_ACQUIRE)) return 1;
 
     if (total > 0 && !fg->total_checked) {
         fg->total_checked = 1;
@@ -965,10 +966,11 @@ static int cache_progress_cb(uint64_t downloaded, uint64_t total, void *ud) {
 static void *cache_fetch_thread(void *arg) {
     (void)setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
     PrefetchBatch *batch = (PrefetchBatch *)arg;
+    http_set_thread_abort_ptr(&cache_cancel);
     mkdir(STREAM_CACHE_DIR, 0755);
 
     for (int bi = 0; bi < batch->count; bi++) {
-        if (cache_cancel || quit) break;
+        if (__atomic_load_n(&cache_cancel, __ATOMIC_ACQUIRE) || __atomic_load_n(&quit, __ATOMIC_ACQUIRE)) break;
         const char *url = batch->urls[bi];
 
         pthread_mutex_lock(&cache_mu);
@@ -991,9 +993,9 @@ static void *cache_fetch_thread(void *arg) {
         int rc = http_download_file(url, NULL, STREAM_CACHE_PART,
                                     cache_progress_cb, &fg, &http_st, err, sizeof(err));
 
-        if (rc != 0 || cache_cancel || quit) {
+        if (rc != 0 || __atomic_load_n(&cache_cancel, __ATOMIC_ACQUIRE) || __atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
             unlink(STREAM_CACHE_PART);
-            if (cache_cancel || quit) break;
+            if (__atomic_load_n(&cache_cancel, __ATOMIC_ACQUIRE) || __atomic_load_n(&quit, __ATOMIC_ACQUIRE)) break;
             continue;
         }
 
@@ -1005,7 +1007,7 @@ static void *cache_fetch_thread(void *arg) {
         uint64_t fsz = (uint64_t)st.st_size;
 
         pthread_mutex_lock(&cache_mu);
-        if (cache_cancel || quit || pool_find_url_locked(url) >= 0) {
+        if (__atomic_load_n(&cache_cancel, __ATOMIC_ACQUIRE) || __atomic_load_n(&quit, __ATOMIC_ACQUIRE) || pool_find_url_locked(url) >= 0) {
             pthread_mutex_unlock(&cache_mu);
             unlink(STREAM_CACHE_PART);
             continue;
@@ -1046,13 +1048,14 @@ static void *cache_fetch_thread(void *arg) {
         pthread_mutex_unlock(&cache_mu);
     }
 
+    http_set_thread_abort_ptr(NULL);
     free(batch);
     return NULL;
 }
 
 static void cache_stop_prefetch(void) {
     pthread_mutex_lock(&cache_mu);
-    cache_cancel = 1;
+    __atomic_store_n(&cache_cancel, 1, __ATOMIC_RELEASE);
     int active = cache_thr_active;
     pthread_t t = cache_thr;
     cache_thr_active = 0;
@@ -1127,25 +1130,11 @@ static void cache_prefetch_upcoming(int cur_idx) {
 
     pthread_mutex_lock(&mu);
     if (queue_tracks && queue_count > 0 && !quit) {
-        int cands[STREAM_PREFETCH_LOOKAHEAD];
-        int nc = 0;
-        if (repeat_mode == REPEAT_ONE) {
-            cands[nc++] = cur_idx;
-        } else {
-            for (int k = 1; k <= STREAM_PREFETCH_LOOKAHEAD; k++) {
-                int ni = cur_idx + k;
-                if (ni >= queue_count) {
-                    if (repeat_mode == REPEAT_ALL) ni = ni % queue_count;
-                    else break;
-                }
-                int dup = 0;
-                for (int j = 0; j < nc; j++) {
-                    if (cands[j] == ni) { dup = 1; break; }
-                }
-                if (!dup) cands[nc++] = ni;
-            }
-        }
-        for (int i = 0; i < nc && batch->count < STREAM_PREFETCH_LOOKAHEAD; i++) {
+        int cands[STREAM_PREFETCH_LOOKAHEAD + 1];
+        int nc = kikoeru_prefetch_candidates(cur_idx, queue_count, (int)repeat_mode,
+                                             STREAM_PREFETCH_LOOKAHEAD, cands,
+                                             STREAM_PREFETCH_LOOKAHEAD + 1);
+        for (int i = 0; i < nc && batch->count < STREAM_PREFETCH_LOOKAHEAD + 1; i++) {
             const char *u = queue_tracks[cands[i]].stream_url;
             if (u && (strncmp(u, "http://", 7) == 0 || strncmp(u, "https://", 8) == 0)) {
                 snprintf(batch->urls[batch->count], sizeof(batch->urls[0]), "%s", u);
@@ -1176,7 +1165,7 @@ static void cache_prefetch_upcoming(int cur_idx) {
     }
     int need_join = cache_thr_active;
     pthread_t old_t = cache_thr;
-    cache_cancel = 1;
+    __atomic_store_n(&cache_cancel, 1, __ATOMIC_RELEASE);
     cache_thr_active = 0;
     pthread_mutex_unlock(&cache_mu);
 
@@ -1190,7 +1179,7 @@ static void cache_prefetch_upcoming(int cur_idx) {
         free(batch);
         return;
     }
-    cache_cancel = 0;
+    __atomic_store_n(&cache_cancel, 0, __ATOMIC_RELEASE);
     if (pthread_create(&cache_thr, NULL, cache_fetch_thread, batch) == 0) {
         cache_thr_active = 1;
     } else {
@@ -1752,7 +1741,8 @@ static int fx_render(FxTrack *t, float *f, int n) {
     return irtrack_render(&s_ir, f, n);
 }
 
-static int decode_track(int gen, int idx, double seek, int fresh) {
+static int decode_track(int gen, int idx, double seek, int fresh, double *out_resume_sec) {
+    if (out_resume_sec) *out_resume_sec = seek;
     EngineTrack tr;
     pthread_mutex_lock(&mu);
     if (gen != generation || quit || !queue_tracks || idx < 0 || idx >= queue_count) {
@@ -1895,6 +1885,8 @@ static int decode_track(int gen, int idx, double seek, int fresh) {
     argv[argc++] = "-loglevel";
     argv[argc++] = "error";
     if (is_http) {
+        argv[argc++] = "-rw_timeout";
+        argv[argc++] = "10000000";
         argv[argc++] = "-probesize";
         argv[argc++] = "65536";
         argv[argc++] = "-analyzeduration";
@@ -2003,6 +1995,7 @@ static int decode_track(int gen, int idx, double seek, int fresh) {
     const size_t bpf = RING_BPF;
     const size_t read_cap = (size_t)READ_FRAMES * bpf;
     size_t carry = 0;
+    int64_t decoded_frames = 0;
     int got_audio = 0;
     int aborted = (pcm_buf == NULL);
     FxTrack fxt;
@@ -2028,6 +2021,7 @@ static int decode_track(int gen, int idx, double seek, int fresh) {
         size_t rem = total % bpf;
 
         if (frames > 0) {
+            decoded_frames += (int64_t)frames;
             if (!got_audio) {
                 got_audio = 1;
                 if (!push_mark(gen, idx, &tr, seek,
@@ -2139,10 +2133,10 @@ static int decode_track(int gen, int idx, double seek, int fresh) {
     if (was_aborted) {
         return 0;
     }
-    if (!got_audio && !(WIFEXITED(status) && WEXITSTATUS(status) == 0)) {
-        return -1;
-    }
-    return 1;
+    int exit_ok = (WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    double elapsed_sec = seek + ((ff_rate > 0) ? ((double)decoded_frames / (double)ff_rate) : 0.0);
+    if (out_resume_sec) *out_resume_sec = elapsed_sec;
+    return kikoeru_classify_stream_exit(is_http, got_audio, exit_ok, elapsed_sec, tr.duration);
 }
 
 static void *decoder_main(void *arg) {
@@ -2166,6 +2160,7 @@ static void *decoder_main(void *arg) {
         pthread_mutex_unlock(&mu);
 
         int retried = 0;
+        int stream_retries = 0;
         int fresh = 1;                  /* the requested track, not a following one */
         for (;;) {
             pthread_mutex_lock(&mu);
@@ -2177,7 +2172,8 @@ static void *decoder_main(void *arg) {
             pthread_mutex_unlock(&mu);
 
             double this_seek = seek;
-            int r = decode_track(gen, idx, seek, fresh);
+            double resume_sec = seek;
+            int r = decode_track(gen, idx, seek, fresh, &resume_sec);
             seek = 0.0;
             fresh = 0;
 
@@ -2187,6 +2183,31 @@ static void *decoder_main(void *arg) {
 
             pthread_mutex_lock(&mu);
             if (gen != generation || quit || audio_reopening) {
+                pthread_mutex_unlock(&mu);
+                break;
+            }
+            if (r == -2) {
+                int delay_ms = kikoeru_stream_retry_delay_ms(stream_retries);
+                if (delay_ms > 0) {
+                    stream_retries++;
+                    seek = resume_sec;
+                    fresh = 1;
+                    pthread_mutex_unlock(&mu);
+                    fprintf(stderr, "[ENGINE] mid-stream drop on track %d at %.2fs, retry %d in %dms\n",
+                            idx, resume_sec, stream_retries, delay_ms);
+                    for (int waited = 0; waited < delay_ms; waited += 100) {
+                        if (is_aborted(gen)) break;
+                        usleep(100 * 1000);
+                    }
+                    continue;
+                }
+                snprintf(err_msg, sizeof(err_msg), "%s", "网络断流，续播失败");
+                buffering = 0;
+                dec_finished = 1;
+                if (rd_pos >= wr_pos && nmarks == 0) {
+                    ended = 1;
+                    paused = 1;
+                }
                 pthread_mutex_unlock(&mu);
                 break;
             }
@@ -2201,6 +2222,7 @@ static void *decoder_main(void *arg) {
                 continue;
             }
             retried = 0;
+            stream_retries = 0;
             if (r < 0) {
                 snprintf(err_msg, sizeof(err_msg), "%s", "Audio decode failed");
                 buffering = 0;

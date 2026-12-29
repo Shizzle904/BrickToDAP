@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "http.h"
 #include "jellyfin.h"
+#include "vplayer_err.h"
 
 #include <arpa/inet.h>
 #include <assert.h>
@@ -158,6 +159,47 @@ static void test_unit(void) {
     {
         char ca[256];
         (void)http_resolve_cacert(ca, sizeof(ca));
+    }
+
+    /* ffmpeg stderr diagnostic parsing */
+    {
+        char msg[160];
+        vplayer_parse_ffmpeg_err_text(
+            "Server returned 500 Internal Server Error\n"
+            "http://example.invalid/main.m3u8: Error opening input files: Server returned 500\n",
+            msg, sizeof(msg));
+        assert(strstr(msg, "500") != NULL && strstr(msg, "转码失败") != NULL);
+        vplayer_parse_ffmpeg_err_text("HTTP error 401 Unauthorized\nError opening input files\n", msg, sizeof(msg));
+        assert(strstr(msg, "401") != NULL);
+        vplayer_parse_ffmpeg_err_text("HTTP error 404 Not Found\nError opening input files\n", msg, sizeof(msg));
+        assert(strstr(msg, "404") != NULL);
+        vplayer_parse_ffmpeg_err_text("tcp://x: Connection refused\nError opening input files\n", msg, sizeof(msg));
+        assert(strstr(msg, "网络不可达") != NULL);
+        vplayer_parse_ffmpeg_err_text("Operation timed out\nError opening input files\n", msg, sizeof(msg));
+        assert(strstr(msg, "超时") != NULL);
+        vplayer_parse_ffmpeg_err_text("Some custom demux warning\nError opening input files\n", msg, sizeof(msg));
+        assert(strstr(msg, "custom demux warning") != NULL);
+    }
+
+    /* Multi-server config roundtrip, dedupe, and cycle */
+    {
+        const char *tmp_ms = ".test_jf_multi.ini";
+        JfConfig mc1, mc2;
+        jf_config_init_defaults(&mc1);
+        assert(jf_config_add_server(&mc1, "http://srv-a.local:8096/") == 0);
+        assert(jf_config_add_server(&mc1, "http://srv-b.local:8096") == 1);
+        assert(jf_config_add_server(&mc1, "http://SRV-A.local:8096") == 0); /* dedupe */
+        assert(jf_config_add_server(&mc1, "http://srv-c.local:8096") == 2);
+        assert(mc1.server_count == 3);
+        assert(jf_config_select_server(&mc1, 1) == 1);
+        assert(strcmp(mc1.server, "http://srv-b.local:8096") == 0);
+        assert(jf_save_config(tmp_ms, &mc1) == 0);
+        assert(jf_load_config(tmp_ms, &mc2) == 0);
+        assert(mc2.server_count == 3);
+        assert(strcmp(mc2.server, "http://srv-b.local:8096") == 0);
+        assert(jf_config_cycle_server(&mc2, 1) == 1);
+        assert(strcmp(mc2.server, "http://srv-a.local:8096") == 0);
+        remove(tmp_ms);
     }
 
     printf("[PASS] unit tests\n");

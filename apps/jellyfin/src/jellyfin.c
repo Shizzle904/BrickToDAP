@@ -106,6 +106,44 @@ void jf_config_init_defaults(JfConfig *cfg) {
     snprintf(cfg->sub_lang, sizeof(cfg->sub_lang), "zho");
 }
 
+int jf_config_add_server(JfConfig *cfg, const char *url) {
+    if (!cfg || !url) return -1;
+    char clean[256];
+    sanitize_line_copy(clean, sizeof(clean), url);
+    trim_inplace(clean);
+    strip_trailing_slash(clean);
+    if (!clean[0]) return -1;
+    for (int i = 0; i < cfg->server_count; i++) {
+        if (strcasecmp(cfg->servers[i], clean) == 0) {
+            return i;
+        }
+    }
+    if (cfg->server_count >= JF_MAX_SERVERS) return -1;
+    int idx = cfg->server_count++;
+    snprintf(cfg->servers[idx], sizeof(cfg->servers[idx]), "%s", clean);
+    if (idx == 0 && !cfg->server[0]) {
+        cfg->active_server = 0;
+        snprintf(cfg->server, sizeof(cfg->server), "%s", clean);
+    }
+    return idx;
+}
+
+int jf_config_select_server(JfConfig *cfg, int idx) {
+    if (!cfg || idx < 0 || idx >= cfg->server_count) return -1;
+    cfg->active_server = idx;
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s", cfg->servers[idx]);
+    memcpy(cfg->server, tmp, sizeof(cfg->server));
+    return idx;
+}
+
+int jf_config_cycle_server(JfConfig *cfg, int dir) {
+    if (!cfg || cfg->server_count <= 0) return -1;
+    int step = (dir < 0) ? -1 : 1;
+    int next = (cfg->active_server + step + cfg->server_count) % cfg->server_count;
+    return jf_config_select_server(cfg, next);
+}
+
 int jf_load_config(const char *path, JfConfig *cfg) {
     if (!path || !cfg) return -1;
     jf_config_init_defaults(cfg);
@@ -130,9 +168,12 @@ int jf_load_config(const char *path, JfConfig *cfg) {
         trim_inplace(k);
         trim_inplace(v);
 
-        if (strcmp(k, "server") == 0) {
-            snprintf(cfg->server, sizeof(cfg->server), "%s", v);
-            strip_trailing_slash(cfg->server);
+        if (strcmp(k, "server") == 0 && v[0]) {
+            int idx = jf_config_add_server(cfg, v);
+            if (idx >= 0) jf_config_select_server(cfg, idx);
+        } else if ((strncmp(k, "server", 6) == 0 && k[6] >= '2' && k[6] <= '9' && k[7] == '\0') ||
+                   strcmp(k, "alt_server") == 0) {
+            (void)jf_config_add_server(cfg, v);
         } else if (strcmp(k, "username") == 0) {
             snprintf(cfg->username, sizeof(cfg->username), "%s", v);
         } else if (strcmp(k, "password") == 0) {
@@ -155,6 +196,12 @@ int jf_load_config(const char *path, JfConfig *cfg) {
         }
     }
     fclose(f);
+    if (cfg->server_count > 0) {
+        if (cfg->active_server < 0 || cfg->active_server >= cfg->server_count) cfg->active_server = 0;
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "%s", cfg->servers[cfg->active_server]);
+        memcpy(cfg->server, tmp, sizeof(cfg->server));
+    }
     return (cfg->server[0] != '\0') ? 0 : -1;
 }
 
@@ -198,7 +245,7 @@ int jf_save_config(const char *path, const JfConfig *cfg) {
     int q = (cfg->quality >= 0 && cfg->quality < JF_QUAL_COUNT) ? cfg->quality : JF_QUAL_540P;
     const char *dlm = (cfg->download_mode == JF_DL_DIRECT) ? "direct" : "transcode";
 
-    char buf[1280];
+    char buf[2816];
     int len = snprintf(buf, sizeof(buf),
                        "server=%s\n"
                        "username=%s\n"
@@ -209,6 +256,16 @@ int jf_save_config(const char *path, const JfConfig *cfg) {
                        "sub_lang=%s\n",
                        server, user, pass, dldir, q, dlm, sub);
     if (len <= 0 || (size_t)len >= sizeof(buf)) return -1;
+    int slot = 2;
+    for (int i = 0; i < cfg->server_count && slot <= JF_MAX_SERVERS; i++) {
+        char alt[256];
+        sanitize_line_copy(alt, sizeof(alt), cfg->servers[i]);
+        strip_trailing_slash(alt);
+        if (!alt[0] || strcasecmp(alt, server) == 0) continue;
+        int w = snprintf(buf + len, sizeof(buf) - (size_t)len, "server%d=%s\n", slot++, alt);
+        if (w <= 0 || (size_t)w >= sizeof(buf) - (size_t)len) break;
+        len += w;
+    }
     return write_file_atomic_0600(path, buf, (size_t)len);
 }
 

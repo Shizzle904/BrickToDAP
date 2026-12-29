@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "vplayer.h"
+#include "vplayer_err.h"
 #include "shader.h"
 #include "http.h"
 #include "jellyfin.h"
@@ -163,17 +164,11 @@ static void read_last_ffmpeg_err(const char *path, char *out, size_t out_sz) {
     if (!path || !path[0]) return;
     FILE *f = fopen(path, "r");
     if (!f) return;
-    char line[256];
-    char last[256] = "";
-    while (fgets(line, sizeof(line), f)) {
-        size_t l = strlen(line);
-        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) {
-            line[--l] = '\0';
-        }
-        if (l > 0) snprintf(last, sizeof(last), "%s", line);
-    }
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
-    if (last[0]) snprintf(out, out_sz, "%.*s", (int)(out_sz - 1), last);
+    buf[n] = '\0';
+    if (n > 0) vplayer_parse_ffmpeg_err_text(buf, out, out_sz);
 }
 
 static double mono_now(void) {

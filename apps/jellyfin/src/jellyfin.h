@@ -6,6 +6,7 @@
 
 #define JF_MAX_STREAMS 16
 #define JF_MAX_LIBS    24
+#define JF_MAX_SERVERS 6
 
 typedef enum {
     JF_QUAL_480P = 0,
@@ -32,6 +33,9 @@ typedef enum {
 
 typedef struct {
     char server[256];
+    char servers[JF_MAX_SERVERS][256];
+    int  server_count;
+    int  active_server;
     char username[128];
     char password[128];
     char download_dir[256];
@@ -114,6 +118,9 @@ typedef struct {
 } JfAppSettings;
 
 void jf_config_init_defaults(JfConfig *cfg);
+int  jf_config_add_server(JfConfig *cfg, const char *url);
+int  jf_config_select_server(JfConfig *cfg, int idx);
+int  jf_config_cycle_server(JfConfig *cfg, int dir);
 int  jf_load_config(const char *path, JfConfig *cfg);
 int  jf_save_config(const char *path, const JfConfig *cfg);
 

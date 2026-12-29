@@ -157,16 +157,16 @@
 
 ### P2.3 Kikoeru 流媒体、下载与专属体验
 
-- **弱网流媒体修复**（`apps/kikoeru/src/engine.c`）
-  - **修复半路断流假 EOF 真 Bug**：`engine.c:2122` 在已出声后非零退出仍返回 `1`（误判正常播完直接跳下一首）；改为未接近曲尾且非零退出时返回可恢复断流码，带**当前已播精确时间戳**自动退避续播（最多重试 2–3 次，`#31` S02）；
-  - ffmpeg 拉流补齐 `-rw_timeout 10000000`（10 s，`#31` S01）；
-  - 结合 `http.c` 的 `abort` 标志让取消预取线程 `pthread_join`（L1179）快速退出，不再卡死解码线程（`#31` S04）；
-  - **预取缓存池保留当前曲目索引（`#31` S03）**：支持在预取缓存池纳入/保留当前播放曲目，避免同曲回退或重放时重复拉流和重启 ffmpeg。
-- **下载队列优化**（`apps/kikoeru/src/download.c`）
-  - 将 `dl_init()` 内的同步 `scan_all_works_internal(1)` 迁入后台线程（`#31` S08）；
-  - worker 等待登录 Token / 网络就绪后再启动持久化队列（离线态暂停队列，`#31` S05）；
-  - 网络瞬断增加指数退避自动重试（如 2 s / 5 s / 15 s，`#31` S06），并合并批量元数据落盘减少 FAT32 写入（`#31` S07）；
-  - **修复下载队列压缩后运行中任务下标失效（`#25`）**：`run_single_job()` 与 `ProgressCtx` 改为按稳定 `job_id` 查找槽位，防止 `dl_clear_finished_jobs` / `prune_finished_jobs_locked` 前移数组导致进度/状态写错槽位。
+- **[已完成] 弱网流媒体修复**（`apps/kikoeru/src/engine.c`、`stream_policy.h`、`http.{h,c}`）
+  - **已修复半路断流假 EOF 真 Bug**：`engine.c` 记录 `decoded_frames` 与 `out_resume_sec`，经 `kikoeru_classify_stream_exit()` 区分正常 EOF 与可恢复断流（`-2`），带当前已播时间戳按 `1 s / 2 s / 4 s` 退避自动续播（`#31` S02）；
+  - ffmpeg 拉流已补齐 `-rw_timeout 10000000`（10 s，`#31` S01）；
+  - `http.c` 新增线程级 `http_set_thread_abort_ptr()` + `engine.c` 原子 `cache_cancel`，取消预取线程可快速中断退出（`#31` S04）；
+  - **预取缓存池保留当前曲目索引（`#31` S03）**：`kikoeru_prefetch_candidates()` 优先预取下一首并保留当前曲目索引，避免同曲回退或重放时重复拉流。
+- **[已完成] 下载队列优化**（`apps/kikoeru/src/download.c`）
+  - 已将 `dl_init()` 内的同步 `scan_all_works_internal(1)` 迁入后台线程 `dl_worker_fn()`（`#31` S08）；
+  - worker 按服务器地址与用户名 Token 门控就绪态，并通过 `dl_set_token()` 广播唤醒（离线态暂停队列，`#31` S05）；
+  - 可重试 HTTP 错误（`0/408/429/5xx`）按 `{2, 5, 15} s` 指数退避重试（`#31` S06），元数据落盘按 ≥8 曲 / ≥5000 ms / 任务结束合并节流（`#31` S07）；
+  - **已修复下载队列压缩后运行中任务下标失效（`#25`）**：`run_single_job(int job_id)` 与 `ProgressCtx.job_id` 改为经 `find_job_idx_by_id_locked()` 按稳定 `job_id` 查找槽位，防止数组前移后写错槽位。
 - **交互增强与主封面缓存（含 SD 卡寿命保护）**（`apps/kikoeru/src/main.c`）
   - 新增 **关键词 / RJ 号 / 社团 / 声优标签搜索**、**本地工作目录外挂 `.lrc/.vtt` 字幕自动识别**、**±10 s / ±30 s 快捷跳转**；
   - 主封面增加磁盘缓存时**必须加入 SD 卡读写与寿命保护限制**：写入前缩放/压缩并限制单文件体积上限；列表快速翻页做防抖（仅稳定停留或进入详情页后落盘，避免滑过即写）；命中缓存零重写/不频繁刷 mtime；淘汰采用高低水位滞回清理并严格节流 `prune` 频率，减少 FAT32 擦写与目录扫描。
@@ -174,12 +174,12 @@
 
 ### P2.4 Jellyfin 诊断透明化与多服务器切换
 
-- **报错可读化与一键原画直连兜底**（`apps/jellyfin/src/vplayer.c`、`main.c`）
-  - 改进 `read_last_ffmpeg_err()`（`vplayer.c:157`）提取 HTTP 4xx/5xx 与关键错误行（避免只取最后一行 `"Error opening input files"` 掩盖真实原因如显存不足 HTTP 500），并转清晰中文提示；
-  - 转码模式失败时在错误页提供 **“A 键一键切换原画直连（DirectPlay）重试”**。
-- **通用多服务器 IP 快切**（`apps/jellyfin/src/jellyfin.c`、`main.c`）
-  - 扩展配置支持多组服务器地址（以独立服务器 IP/URL 接入，**向下兼容局域网地址与 Tailscale 开启 Subnet Router 后的子网直通源地址**）；
-  - 登录/设置页支持一键切换，连接当前地址失败时自动提示切换备用地址。
+- **[已完成] 报错可读化与一键原画直连兜底**（`apps/jellyfin/src/vplayer.c`、`vplayer_err.h`、`main.c`）
+  - 已改由 `vplayer_parse_ffmpeg_err_text()` 扫描最多 4096 B 的 stderr，跳过通用 `"Error opening input"` 行并提取 HTTP 4xx/5xx、网络不可达、超时/I/O 与编码错误，转为清晰中文提示；
+  - 非本地且非直连模式播放失败时，错误页提示 `"按 A 切换原画直连重试 · 按 B 返回"`，按 `A` 触发 DirectPlay 重试。
+- **[已完成] 通用多服务器 IP 快切**（`apps/jellyfin/src/jellyfin.{h,c}`、`main.c`）
+  - 扩展 `JfConfig` 支持最多 `6` 组服务器地址（`server=` + `server2=`..`server6=`/`alt_server=` 去重兼容，向下兼容局域网与 Tailscale Subnet Router 子网直通源地址）；
+  - 登录页展示 `[i/N]` 并支持 `LEFT`/`RIGHT` 切换、失败时 `L1`/`R1` 切换重试；全局菜单在多服务器时提供 `MI_SERVER` 快切。
 - **离线缓存清理**：新增海报/离线缓存占用统计可视化与一键清理入口。
 - **不做项（用户确认）**：跳过 **倍速播放** 与 **跳过片头**。
 - **备忘**：`#29` 附带发现的直连音轨/字幕选择与 720p 档非标准尺寸已记入待办备忘；Cedar 硬解方案（`#29`/`#30`）归入 P3.7 独立专项。
@@ -196,7 +196,7 @@
 
 ### P2 分批实施顺序（待 P1 合并后执行）
 
-1. **第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器 + 蓝牙音量/回连止血）**：双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 / 跨域认证头恢复（`#28`）+ Kikoeru 补齐 `abort` 与总 Deadline（`#31` T04）/ 2× 扩容 / 206 `Content-Range` 校验（`#24`）/ `303` 与 interim `1xx` 处理（`#26`）；Kikoeru `engine.c` 断流续播 / `-rw_timeout` / 异步取消预取 / 预取池保留当前曲目（`#31` S03）+ `download.c` 后台扫盘 / 等登录 / 退避重试 / 按 `job_id` 修复压缩下标失效（`#25`）；Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切；`daemons/btaudio/src/daemon.c` 音量控制与启动回连止血（`#23`）。
+1. **[已完成] 第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器 + 蓝牙音量/回连止血）**：Batch 1A（`8a4cd88`）完成双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 / 跨域认证头恢复（`#28`）+ Kikoeru 补齐 `abort` 与总 Deadline（`#31` T04）/ 2× 扩容 / 206 `Content-Range` 校验（`#24`）/ `303` 与 interim `1xx` 处理（`#26`）+ `daemons/btaudio/src/daemon.c` 音量控制与启动回连止血（`#23`）；Batch 1B 完成 Kikoeru `engine.c` 断流续播 / `-rw_timeout` / 异步取消预取 / 预取池保留当前曲目（`#31` S01–S04）+ `download.c` 后台扫盘 / 等登录 / 退避重试 / 合并落盘 / 按 `job_id` 修复压缩下标失效（`#25`、`#31` S05–S08）+ Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切。
 2. **第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按内容哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测 + 长句跑马灯与紧凑皮肤双语排版（清掉 `docs/TODO.md`）。
 3. **第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
 

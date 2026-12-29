@@ -31,6 +31,7 @@ int  http_download_file(const char *url, const char *bearer_token,
 void http_response_free(HttpResponse *r);
 void http_url_encode(const char *src, char *dst, size_t dst_sz);
 void http_set_abort(int abort_flag);
+void http_set_thread_abort_ptr(const volatile int *flag_ptr);
 int  http_is_aborted(void);
 
 #endif
