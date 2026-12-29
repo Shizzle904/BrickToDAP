@@ -19,15 +19,63 @@ Song *g_songs;
 int   g_nsongs;
 
 typedef struct { Song s; long long mt, sz; } Rec;
-static Rec *recs;  static int nrecs, caprecs;
-static Rec *cache; static int ncache;
-static int s_dirty;
-static ScanCB s_cb;
-static size_t rootlen;
+typedef struct {
+    char      cue_path[512];
+    long long cue_mt;
+    long long cue_sz;
+    char      audio_path[512];
+    long long audio_mt;
+    long long audio_sz;
+    uint16_t  track_no;
+} CueCacheRec;
+
+typedef struct { char *path; struct stat st; } ScanFile;
+typedef struct { dev_t dev; ino_t ino; } ExpFileId;
+
+typedef struct {
+    Rec          *recs;
+    int           nrecs, caprecs;
+    Rec          *cache;
+    int           ncache;
+    CueCacheRec  *cue_cache;
+    int           ncue_cache, capcue_cache;
+    CueCacheRec  *new_cues;
+    int           nnew_cues, capnew_cues;
+    ScanFile     *audio_files;
+    int           naudio, capaudio;
+    char        **cue_files;
+    int           ncue, capcue;
+    ExpFileId    *expanded;
+    int           nexp, capexp;
+    int           dirty;
+    int           cue_cache_hits;
+    int           recover;
+    int           aborted;
+    size_t        rootlen;
+    ScanCB        cb;
+    volatile int *abort_flag;
+} ScanCtx;
+
+static int s_last_cue_cache_hits = 0;
+/* Only the first scan of a run repairs interrupted tag saves: no save can be in flight then. */
+static int s_recover_once = 1;
 
 void lib_init(void) { av_log_set_level(AV_LOG_QUIET); }
 
+int lib_scan_last_cue_cache_hits(void) {
+    return __atomic_load_n(&s_last_cue_cache_hits, __ATOMIC_RELAXED);
+}
+
 /* ---------- helpers ---------- */
+static int scan_aborted(ScanCtx *ctx) {
+    if (ctx->aborted) return 1;
+    if (ctx->abort_flag && __atomic_load_n(ctx->abort_flag, __ATOMIC_RELAXED)) {
+        ctx->aborted = 1;
+        return 1;
+    }
+    return 0;
+}
+
 static void cpy(char *d, size_t n, const char *s) {
     snprintf(d, n, "%s", s ? s : "");
     for (; *d; d++) if (*d == '\t' || *d == '\n' || *d == '\r') *d = ' ';
@@ -89,11 +137,44 @@ static int natcmp(const char *a, const char *b) {
     return (*a ? 1 : 0) - (*b ? 1 : 0);
 }
 
-static int cmp_nat(const void *a, const void *b) {
+static size_t norm_rootlen(const char *root, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s", root ? root : "");
+    size_t n = strlen(buf);
+    while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;
+    return (n == 1 && buf[0] == '/') ? 1 : (n + 1);
+}
+
+static const char *rel_for_sort(const char *path, size_t rootlen) {
+    size_t plen = strlen(path);
+    return plen > rootlen ? path + rootlen : path;
+}
+
+static size_t s_sort_rootlen = 0;
+static int cmp_nat_global(const void *a, const void *b) {
     const Rec *x = (const Rec *)a, *y = (const Rec *)b;
-    int c = natcmp(x->s.path + rootlen, y->s.path + rootlen);
+    int c = natcmp(rel_for_sort(x->s.path, s_sort_rootlen),
+                   rel_for_sort(y->s.path, s_sort_rootlen));
     if (c) return c;
     return (int)x->s.cue_track - (int)y->s.cue_track;
+}
+
+static int cmp_nat_r(const void *a, const void *b, void *arg) {
+    size_t rlen = *(const size_t *)arg;
+    const Rec *x = (const Rec *)a, *y = (const Rec *)b;
+    int c = natcmp(rel_for_sort(x->s.path, rlen),
+                   rel_for_sort(y->s.path, rlen));
+    if (c) return c;
+    return (int)x->s.cue_track - (int)y->s.cue_track;
+}
+
+static void sort_recs_nat(Rec *arr, int n, size_t rootlen) {
+    if (n <= 1) return;
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
+    qsort_r(arr, (size_t)n, sizeof(Rec), cmp_nat_r, &rootlen);
+#else
+    s_sort_rootlen = rootlen;
+    qsort(arr, (size_t)n, sizeof(Rec), cmp_nat_global);
+#endif
 }
 
 static int cmp_path(const void *a, const void *b) {
@@ -101,6 +182,26 @@ static int cmp_path(const void *a, const void *b) {
     int c = strcmp(x->s.path, y->s.path);
     if (c) return c;
     return (int)x->s.cue_track - (int)y->s.cue_track;
+}
+
+static int cmp_cue_cache(const void *a, const void *b) {
+    const CueCacheRec *x = (const CueCacheRec *)a;
+    const CueCacheRec *y = (const CueCacheRec *)b;
+    int c = strcmp(x->cue_path, y->cue_path);
+    if (c) return c;
+    return (int)x->track_no - (int)y->track_no;
+}
+
+static int cmp_strptr(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int cmp_exp_file_id(const void *a, const void *b) {
+    const ExpFileId *x = (const ExpFileId *)a;
+    const ExpFileId *y = (const ExpFileId *)b;
+    if (x->dev != y->dev) return x->dev < y->dev ? -1 : 1;
+    if (x->ino != y->ino) return x->ino < y->ino ? -1 : 1;
+    return 0;
 }
 
 static int ext_ok(const char *name) {
@@ -117,15 +218,52 @@ static int is_cue_ext(const char *name) {
 }
 
 /* ---------- cache ---------- */
-static void cache_load(const char *file) {
+static void push_cue_cache(CueCacheRec **arr, int *n, int *cap, const CueCacheRec *item) {
+    if (*n == *cap) {
+        int nc = *cap ? *cap * 2 : 64;
+        CueCacheRec *na = realloc(*arr, (size_t)nc * sizeof(CueCacheRec));
+        if (!na) return;
+        *arr = na;
+        *cap = nc;
+    }
+    (*arr)[(*n)++] = *item;
+}
+
+static void cache_load(ScanCtx *ctx, const char *file, int load_cues) {
     FILE *fp = fopen(file, "r");
     if (!fp) return;
     char line[2048];
     int cap = 0;
     while (fgets(line, sizeof line, fp)) {
-        char *fld[12], *p = line; int n = 0;
         line[strcspn(line, "\r\n")] = 0;
-        if (!line[0] || line[0] == '#') continue;
+        if (!line[0]) continue;
+        if (line[0] == '#') {
+            if (load_cues && strncmp(line, "#CUE\t", 5) == 0) {
+                char *fld[8], *p = line;
+                int n = 0;
+                while (n < 8) {
+                    fld[n++] = p;
+                    char *t = strchr(p, '\t');
+                    if (!t) break;
+                    *t = 0;
+                    p = t + 1;
+                }
+                if (n == 8 && fld[1][0] && fld[4][0]) {
+                    CueCacheRec cc;
+                    memset(&cc, 0, sizeof(cc));
+                    snprintf(cc.cue_path, sizeof(cc.cue_path), "%s", fld[1]);
+                    cc.cue_mt = atoll(fld[2]);
+                    cc.cue_sz = atoll(fld[3]);
+                    snprintf(cc.audio_path, sizeof(cc.audio_path), "%s", fld[4]);
+                    cc.audio_mt = atoll(fld[5]);
+                    cc.audio_sz = atoll(fld[6]);
+                    cc.track_no = (uint16_t)strtoul(fld[7], NULL, 10);
+                    push_cue_cache(&ctx->cue_cache, &ctx->ncue_cache, &ctx->capcue_cache, &cc);
+                }
+            }
+            continue;
+        }
+        char *fld[12], *p = line; int n = 0;
         while (n < 12) {
             fld[n++] = p;
             char *t = strchr(p, '\t');
@@ -133,14 +271,14 @@ static void cache_load(const char *file) {
             *t = 0; p = t + 1;
         }
         if (n < 7) continue;
-        if (ncache == cap) {
+        if (ctx->ncache == cap) {
             int ncap = cap ? cap * 2 : 1024;
-            Rec *nc = realloc(cache, (size_t)ncap * sizeof(Rec));
+            Rec *nc = realloc(ctx->cache, (size_t)ncap * sizeof(Rec));
             if (!nc) break;
-            cache = nc;
+            ctx->cache = nc;
             cap = ncap;
         }
-        Rec *c = &cache[ncache++];
+        Rec *c = &ctx->cache[ctx->ncache++];
         memset(c, 0, sizeof *c);
         snprintf(c->s.path,        sizeof c->s.path,        "%s", fld[0]);
         c->mt = atoll(fld[1]); c->sz = atoll(fld[2]);
@@ -157,15 +295,16 @@ static void cache_load(const char *file) {
         }
     }
     fclose(fp);
-    if (ncache > 1) qsort(cache, (size_t)ncache, sizeof(Rec), cmp_path);
+    if (ctx->ncache > 1) qsort(ctx->cache, (size_t)ctx->ncache, sizeof(Rec), cmp_path);
+    if (ctx->ncue_cache > 1) qsort(ctx->cue_cache, (size_t)ctx->ncue_cache, sizeof(CueCacheRec), cmp_cue_cache);
 }
 
-static void cache_save(const char *file) {
+static void cache_save(const ScanCtx *ctx, const char *file) {
     char tmp[600]; snprintf(tmp, sizeof tmp, "%s.tmp", file);
     FILE *fp = fopen(tmp, "w");
     if (!fp) return;
-    for (int i = 0; i < nrecs; i++) {
-        Rec *r = &recs[i];
+    for (int i = 0; i < ctx->nrecs; i++) {
+        const Rec *r = &ctx->recs[i];
         if (song_is_cue(&r->s)) {
             fprintf(fp, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%lld\t%u\t%u\t%u\t%u\n",
                     r->s.path, r->mt, r->sz,
@@ -178,28 +317,17 @@ static void cache_save(const char *file) {
                     r->s.title, r->s.artist, r->s.album, r->s.albumartist, r->s.added);
         }
     }
+    for (int i = 0; i < ctx->nnew_cues; i++) {
+        const CueCacheRec *cc = &ctx->new_cues[i];
+        fprintf(fp, "#CUE\t%s\t%lld\t%lld\t%s\t%lld\t%lld\t%u\n",
+                cc->cue_path, cc->cue_mt, cc->cue_sz,
+                cc->audio_path, cc->audio_mt, cc->audio_sz,
+                (unsigned)cc->track_no);
+    }
     bi_file_commit(fp, tmp, file);
 }
 
-/* ---------- scan ---------- */
-typedef struct { char *path; struct stat st; } ScanFile;
-typedef struct { dev_t dev; ino_t ino; } ExpFileId;
-static ScanFile  *g_audio_files; static int g_naudio, g_capaudio;
-static char     **g_cue_files;   static int g_ncue, g_capcue;
-static ExpFileId *g_expanded;    static int g_nexp, g_capexp;
-
-static int cmp_strptr(const void *a, const void *b) {
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
-static int cmp_exp_file_id(const void *a, const void *b) {
-    const ExpFileId *x = (const ExpFileId *)a;
-    const ExpFileId *y = (const ExpFileId *)b;
-    if (x->dev != y->dev) return x->dev < y->dev ? -1 : 1;
-    if (x->ino != y->ino) return x->ino < y->ino ? -1 : 1;
-    return 0;
-}
-
+/* ---------- scan context helpers ---------- */
 static int has_exp_file_id(const ExpFileId *arr, int n, dev_t dev, ino_t ino) {
     for (int i = 0; i < n; i++) {
         if (arr[i].dev == dev && arr[i].ino == ino) return 1;
@@ -207,17 +335,17 @@ static int has_exp_file_id(const ExpFileId *arr, int n, dev_t dev, ino_t ino) {
     return 0;
 }
 
-static void push_exp_file_id(dev_t dev, ino_t ino) {
-    if (g_nexp == g_capexp) {
-        int nc = g_capexp ? g_capexp * 2 : 64;
-        ExpFileId *na = realloc(g_expanded, (size_t)nc * sizeof(ExpFileId));
+static void push_exp_file_id(ScanCtx *ctx, dev_t dev, ino_t ino) {
+    if (ctx->nexp == ctx->capexp) {
+        int nc = ctx->capexp ? ctx->capexp * 2 : 64;
+        ExpFileId *na = realloc(ctx->expanded, (size_t)nc * sizeof(ExpFileId));
         if (!na) return;
-        g_expanded = na;
-        g_capexp = nc;
+        ctx->expanded = na;
+        ctx->capexp = nc;
     }
-    g_expanded[g_nexp].dev = dev;
-    g_expanded[g_nexp].ino = ino;
-    g_nexp++;
+    ctx->expanded[ctx->nexp].dev = dev;
+    ctx->expanded[ctx->nexp].ino = ino;
+    ctx->nexp++;
 }
 
 static void push_str(char ***arr, int *n, int *cap, const char *s) {
@@ -232,67 +360,143 @@ static void push_str(char ***arr, int *n, int *cap, const char *s) {
     if (dup) (*arr)[(*n)++] = dup;
 }
 
-static void push_audio(const char *path, const struct stat *st) {
-    if (g_naudio == g_capaudio) {
-        int nc = g_capaudio ? g_capaudio * 2 : 256;
-        ScanFile *na = realloc(g_audio_files, (size_t)nc * sizeof(ScanFile));
+static void push_audio(ScanCtx *ctx, const char *path, const struct stat *st) {
+    if (ctx->naudio == ctx->capaudio) {
+        int nc = ctx->capaudio ? ctx->capaudio * 2 : 256;
+        ScanFile *na = realloc(ctx->audio_files, (size_t)nc * sizeof(ScanFile));
         if (!na) return;
-        g_audio_files = na;
-        g_capaudio = nc;
+        ctx->audio_files = na;
+        ctx->capaudio = nc;
     }
     char *dup = strdup(path);
     if (!dup) return;
-    g_audio_files[g_naudio].path = dup;
-    g_audio_files[g_naudio].st = *st;
-    g_naudio++;
+    ctx->audio_files[ctx->naudio].path = dup;
+    ctx->audio_files[ctx->naudio].st = *st;
+    ctx->naudio++;
 }
 
-static void free_scan_lists(void) {
-    for (int i = 0; i < g_naudio; i++) free(g_audio_files[i].path);
-    free(g_audio_files); g_audio_files = NULL; g_naudio = g_capaudio = 0;
-    for (int i = 0; i < g_ncue; i++) free(g_cue_files[i]);
-    free(g_cue_files); g_cue_files = NULL; g_ncue = g_capcue = 0;
-    free(g_expanded); g_expanded = NULL; g_nexp = g_capexp = 0;
+static void free_scan_ctx(ScanCtx *ctx) {
+    for (int i = 0; i < ctx->naudio; i++) free(ctx->audio_files[i].path);
+    free(ctx->audio_files);
+    for (int i = 0; i < ctx->ncue; i++) free(ctx->cue_files[i]);
+    free(ctx->cue_files);
+    free(ctx->expanded);
+    free(ctx->recs);
+    free(ctx->cache);
+    free(ctx->cue_cache);
+    free(ctx->new_cues);
+    memset(ctx, 0, sizeof(*ctx));
 }
 
-static int grow_recs(void) {
-    if (nrecs < caprecs) return 1;
-    int ncap = caprecs ? caprecs * 2 : 1024;
-    Rec *nr = realloc(recs, (size_t)ncap * sizeof(Rec));
+static int grow_recs(ScanCtx *ctx) {
+    if (ctx->nrecs < ctx->caprecs) return 1;
+    int ncap = ctx->caprecs ? ctx->caprecs * 2 : 1024;
+    Rec *nr = realloc(ctx->recs, (size_t)ncap * sizeof(Rec));
     if (!nr) return 0;
-    recs = nr;
-    caprecs = ncap;
+    ctx->recs = nr;
+    ctx->caprecs = ncap;
     return 1;
 }
 
-static void add_rec(const char *path, const struct stat *st) {
-    if (!grow_recs()) return;
-    Rec *r = &recs[nrecs];
+static void add_rec(ScanCtx *ctx, const char *path, const struct stat *st) {
+    if (!grow_recs(ctx)) return;
+    Rec *r = &ctx->recs[ctx->nrecs];
     memset(r, 0, sizeof *r);
     r->mt = st->st_mtime; r->sz = st->st_size;
     Rec *hit = NULL;
-    if (ncache) {
+    if (ctx->ncache) {
         Rec key;
         memset(&key, 0, sizeof key);
         snprintf(key.s.path, sizeof key.s.path, "%s", path);
-        hit = bsearch(&key, cache, (size_t)ncache, sizeof(Rec), cmp_path);
+        hit = bsearch(&key, ctx->cache, (size_t)ctx->ncache, sizeof(Rec), cmp_path);
     }
     if (hit && hit->mt == r->mt && hit->sz == r->sz && !song_is_cue(&hit->s)) r->s = hit->s;
-    else { read_tags(path, &r->s); s_dirty = 1; }
+    else { read_tags(path, &r->s); ctx->dirty = 1; }
     /* ctime, not mtime: copying a file keeps its old mtime. Remembered from then on, so that
        editing tags does not make a song look new. */
     if (hit && hit->s.added > 0) r->s.added = hit->s.added;
-    else { r->s.added = st->st_ctime; s_dirty = 1; }
-    nrecs++;
-    if (s_cb) s_cb(nrecs);
+    else { r->s.added = st->st_ctime; ctx->dirty = 1; }
+    ctx->nrecs++;
+    if (ctx->cb) ctx->cb(ctx->nrecs);
 }
 
-static void process_cue_file(const char *cue_path) {
+static int try_cue_cache(ScanCtx *ctx, const char *cue_path, const struct stat *cst) {
+    if (!ctx->ncue_cache || !ctx->ncache) return 0;
+    /* Find contiguous range for cue_path in sorted ctx->cue_cache */
+    int lo = 0, hi = ctx->ncue_cache - 1, first = -1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        int c = strcmp(ctx->cue_cache[mid].cue_path, cue_path);
+        if (c < 0) lo = mid + 1;
+        else if (c > 0) hi = mid - 1;
+        else { first = mid; hi = mid - 1; }
+    }
+    if (first < 0) return 0;
+
+    int end = first;
+    while (end < ctx->ncue_cache && strcmp(ctx->cue_cache[end].cue_path, cue_path) == 0) end++;
+    int count = end - first;
+    if (count <= 0) return 0;
+
+    /* Validate every cached entry against current stat() and cached track Recs */
+    struct stat *ast = malloc((size_t)count * sizeof(struct stat));
+    Rec **hits = malloc((size_t)count * sizeof(Rec *));
+    if (!ast || !hits) { free(ast); free(hits); return 0; }
+
+    int prev_exp = ctx->nexp;
+    int valid = 1;
+    for (int i = 0; i < count; i++) {
+        const CueCacheRec *cc = &ctx->cue_cache[first + i];
+        if (cc->cue_mt != (long long)cst->st_mtime || cc->cue_sz != (long long)cst->st_size) {
+            valid = 0; break;
+        }
+        if (!ext_ok(cc->audio_path) || stat(cc->audio_path, &ast[i]) != 0 || !S_ISREG(ast[i].st_mode)) {
+            valid = 0; break;
+        }
+        if ((long long)ast[i].st_mtime != cc->audio_mt || (long long)ast[i].st_size != cc->audio_sz) {
+            valid = 0; break;
+        }
+        Rec key;
+        memset(&key, 0, sizeof(key));
+        snprintf(key.s.path, sizeof(key.s.path), "%s", cc->audio_path);
+        key.s.cue_track = cc->track_no;
+        Rec *hit = bsearch(&key, ctx->cache, (size_t)ctx->ncache, sizeof(Rec), cmp_path);
+        if (!hit || !song_is_cue(&hit->s) || hit->mt != cc->audio_mt || hit->sz != cc->audio_sz) {
+            valid = 0; break;
+        }
+        hits[i] = hit;
+    }
+
+    if (valid) {
+        for (int i = 0; i < count; i++) {
+            const CueCacheRec *cc = &ctx->cue_cache[first + i];
+            if (has_exp_file_id(ctx->expanded, prev_exp, ast[i].st_dev, ast[i].st_ino)) continue;
+            if (!grow_recs(ctx)) break;
+            ctx->recs[ctx->nrecs++] = *hits[i];
+            if (!has_exp_file_id(ctx->expanded + prev_exp, ctx->nexp - prev_exp, ast[i].st_dev, ast[i].st_ino)) {
+                push_exp_file_id(ctx, ast[i].st_dev, ast[i].st_ino);
+            }
+            push_cue_cache(&ctx->new_cues, &ctx->nnew_cues, &ctx->capnew_cues, cc);
+            if (ctx->cb) ctx->cb(ctx->nrecs);
+        }
+        ctx->cue_cache_hits++;
+    }
+
+    free(ast);
+    free(hits);
+    return valid;
+}
+
+static void process_cue_file(ScanCtx *ctx, const char *cue_path) {
+    struct stat cst;
+    if (stat(cue_path, &cst) != 0 || !S_ISREG(cst.st_mode)) return;
+    if (try_cue_cache(ctx, cue_path, &cst)) return;
+
     CueSheet sheet;
     if (cue_parse_file(cue_path, &sheet) <= 0) return;
 
-    int prev_exp = g_nexp;
-    int added_any = 0;
+    int prev_exp = ctx->nexp;
+    int had_new = 0;
     for (int i = 0; i < sheet.ntracks; i++) {
         const CueTrack *t = &sheet.tracks[i];
         char audio_path[512];
@@ -301,10 +505,10 @@ static void process_cue_file(const char *cue_path) {
         struct stat st;
         if (stat(audio_path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         /* Skip physical audio image already expanded by an earlier valid CUE sheet. */
-        if (has_exp_file_id(g_expanded, prev_exp, st.st_dev, st.st_ino)) continue;
-        if (!grow_recs()) break;
+        if (has_exp_file_id(ctx->expanded, prev_exp, st.st_dev, st.st_ino)) continue;
+        if (!grow_recs(ctx)) break;
 
-        Rec *r = &recs[nrecs];
+        Rec *r = &ctx->recs[ctx->nrecs];
         memset(r, 0, sizeof *r);
         r->mt = st.st_mtime;
         r->sz = st.st_size;
@@ -319,45 +523,55 @@ static void process_cue_file(const char *cue_path) {
         r->s.flags = SONG_FLAG_CUE;
 
         Rec *hit = NULL;
-        if (ncache) {
+        if (ctx->ncache) {
             Rec key;
             memset(&key, 0, sizeof key);
             snprintf(key.s.path, sizeof key.s.path, "%s", audio_path);
             key.s.cue_track = t->track_no;
-            hit = bsearch(&key, cache, (size_t)ncache, sizeof(Rec), cmp_path);
+            hit = bsearch(&key, ctx->cache, (size_t)ctx->ncache, sizeof(Rec), cmp_path);
         }
         if (hit && hit->s.added > 0) r->s.added = hit->s.added;
-        else { r->s.added = st.st_ctime; s_dirty = 1; }
+        else { r->s.added = st.st_ctime; ctx->dirty = 1; }
         if (!hit || hit->mt != r->mt || hit->sz != r->sz ||
             hit->s.cue_start_ms != r->s.cue_start_ms || hit->s.cue_end_ms != r->s.cue_end_ms ||
             strcmp(hit->s.title, r->s.title) != 0 || strcmp(hit->s.album, r->s.album) != 0) {
-            s_dirty = 1;
+            ctx->dirty = 1;
         }
-        nrecs++;
-        added_any = 1;
-        if (!has_exp_file_id(g_expanded + prev_exp, g_nexp - prev_exp, st.st_dev, st.st_ino)) {
-            push_exp_file_id(st.st_dev, st.st_ino);
+        ctx->nrecs++;
+        had_new = 1;
+        if (!has_exp_file_id(ctx->expanded + prev_exp, ctx->nexp - prev_exp, st.st_dev, st.st_ino)) {
+            push_exp_file_id(ctx, st.st_dev, st.st_ino);
         }
-        if (s_cb) s_cb(nrecs);
+        CueCacheRec cc;
+        memset(&cc, 0, sizeof(cc));
+        snprintf(cc.cue_path, sizeof(cc.cue_path), "%s", cue_path);
+        cc.cue_mt = (long long)cst.st_mtime;
+        cc.cue_sz = (long long)cst.st_size;
+        snprintf(cc.audio_path, sizeof(cc.audio_path), "%s", audio_path);
+        cc.audio_mt = (long long)st.st_mtime;
+        cc.audio_sz = (long long)st.st_size;
+        cc.track_no = t->track_no;
+        push_cue_cache(&ctx->new_cues, &ctx->nnew_cues, &ctx->capnew_cues, &cc);
+        if (ctx->cb) ctx->cb(ctx->nrecs);
     }
-    (void)added_any;
+    if (had_new) ctx->dirty = 1; /* ensure #CUE entries are persisted when cache lacked them */
 }
 
-/* Only the first scan of a run repairs interrupted tag saves: no save can be in flight then. */
-static int s_recover = 1;
-
+typedef struct { ScanCtx *ctx; } RecoverArg;
 static void add_recovered(const char *path, void *user) {
-    (void)user;
+    ScanCtx *ctx = ((RecoverArg *)user)->ctx;
     struct stat st;
-    if (strlen(path) < 512 && ext_ok(path) && !stat(path, &st)) push_audio(path, &st);
+    if (strlen(path) < 512 && ext_ok(path) && !stat(path, &st)) push_audio(ctx, path, &st);
 }
 
-static void scan_dir(const char *dir) {
+static void scan_dir(ScanCtx *ctx, const char *dir) {
+    if (scan_aborted(ctx)) return;
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;
     int orphans = 0;
     while ((e = readdir(d))) {
+        if (scan_aborted(ctx)) break;
         if (!strncmp(e->d_name, ".vibe_", 6)) orphans = 1;
         if (e->d_name[0] == '.') continue;           /* skips ._AppleDouble junk too */
 #ifdef DT_REG
@@ -367,49 +581,99 @@ static void scan_dir(const char *dir) {
         if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
         struct stat st;
         if (stat(p, &st)) continue;
-        if (S_ISDIR(st.st_mode)) scan_dir(p);
-        else if (S_ISREG(st.st_mode) && is_cue_ext(e->d_name)) push_str(&g_cue_files, &g_ncue, &g_capcue, p);
-        else if (S_ISREG(st.st_mode) && ext_ok(e->d_name)) push_audio(p, &st);
+        if (S_ISDIR(st.st_mode)) scan_dir(ctx, p);
+        else if (S_ISREG(st.st_mode) && is_cue_ext(e->d_name)) push_str(&ctx->cue_files, &ctx->ncue, &ctx->capcue, p);
+        else if (S_ISREG(st.st_mode) && ext_ok(e->d_name)) push_audio(ctx, p, &st);
     }
     closedir(d);
-    if (orphans && s_recover) lib_recover_dir(dir, add_recovered, NULL);   /* after the listing: no double add */
+    if (!scan_aborted(ctx) && orphans && ctx->recover) {
+        RecoverArg ra = { ctx };
+        lib_recover_dir(dir, add_recovered, &ra);   /* after the listing: no double add */
+    }
+}
+
+int lib_load_cached(const char *root, const char *cache_file) {
+    ScanCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    char r[512];
+    ctx.rootlen = norm_rootlen(root, r, sizeof(r));
+    cache_load(&ctx, cache_file, 0);
+    sort_recs_nat(ctx.cache, ctx.ncache, ctx.rootlen);
+
+    Song *ns = malloc((ctx.ncache ? (size_t)ctx.ncache : 1) * sizeof(Song));
+    if (ns) {
+        for (int i = 0; i < ctx.ncache; i++) ns[i] = ctx.cache[i].s;
+        free(g_songs);
+        g_songs = ns;
+        g_nsongs = ctx.ncache;
+    }
+    free_scan_ctx(&ctx);
+    return g_nsongs;
+}
+
+int lib_scan_build(const char *root, const char *cache_file, ScanCB cb,
+                   volatile int *abort_flag, Song **out_songs, int *out_nsongs) {
+    if (!out_songs || !out_nsongs) return -1;
+    *out_songs = NULL;
+    *out_nsongs = 0;
+
+    ScanCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.cb = cb;
+    ctx.abort_flag = abort_flag;
+    ctx.recover = __atomic_exchange_n(&s_recover_once, 0, __ATOMIC_ACQ_REL);
+
+    cache_load(&ctx, cache_file, 1);
+    char r[512];
+    ctx.rootlen = norm_rootlen(root, r, sizeof(r));
+    scan_dir(&ctx, r);
+    if (scan_aborted(&ctx)) { free_scan_ctx(&ctx); return -1; }
+
+    /* Phase 1: sort CUE sheets for deterministic priority, then expand valid sheets. */
+    if (ctx.ncue > 1) qsort(ctx.cue_files, (size_t)ctx.ncue, sizeof(char *), cmp_strptr);
+    for (int i = 0; i < ctx.ncue; i++) {
+        if (scan_aborted(&ctx)) { free_scan_ctx(&ctx); return -1; }
+        process_cue_file(&ctx, ctx.cue_files[i]);
+    }
+    if (ctx.nexp > 1) qsort(ctx.expanded, (size_t)ctx.nexp, sizeof(ExpFileId), cmp_exp_file_id);
+
+    /* Phase 2: add standalone audio files, skipping full-disc images already indexed by a valid CUE. */
+    for (int i = 0; i < ctx.naudio; i++) {
+        if (scan_aborted(&ctx)) { free_scan_ctx(&ctx); return -1; }
+        ExpFileId key = { ctx.audio_files[i].st.st_dev, ctx.audio_files[i].st.st_ino };
+        if (ctx.nexp > 0 && bsearch(&key, ctx.expanded, (size_t)ctx.nexp, sizeof(ExpFileId), cmp_exp_file_id) != NULL) {
+            continue;
+        }
+        add_rec(&ctx, ctx.audio_files[i].path, &ctx.audio_files[i].st);
+    }
+
+    sort_recs_nat(ctx.recs, ctx.nrecs, ctx.rootlen);
+    __atomic_store_n(&s_last_cue_cache_hits, ctx.cue_cache_hits, __ATOMIC_RELAXED);
+    if (ctx.dirty || ctx.nrecs != ctx.ncache || ctx.nnew_cues != ctx.ncue_cache) {
+        cache_save(&ctx, cache_file);
+    }
+
+    Song *ns = malloc((ctx.nrecs ? (size_t)ctx.nrecs : 1) * sizeof(Song));
+    if (!ns) {
+        free_scan_ctx(&ctx);
+        return -1;
+    }
+    for (int i = 0; i < ctx.nrecs; i++) ns[i] = ctx.recs[i].s;
+    *out_songs = ns;
+    *out_nsongs = ctx.nrecs;
+    free_scan_ctx(&ctx);
+    return *out_nsongs;
 }
 
 int lib_scan(const char *root, const char *cache_file, ScanCB cb) {
     artwork_cache_clear();
-    s_cb = cb;
-    nrecs = 0; caprecs = 0; ncache = 0; s_dirty = 0;     /* allow rescans */
-    free_scan_lists();
-    cache_load(cache_file);
-    char r[512]; snprintf(r, sizeof r, "%s", root);
-    size_t n = strlen(r); while (n > 1 && r[n - 1] == '/') r[--n] = 0;
-    rootlen = n + 1;
-    scan_dir(r);
-    s_recover = 0;
-    /* Phase 1: sort CUE sheets for deterministic priority, then expand valid sheets. */
-    if (g_ncue > 1) qsort(g_cue_files, (size_t)g_ncue, sizeof(char *), cmp_strptr);
-    for (int i = 0; i < g_ncue; i++) process_cue_file(g_cue_files[i]);
-    if (g_nexp > 1) qsort(g_expanded, (size_t)g_nexp, sizeof(ExpFileId), cmp_exp_file_id);
-    /* Phase 2: add standalone audio files, skipping full-disc images already indexed by a valid CUE. */
-    for (int i = 0; i < g_naudio; i++) {
-        ExpFileId key = { g_audio_files[i].st.st_dev, g_audio_files[i].st.st_ino };
-        if (g_nexp > 0 && bsearch(&key, g_expanded, (size_t)g_nexp, sizeof(ExpFileId), cmp_exp_file_id) != NULL) {
-            continue;
-        }
-        add_rec(g_audio_files[i].path, &g_audio_files[i].st);
-    }
-    free_scan_lists();
-    if (nrecs > 1) qsort(recs, (size_t)nrecs, sizeof(Rec), cmp_nat);
-    if (s_dirty || nrecs != ncache) cache_save(cache_file);
-    Song *ns = malloc((nrecs ? (size_t)nrecs : 1) * sizeof(Song));
-    if (ns) {
-        for (int i = 0; i < nrecs; i++) ns[i] = recs[i].s;
+    Song *ns = NULL;
+    int nn = 0;
+    if (lib_scan_build(root, cache_file, cb, NULL, &ns, &nn) == 0 || ns) {
         free(g_songs);
         g_songs = ns;
-        g_nsongs = nrecs;
+        g_nsongs = nn;
     }
-    free(recs); recs = NULL; caprecs = 0;
-    free(cache); cache = NULL; ncache = 0;
     return g_nsongs;
 }
 

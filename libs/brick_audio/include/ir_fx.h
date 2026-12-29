@@ -31,6 +31,10 @@ typedef struct IrFx IrFx;
 /* Latency-compensating users drop irfx_latency() frames when a track starts and
  * append irfx_tail() when it ends; the instance carries on into the next track. */
 
+/* Fast header-only WAV probe for UI display (no sample decode, no soxr, no FFT).
+ * Returns 0 on success with *seconds and *channels filled, or -1 with reason in err. */
+int   irfx_probe_wav(const char *path, double *seconds, int *channels, char *err, size_t errlen);
+
 /* Loads, resamples to `rate` and prepares. mix 0..1 (1 = filtered only).
  * NULL on failure, with the reason in err. Takes tens of milliseconds. */
 IrFx *irfx_open(const char *path, int rate, float mix, char *err, size_t errlen);

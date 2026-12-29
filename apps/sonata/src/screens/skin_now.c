@@ -6,6 +6,7 @@
  * default view, and UP (g_lrc_view) expands them into a scrolling panel inside the same
  * layout. Colours come from the resolved palette; only geometry and motion differ. */
 #include "../app_state.h"
+#include "../ui/lyric_layout.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -171,7 +172,9 @@ static const char *lrc_pair(const char **next, int *is_trans) {
     return i >= 0 ? lrc_line_text(i) : "\xE2\x99\xAA";
 }
 
-/* Compact lyric slot: both texts wrap to two lines while they fit in max_h. Returns height. */
+static int lrc_measure_cb(void *ctx, const char *s) { return chain_width(*(const int *)ctx, s); }
+
+/* Compact lyric slot: plans bilingual rows via lyric_compact_plan() and scrolls overflowing lines. */
 static int lrc_compact(int x, int y, int w, int max_h, int align, int f_cur, int lines_cur,
                        SDL_Color c_cur, SDL_Color c_next) {
     if (g_lrc.count <= 0) {
@@ -182,17 +185,18 @@ static int lrc_compact(int x, int y, int w, int max_h, int align, int f_cur, int
     const char *nx;
     int is_trans;
     const char *cur = lrc_pair(&nx, &is_trans);
-    int room = max_h / fh(f_cur);
-    if (lines_cur > room) lines_cur = room > 1 ? room : 1;
-    /* a translation keeps its row: the current line gives up lines (and gets truncated) first */
-    if (is_trans)
-        while (lines_cur > 1 && text_line_count(f_cur, cur, w, lines_cur) * fh(f_cur) + S(6) + fh(F_S) > max_h)
-            lines_cur--;
-    int h = draw_text_lines(f_cur, cur, x, y, w, lines_cur, align, c_cur);
-    int left = max_h - h - S(6);
-    if (nx && nx[0] && left >= fh(F_S))
-        h += S(6) + draw_text_lines(F_S, nx, x, y + h + S(6), w, left >= 2 * fh(F_S) ? 2 : 1, align,
-                                    is_trans ? st.accent : c_next);
+    int gap = S(4);
+    int cur_lines = 1, sub_lines = 0;
+    lyric_compact_plan(cur, nx, is_trans, w, max_h, fh(f_cur), fh(F_S), gap, lines_cur,
+                       lrc_measure_cb, &f_cur, &cur_lines, &sub_lines, NULL, NULL);
+    int h = draw_text_lines_marquee(f_cur, cur, x, y, w, cur_lines, align, c_cur);
+    if (nx && nx[0] && sub_lines > 0) {
+        SDL_Color sc_col = is_trans ? st.accent : c_next;
+        int sh = is_trans
+            ? draw_text_lines_marquee(F_S, nx, x, y + h + gap, w, sub_lines, align, sc_col)
+            : draw_text_lines(F_S, nx, x, y + h + gap, w, sub_lines, align, sc_col);
+        h += gap + sh;
+    }
     return h;
 }
 
@@ -241,9 +245,9 @@ static void lrc_panel(int x, int y, int w, int h, int align, SDL_Color c_cur, SD
         if (k != i && (ky < y - S(2) || ky + rh > y + h + S(2))) continue;
         if (k == i) {
             int ty = ky + (P - fh(F_M)) / 2;
-            ty += draw_text_lines(F_M, lrc_line_text(k), x, ty, w, 2, align, c_cur);
+            ty += draw_text_lines_marquee(F_M, lrc_line_text(k), x, ty, w, 2, align, c_cur);
             if (g_lrc.lines[k].trans && g_lrc.lines[k].trans[0])
-                draw_text_lines(F_S, g_lrc.lines[k].trans, x, ty + S(2), w, 2, align, st.accent);
+                draw_text_lines_marquee(F_S, g_lrc.lines[k].trans, x, ty + S(2), w, 2, align, st.accent);
         } else {
             float dist = fabsf((float)k - s_pos);
             int a = 235 - (int)(dist * 38.0f);
@@ -1087,7 +1091,7 @@ static void deck_key(int x, int y, int w, int h, int glyph, const char *lbl, flo
 
 static void now_cassette(const NowInfo *ni) {
     sk_fill(0, 0, W, H, st.bg);
-    const int dx = S(28), dy = S(20), dw = S(968), dh = S(466);
+    const int dx = S(28), dy = S(20), dw = S(968), dh = S(456);
     sk_fill_round(dx, dy, dw, dh, S(10), st.bg_alt);
     sk_outline(dx, dy, dw, dh, S(10), 1, st.card_border);
 
@@ -1159,13 +1163,13 @@ static void now_cassette(const NowInfo *ni) {
     SDL_Color kc[5] = { st.accent, st.ok, st.warn, st.danger, st.accent };
     for (int k = 0; k < 5; k++) deck_key(dx + k * (kw + S(14)), ky, kw, kh, k, kl[k], kd[k], kc[k]);
 
-    /* VFD lyric strip */
-    int vy = ky + kh + S(14), vh = S(80);
+    /* VFD lyric strip (extra vertical room for bilingual current line + smooth marquee) */
+    int vy = ky + kh + S(12), vh = S(92);
     sk_fill_round(dx, vy, dw, vh, S(6), lcd);
     sk_outline(dx, vy, dw, vh, S(6), 1, st.card_border);
     if (!g_lrc_view) {
         sk_text_vc(F_S, "LYRIC", dx + S(16), vy, vh, S(80), 0, st.text_muted);
-        lrc_compact(dx + S(100), vy + S(8), dw - S(120), vh - S(4), 0, F_M, 2, st.accent, sk_mix(st.accent, st.text_muted, 0.55f));
+        lrc_compact(dx + S(100), vy + S(6), dw - S(120), vh - S(10), 0, F_M, 2, st.accent, sk_mix(st.accent, st.text_muted, 0.55f));
     } else {                                       /* lyrics moved to the big display: VFD shows the source */
         sk_text_vc(F_S, "SOURCE", dx + S(16), vy, vh, S(80), 0, st.text_muted);
         sk_text_vc(F_M, ni->src[0] ? ni->src : "--", dx + S(100), vy, vh, dw - S(120), 0, st.accent);
@@ -1287,7 +1291,7 @@ static void now_petal(const NowInfo *ni) {
     sk_fill(0, 0, W, H, st.bg);
     /* Expanded lyrics: the flower shrinks and rises so five lyric lines fit underneath */
     int big = !g_lrc_view;
-    int cx = W / 2, cy = big ? S(262) : S(186);
+    int cx = W / 2, cy = big ? S(252) : S(186);
     sk_disc(cx, cy, big ? S(320) : S(230), sk_a(st.accent, 14));
     sk_disc(cx, cy, big ? S(240) : S(176), sk_a(st.accent, 20));
     draw_petals();
@@ -1311,7 +1315,7 @@ static void now_petal(const NowInfo *ni) {
         sk_text_vc(F_NOTE, "\xE2\x99\xAA", cx, cy - cr, cr * 2, cr * 2, 1, st.accent);
     }
     sk_disc(cx, cy, S(18), st.bg);
-    int tw = S(800), tx = (W - tw) / 2, y = big ? S(474) : S(344);
+    int tw = S(800), tx = (W - tw) / 2, y = big ? S(460) : S(344);
     sk_text(F_L, ni->title, cx, y, tw, 1, st.text);
     y += fh(F_L) + S(6);
     if (g_lrc_view) {
@@ -1321,8 +1325,8 @@ static void now_petal(const NowInfo *ni) {
         if (ni->album[0]) snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s", ni->artist, ni->album);
         else snprintf(sub, sizeof(sub), "%s", ni->artist);
         sk_text(F_M, sub, cx, y, tw, 1, st.text_sub);
-        y += fh(F_M) + S(10);
-        lrc_compact(tx, y, tw, S(632) - y, 1, F_M, 2, st.accent, st.text_muted);
+        y += fh(F_M) + S(6);
+        lrc_compact(tx, y, tw, S(634) - y, 1, F_M, 2, st.accent, st.text_muted);
     }
     int ty = S(668);
     sk_text_vc(F_S, ni->t1, S(150), ty - S(16), S(32), S(110), 0, ni->seeking ? st.accent : st.text_sub);

@@ -238,7 +238,195 @@ void scan_cb(int n) {
     if (now - first_ms > 1200u) bi_splash_frame_done();
 }
 
+/* ============================ background incremental library scan ============================ */
+static pthread_t     g_bg_scan_thr;
+static int           g_bg_scan_thr_on = 0;
+static volatile int  g_bg_scan_state = 0; /* 0 idle, 1 running, 2 done */
+static volatile int  g_bg_scan_abort = 0;
+static volatile int  g_bg_scan_count = 0;
+static Uint32        g_bg_scan_wake_ms = 0;
+static Song         *g_bg_scan_songs = NULL;
+static int           g_bg_scan_nsongs = 0;
+static Song         *g_pending_songs = NULL;
+static int           g_pending_nsongs = 0;
+static int           g_bg_scan_noticed_change = 0;
+
+static void bg_scan_cb(int n) {
+    __atomic_store_n(&g_bg_scan_count, n, __ATOMIC_RELAXED);
+    Uint32 now = SDL_GetTicks();
+    if (now - g_bg_scan_wake_ms >= 250u) {
+        g_bg_scan_wake_ms = now;
+        app_wake_main();
+    }
+}
+
+static void *bg_scan_main(void *arg) {
+    (void)arg;
+    Song *ns = NULL;
+    int nn = 0;
+    int rc = lib_scan_build(music_root, "cache/library2.tsv", bg_scan_cb, &g_bg_scan_abort, &ns, &nn);
+    if (rc >= 0 && ns) {
+        g_bg_scan_songs = ns;
+        g_bg_scan_nsongs = nn;
+    } else {
+        free(ns);
+        g_bg_scan_songs = NULL;
+        g_bg_scan_nsongs = -1;
+    }
+    __atomic_store_n(&g_bg_scan_state, 2, __ATOMIC_RELEASE);
+    app_wake_main();
+    return NULL;
+}
+
+static int song_arrays_equal(const Song *a, int na, const Song *b, int nb) {
+    if (na != nb) return 0;
+    for (int i = 0; i < na; i++) {
+        if (strcmp(a[i].path, b[i].path) != 0 ||
+            strcmp(a[i].title, b[i].title) != 0 ||
+            strcmp(a[i].artist, b[i].artist) != 0 ||
+            strcmp(a[i].album, b[i].album) != 0 ||
+            strcmp(a[i].albumartist, b[i].albumartist) != 0 ||
+            a[i].added != b[i].added ||
+            a[i].cue_track != b[i].cue_track ||
+            a[i].cue_start_ms != b[i].cue_start_ms ||
+            a[i].cue_end_ms != b[i].cue_end_ms ||
+            a[i].flags != b[i].flags) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void apply_library_swap(Song *ns, int nn, int show_toast) {
+    art_loader_quiesce();
+    lyrics_async_cancel();
+    artwork_cache_clear();
+    free(g_songs);
+    g_songs = ns;
+    g_nsongs = nn;
+    browse_free();
+    browse_build();
+    fav_invalidate();
+    folder_invalidate();
+    lyrics_free(&g_lrc);
+    g_lrc_song = -1;
+    g_lrc_scroll = 0;
+    seek_cancel();
+    art_loader_thumbs_realloc();
+    engine_resize();
+    resume_load();
+    for (int i = 0; i < NTABS; i++) {
+        int cnt = view_n(&saved_root[i]);
+        if (saved_root[i].sel >= cnt) saved_root[i].sel = cnt > 0 ? cnt - 1 : 0;
+        if (saved_root[i].top > saved_root[i].sel) saved_root[i].top = saved_root[i].sel;
+    }
+    for (int i = 0; i <= vd && i < 8; i++) {
+        int cnt = view_n(&vs[i]);
+        if (vs[i].sel >= cnt) vs[i].sel = cnt > 0 ? cnt - 1 : 0;
+        if (vs[i].top > vs[i].sel) vs[i].top = vs[i].sel;
+    }
+    usb_dirty = 0;
+    g_bg_scan_noticed_change = 0;
+    if (g_nsongs == 0 && !bg) {
+        tab = 5;
+        vs[0] = saved_root[tab];
+        ui_toast(TR("曲库为空：可使用「下载」或 MENU→USB 传歌导入音乐",
+                    "No music yet: use Download tab or MENU > USB mode"));
+    } else if (show_toast && !bg) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), TR("曲库已更新 (%d 首)", "Library updated (%d tracks)"), g_nsongs);
+        ui_toast(msg);
+    }
+    dirty = 1;
+}
+
+void bg_scan_start(void) {
+    if (g_bg_scan_thr_on || __atomic_load_n(&g_bg_scan_state, __ATOMIC_RELAXED) == 1) return;
+    free(g_pending_songs);
+    g_pending_songs = NULL;
+    g_pending_nsongs = 0;
+    g_bg_scan_noticed_change = 0;
+    __atomic_store_n(&g_bg_scan_abort, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_bg_scan_count, 0, __ATOMIC_RELAXED);
+    g_bg_scan_wake_ms = SDL_GetTicks();
+    __atomic_store_n(&g_bg_scan_state, 1, __ATOMIC_RELEASE);
+    if (pthread_create(&g_bg_scan_thr, NULL, bg_scan_main, NULL) == 0) {
+        g_bg_scan_thr_on = 1;
+    } else {
+        __atomic_store_n(&g_bg_scan_state, 0, __ATOMIC_RELEASE);
+    }
+}
+
+void bg_scan_stop(void) {
+    __atomic_store_n(&g_bg_scan_abort, 1, __ATOMIC_RELEASE);
+    if (g_bg_scan_thr_on) {
+        pthread_join(g_bg_scan_thr, NULL);
+        g_bg_scan_thr_on = 0;
+    }
+    free(g_bg_scan_songs);
+    g_bg_scan_songs = NULL;
+    g_bg_scan_nsongs = 0;
+    free(g_pending_songs);
+    g_pending_songs = NULL;
+    g_pending_nsongs = 0;
+    g_bg_scan_noticed_change = 0;
+    __atomic_store_n(&g_bg_scan_state, 0, __ATOMIC_RELEASE);
+}
+
+int bg_scan_active(int *out_count) {
+    int act = (__atomic_load_n(&g_bg_scan_state, __ATOMIC_ACQUIRE) == 1);
+    if (out_count) *out_count = __atomic_load_n(&g_bg_scan_count, __ATOMIC_RELAXED);
+    return act;
+}
+
+void bg_scan_poll(void) {
+    if (__atomic_load_n(&g_bg_scan_state, __ATOMIC_ACQUIRE) == 2) {
+        if (g_bg_scan_thr_on) {
+            pthread_join(g_bg_scan_thr, NULL);
+            g_bg_scan_thr_on = 0;
+        }
+        Song *ns = g_bg_scan_songs;
+        int nn = g_bg_scan_nsongs;
+        g_bg_scan_songs = NULL;
+        g_bg_scan_nsongs = 0;
+        __atomic_store_n(&g_bg_scan_state, 0, __ATOMIC_RELEASE);
+        if (ns && nn >= 0) {
+            if (song_arrays_equal(ns, nn, g_songs, g_nsongs)) {
+                free(ns);
+                if (g_nsongs == 0 && !bg) {
+                    tab = 5;
+                    vs[0] = saved_root[tab];
+                    ui_toast(TR("曲库为空：可使用「下载」或 MENU→USB 传歌导入音乐",
+                                "No music yet: use Download tab or MENU > USB mode"));
+                }
+            } else if (!sn.valid || sn.ended) {
+                apply_library_swap(ns, nn, 1);
+            } else {
+                free(g_pending_songs);
+                g_pending_songs = ns;
+                g_pending_nsongs = nn;
+                usb_dirty = 1;
+                if (!g_bg_scan_noticed_change && !bg) {
+                    g_bg_scan_noticed_change = 1;
+                    ui_toast(TR("发现曲库变动，可在菜单重新扫描", "Library changed — Rescan in menu"));
+                }
+            }
+        } else {
+            free(ns);
+        }
+        dirty = 1;
+    } else if (g_pending_songs && (!sn.valid || sn.ended)) {
+        Song *ns = g_pending_songs;
+        int nn = g_pending_nsongs;
+        g_pending_songs = NULL;
+        g_pending_nsongs = 0;
+        apply_library_swap(ns, nn, 1);
+    }
+}
+
 void rescan_library(void) {
+    bg_scan_stop();
+    lyrics_async_cancel();
     search_reset();
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
@@ -500,7 +688,9 @@ void lyrics_sync_for_song(int song) {
     g_lrc_manual_until = 0;
     g_lrc_offset = 0.0f;
     if (song >= 0 && song < g_nsongs) {
-        lyrics_load_for_entry(&g_songs[song], &g_lrc);
+        lyrics_async_request(song, &g_songs[song]);
+    } else {
+        lyrics_async_cancel();
     }
 }
 

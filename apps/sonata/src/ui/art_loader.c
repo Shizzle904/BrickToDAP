@@ -6,6 +6,7 @@
 #include <string.h>
 #include <math.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include <zlib.h>
@@ -33,15 +34,18 @@ typedef struct {
     int song, kind, size;
     float corner_r;
     int gen;                    /* 1 = artwork known to be missing: generate a cover */
+    int need_round;             /* 1 = precompute circular RGBA buffer on worker thread */
     char path[512];
     char title[128];            /* album title for the generated cover */
+    char album[128];            /* album tag for disk thumbnail dedupe */
 } Job;
 
 typedef struct {
     int song, kind, ok, gen;
     Img img;
     uint32_t col;
-    uint8_t *blur_px; /* P7: 64x64 RGBA buffer precomputed on worker thread */
+    uint8_t *blur_px;  /* P7: 64x64 RGBA buffer precomputed on worker thread */
+    uint8_t *round_px; /* P2: circular RGBA copy precomputed on worker thread */
 } Res;
 
 static int th_loaded, inflight, lbusy;
@@ -81,19 +85,48 @@ static int cmp_thb_mt(const void *a, const void *b) {
     return (x->mt > y->mt) - (x->mt < y->mt);
 }
 
-static int thumb_disk_key(const char *song_path, int size, char *out_path, size_t out_n) {
-    struct stat st;
-    if (!song_path || !song_path[0] || stat(song_path, &st) != 0) return 0;
-    uint64_t h = 14695981039346656037ULL;
-    for (const unsigned char *p = (const unsigned char *)song_path; *p; p++) {
-        h ^= (uint64_t)(*p);
+static uint64_t fnv_update(uint64_t h, const void *data, size_t n) {
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
         h *= 1099511628211ULL;
     }
-    uint64_t meta[3] = { (uint64_t)st.st_mtime, (uint64_t)st.st_size, (uint64_t)size };
-    const unsigned char *mp = (const unsigned char *)meta;
-    for (size_t i = 0; i < sizeof(meta); i++) {
-        h ^= (uint64_t)mp[i];
-        h *= 1099511628211ULL;
+    return h;
+}
+
+static uint64_t sampled_pixel_hash(const Img *im) {
+    if (!im || !im->px || im->size <= 0) return 0;
+    uint64_t h = 14695981039346656037ULL;
+    int sz = im->size;
+    h = fnv_update(h, &sz, sizeof(sz));
+    size_t total = (size_t)sz * (size_t)sz * 4u;
+    size_t stride = total > 4096u ? (total / 1024u) : 16u;
+    if (stride < 4u) stride = 4u;
+    for (size_t i = 0; i < total; i += stride) {
+        size_t chunk = (i + 4u <= total) ? 4u : (total - i);
+        h = fnv_update(h, im->px + i, chunk);
+    }
+    return h ? h : 1ULL;
+}
+
+static int thumb_disk_key(const char *song_path, const char *album, int size, char *out_path, size_t out_n) {
+    if (!song_path || !song_path[0]) return 0;
+    uint64_t h = 14695981039346656037ULL;
+    const char *sl = strrchr(song_path, '/');
+    if (album && album[0] && sl && sl > song_path) {
+        /* Deduplicate thumbnails across all tracks sharing the same (parent dir, album, size). */
+        h = fnv_update(h, "ALB1", 4);
+        h = fnv_update(h, song_path, (size_t)(sl - song_path));
+        h = fnv_update(h, "\0", 1);
+        h = fnv_update(h, album, strlen(album));
+        uint64_t szv = (uint64_t)size;
+        h = fnv_update(h, &szv, sizeof(szv));
+    } else {
+        struct stat st;
+        if (stat(song_path, &st) != 0) return 0;
+        h = fnv_update(h, song_path, strlen(song_path));
+        uint64_t meta[3] = { (uint64_t)st.st_mtime, (uint64_t)st.st_size, (uint64_t)size };
+        h = fnv_update(h, meta, sizeof(meta));
     }
     snprintf(out_path, out_n, "%s/%016llx.thb", THB_DIR, (unsigned long long)h);
     return 1;
@@ -176,9 +209,37 @@ static void thumb_disk_prune_if_needed(void) {
 /* Called from the loader and from the desktop cover export. */
 static pthread_mutex_t save_mu = PTHREAD_MUTEX_INITIALIZER;
 
-static void thumb_disk_save_locked(const char *thb_path, const Img *im) {
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void thumb_disk_save_locked(const char *thb_path, const Img *im, int wear_guard) {
     static int dir_ok = 0;
     static unsigned writes = 0;
+    static unsigned session_writes = 0;
+    static uint64_t last_save_ms = 0;
+    static uint64_t last_prune_ms = 0;
+    static uint64_t recent_hashes[64];
+    static unsigned recent_pos = 0;
+
+    if (!thb_path || !im || !im->px) return;
+    /* Zero redundant rewrites: if already on SD card, never overwrite or touch mtime. */
+    if (access(thb_path, F_OK) == 0) return;
+
+    uint64_t now_ms = monotonic_ms();
+    if (wear_guard) {
+        if (session_writes >= 200u) return;
+        if (last_save_ms != 0 && now_ms > last_save_ms && (now_ms - last_save_ms) < 150ULL) return;
+    }
+    uint64_t ch = sampled_pixel_hash(im);
+    if (wear_guard && ch != 0) {
+        for (int i = 0; i < 64; i++) {
+            if (recent_hashes[i] == ch) return;
+        }
+    }
+
     if (!dir_ok) { mkdir("cache", 0755); mkdir(THB_DIR, 0755); mkdir(GEN_DIR, 0755); dir_ok = 1; }
     size_t raw_bytes = (size_t)im->size * (size_t)im->size * 4;
     uLongf zbound = compressBound((uLong)raw_bytes);
@@ -191,23 +252,35 @@ static void thumb_disk_save_locked(const char *thb_path, const Img *im) {
     }
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.tmp", thb_path);
+    int saved = 0;
     FILE *f = fopen(tmp, "wb");
     if (f) {
         uint32_t hdr[3] = { THB_MAGIC, (uint32_t)im->size, (uint32_t)zlen };
         int ok = (fwrite(hdr, sizeof(uint32_t), 3, f) == 3 && fwrite(zbuf, 1, (size_t)zlen, f) == (size_t)zlen);
         if (fclose(f) != 0) ok = 0;
-        if (ok) rename(tmp, thb_path);
+        if (ok && rename(tmp, thb_path) == 0) saved = 1;
         else unlink(tmp);
     } else {
         dir_ok = 0;                 /* e.g. the card was full when mkdir ran: try again next time */
     }
     free(zbuf);
-    if ((++writes & 63u) == 0u) thumb_disk_prune_if_needed();
+    if (saved) {
+        last_save_ms = now_ms;
+        if (wear_guard) {
+            session_writes++;
+            if (ch != 0) recent_hashes[recent_pos++ & 63u] = ch;
+        }
+        if ((++writes & 63u) == 0u &&
+            (last_prune_ms == 0 || (now_ms >= last_prune_ms && (now_ms - last_prune_ms) >= 300000ULL))) {
+            last_prune_ms = now_ms;
+            thumb_disk_prune_if_needed();
+        }
+    }
 }
 
-static void thumb_disk_save(const char *thb_path, const Img *im) {
+static void thumb_disk_save(const char *thb_path, const Img *im, int wear_guard) {
     pthread_mutex_lock(&save_mu);
-    thumb_disk_save_locked(thb_path, im);
+    thumb_disk_save_locked(thb_path, im, wear_guard);
     pthread_mutex_unlock(&save_mu);
 }
 
@@ -324,75 +397,12 @@ int art_generated_cover(const char *title, int size, Img *im) {
     im->px = auto_cover_render(title, size);
     im->size = size;
     if (!im->px) return -1;
-    thumb_disk_save(path, im);
+    thumb_disk_save(path, im, 1);
     return 0;
 }
 
-static void *loader_main(void *a) {
-    (void)a;
-    thumb_disk_prune_if_needed();
-    for (;;) {
-        pthread_mutex_lock(&lmu);
-        while (!lquit && jq_n == 0) pthread_cond_wait(&lcv, &lmu);
-        if (lquit) { pthread_mutex_unlock(&lmu); break; }
-        Job j = jq[0]; memmove(&jq[0], &jq[1], (size_t)(jq_n - 1) * sizeof(Job)); jq_n--; lbusy = 1;
-        pthread_mutex_unlock(&lmu);
-        Res r; memset(&r, 0, sizeof r);
-        r.song = j.song; r.kind = j.kind; r.gen = j.gen;
-        if (j.path[0]) {
-            if (j.gen) {
-                r.ok = art_generated_cover(j.title, j.size, &r.img) == 0;
-                if (r.ok) {
-                    r.col = neon_color(&r.img);
-                    if (j.corner_r < 0.f) round_corners(&r.img);
-                }
-            } else if (j.kind == 0) {
-                char thb_path[128];
-                int has_key = thumb_disk_key(j.path, j.size, thb_path, sizeof(thb_path));
-                if (has_key && thumb_disk_load(thb_path, j.size, &r.img) == 0) {
-                    r.ok = 1;
-                } else if (art_extract(j.path, j.size, &r.img) == 0) {
-                    r.ok = 1;
-                    if (has_key) thumb_disk_save(thb_path, &r.img);
-                }
-                if (r.ok) {
-                    r.col = neon_color(&r.img);
-                    if (j.corner_r < 0.f) round_corners(&r.img);   /* skins keep square thumbs */
-                }
-            } else {
-                r.ok = art_extract(j.path, j.size, &r.img) == 0 || art_generated_cover(j.title, j.size, &r.img) == 0;
-                if (r.ok) {
-                    r.blur_px = make_blur(&r.img);
-                    r.col = neon_color(&r.img);
-                    float nr = j.corner_r;
-                    if (nr > r.img.size * 0.12f) nr = r.img.size * 0.12f;
-                    round_corners_r(&r.img, nr);
-                }
-            }
-        }
-        pthread_mutex_lock(&lmu);
-        if (rq_n < QN) {
-            rq[rq_n++] = r;
-        } else {
-            if (r.ok) free(r.img.px);
-            free(r.blur_px);
-        }
-        lbusy = 0;
-        pthread_cond_broadcast(&lcv_idle);
-        pthread_mutex_unlock(&lmu);
-    }
-    return NULL;
-}
-
-static SDL_Texture *tex_from_px(const Img *im) {
-    SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, im->size, im->size);
-    if (t) { SDL_UpdateTexture(t, NULL, im->px, im->size * 4); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND); }
-    return t;
-}
-
-/* Circular copy of the now-playing cover (anti-aliased edge) for spinning discs / round art */
-static SDL_Texture *round_tex_from_px(const Img *im) {
-    int n = im->size;
+static uint8_t *make_round_px(const Img *im) {
+    int n = im ? im->size : 0;
     if (n <= 0 || !im->px) return NULL;
     uint8_t *rp = malloc((size_t)n * (size_t)n * 4);
     if (!rp) return NULL;
@@ -408,9 +418,71 @@ static SDL_Texture *round_tex_from_px(const Img *im) {
             o[3] = (uint8_t)(255.f * cov);              /* square source: ignore baked corner alpha */
         }
     }
-    Img tmp = { rp, n };
-    SDL_Texture *t = tex_from_px(&tmp);
-    free(rp);
+    return rp;
+}
+
+static void *loader_main(void *a) {
+    (void)a;
+    for (;;) {
+        pthread_mutex_lock(&lmu);
+        while (!lquit && jq_n == 0) pthread_cond_wait(&lcv, &lmu);
+        if (lquit) { pthread_mutex_unlock(&lmu); break; }
+        Job j = jq[0]; memmove(&jq[0], &jq[1], (size_t)(jq_n - 1) * sizeof(Job)); jq_n--; lbusy = 1;
+        int queue_depth = jq_n;
+        pthread_mutex_unlock(&lmu);
+        Res r; memset(&r, 0, sizeof r);
+        r.song = j.song; r.kind = j.kind; r.gen = j.gen;
+        if (j.path[0]) {
+            if (j.gen) {
+                r.ok = art_generated_cover(j.title, j.size, &r.img) == 0;
+                if (r.ok) {
+                    r.col = neon_color(&r.img);
+                    if (j.corner_r < 0.f) round_corners(&r.img);
+                }
+            } else if (j.kind == 0) {
+                char thb_path[128];
+                int has_key = thumb_disk_key(j.path, j.album, j.size, thb_path, sizeof(thb_path));
+                if (has_key && thumb_disk_load(thb_path, j.size, &r.img) == 0) {
+                    r.ok = 1;
+                } else if (art_extract(j.path, j.size, &r.img) == 0) {
+                    r.ok = 1;
+                    /* Skip SD write while scrolling rapidly through the library (queue_depth > 6). */
+                    if (has_key && queue_depth <= 6) thumb_disk_save(thb_path, &r.img, 1);
+                }
+                if (r.ok) {
+                    r.col = neon_color(&r.img);
+                    if (j.corner_r < 0.f) round_corners(&r.img);   /* skins keep square thumbs */
+                }
+            } else {
+                r.ok = art_extract(j.path, j.size, &r.img) == 0 || art_generated_cover(j.title, j.size, &r.img) == 0;
+                if (r.ok) {
+                    if (j.need_round) r.round_px = make_round_px(&r.img);
+                    r.blur_px = make_blur(&r.img);
+                    r.col = neon_color(&r.img);
+                    float nr = j.corner_r;
+                    if (nr > r.img.size * 0.12f) nr = r.img.size * 0.12f;
+                    round_corners_r(&r.img, nr);
+                }
+            }
+        }
+        pthread_mutex_lock(&lmu);
+        if (rq_n < QN) {
+            rq[rq_n++] = r;
+        } else {
+            if (r.ok) free(r.img.px);
+            free(r.blur_px);
+            free(r.round_px);
+        }
+        lbusy = 0;
+        pthread_cond_broadcast(&lcv_idle);
+        pthread_mutex_unlock(&lmu);
+    }
+    return NULL;
+}
+
+static SDL_Texture *tex_from_px(const Img *im) {
+    SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, im->size, im->size);
+    if (t) { SDL_UpdateTexture(t, NULL, im->px, im->size * 4); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND); }
     return t;
 }
 
@@ -444,6 +516,7 @@ void art_loader_quiesce(void) {
     for (int i = 0; i < rq_n; i++) {
         if (rq[i].ok) free(rq[i].img.px);
         free(rq[i].blur_px);
+        free(rq[i].round_px);
     }
     rq_n = 0;
     pthread_mutex_unlock(&lmu);
@@ -509,6 +582,7 @@ void art_loader_free_all(void) {
     for (int i = 0; i < rq_n; i++) {
         if (rq[i].ok) free(rq[i].img.px);
         free(rq[i].blur_px);
+        free(rq[i].round_px);
     }
     rq_n = 0;
     jq_n = 0;
@@ -537,6 +611,7 @@ int art_loader_poll(void) {
         if (r.song < 0 || r.song >= th_n) {
             if (r.ok) free(r.img.px);
             free(r.blur_px);
+            free(r.round_px);
             continue;
         }
         if (r.kind == 0) {
@@ -601,7 +676,11 @@ int art_loader_poll(void) {
                 if (now_round_tex) { SDL_DestroyTexture(now_round_tex); now_round_tex = NULL; }
                 now_tex = tex_from_px(&r.img);
                 if (now_tex) uploads++;
-                if (sonata_skin() != SK_CLASSIC) now_round_tex = round_tex_from_px(&r.img);
+                if (r.round_px) {
+                    Img rtmp = { r.round_px, r.img.size };
+                    now_round_tex = tex_from_px(&rtmp);
+                    if (now_round_tex) uploads++;
+                }
                 now_state = 2;
             } else {
                 now_state = 3;
@@ -609,6 +688,7 @@ int art_loader_poll(void) {
         }
         if (r.ok) free(r.img.px);
         free(r.blur_px);
+        free(r.round_px);
     }
     return got;
 }
@@ -642,8 +722,10 @@ void request_thumb(int song, int size) {
         while (pos < jq_n && jq[pos].kind == 1) pos++;
         if (pos < jq_n) memmove(&jq[pos + 1], &jq[pos], (size_t)(jq_n - pos) * sizeof(Job));
         Job *j = &jq[pos];
-        j->song = song; j->kind = 0; j->size = size; j->gen = gen; j->corner_r = (sonata_skin() == SK_CLASSIC) ? -1.f : 0.f;
+        j->song = song; j->kind = 0; j->size = size; j->gen = gen; j->need_round = 0;
+        j->corner_r = (sonata_skin() == SK_CLASSIC) ? -1.f : 0.f;
         snprintf(j->path, sizeof j->path, "%s", g_songs[song].path);
+        snprintf(j->album, sizeof j->album, "%s", g_songs[song].album);
         art_album_title(song, j->title, sizeof j->title);
         jq_n++;
         th_state[song] = 1; inflight++;
@@ -675,8 +757,10 @@ void request_now(int song, int size) {
         memmove(&jq[1], &jq[0], (size_t)jq_n * sizeof(Job));
         /* Skins frame the cover themselves (sleeves, jewel cases, prints): keep it square */
         jq[0].song = song; jq[0].kind = 1; jq[0].size = size; jq[0].gen = 0;
+        jq[0].need_round = (sonata_skin() != SK_CLASSIC);
         jq[0].corner_r = (sonata_skin() == SK_CLASSIC) ? (float)S(16) : 0.f;
         snprintf(jq[0].path, sizeof jq[0].path, "%s", g_songs[song].path);
+        snprintf(jq[0].album, sizeof jq[0].album, "%s", g_songs[song].album);
         art_album_title(song, jq[0].title, sizeof jq[0].title);
         jq_n++;
         pthread_cond_signal(&lcv);
@@ -696,8 +780,26 @@ void art_loader_refresh_now(void) {
     if (s >= 0) update_now_art(s);
 }
 
+static int same_album_dir(int a, int b) {
+    if (a < 0 || b < 0 || a >= g_nsongs || b >= g_nsongs) return 0;
+    const Song *sa = &g_songs[a], *sb = &g_songs[b];
+    if (!sa->album[0] || strcmp(sa->album, sb->album) != 0) return 0;
+    const char *sla = strrchr(sa->path, '/');
+    const char *slb = strrchr(sb->path, '/');
+    if (!sla || !slb) return 0;
+    size_t la = (size_t)(sla - sa->path), lb = (size_t)(slb - sb->path);
+    return la == lb && strncmp(sa->path, sb->path, la) == 0;
+}
+
 void update_now_art(int song) {
     if (song == now_wanted) return;
+    /* Reuse already loaded textures when switching tracks inside the same album directory. */
+    if (now_wanted >= 0 && song >= 0 && now_state == 2 && now_tex != NULL &&
+        (sonata_skin() == SK_CLASSIC || now_round_tex != NULL) &&
+        same_album_dir(now_wanted, song)) {
+        now_wanted = song;
+        return;
+    }
     if (now_tex) { SDL_DestroyTexture(now_tex); now_tex = NULL; }
     if (now_round_tex) { SDL_DestroyTexture(now_round_tex); now_round_tex = NULL; }
     if (blur_tex) { SDL_DestroyTexture(blur_tex); blur_tex = NULL; }

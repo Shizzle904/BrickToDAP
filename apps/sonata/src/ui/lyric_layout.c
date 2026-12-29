@@ -60,3 +60,56 @@ int lyric_line_count(const char *s, int maxw, int max_lines, LyricMeasure measur
     }
     return n;
 }
+
+int lyric_overflows(const char *s, int maxw, int max_lines, LyricMeasure measure, void *ctx) {
+    char line[256];
+    if (!s || !s[0] || max_lines <= 0) return 0;
+    for (int ln = 0; ln < max_lines; ln++) {
+        if (!*s) return 0;
+        if (ln < max_lines - 1) {
+            const char *rest = s;
+            lyric_split(s, maxw, measure, ctx, line, sizeof(line), &rest);
+            s = rest;
+        } else {
+            return measure(ctx, s) > maxw ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
+void lyric_compact_plan(const char *cur, const char *sub, int is_trans,
+                        int maxw, int max_h, int fh_cur, int fh_sub, int gap, int max_cur_lines,
+                        LyricMeasure measure, void *ctx,
+                        int *out_cur_lines, int *out_sub_lines,
+                        int *out_cur_marquee, int *out_sub_marquee) {
+    if (fh_cur <= 0) fh_cur = 1;
+    if (fh_sub <= 0) fh_sub = 1;
+    if (max_cur_lines < 1) max_cur_lines = 1;
+    int has_sub = (sub && sub[0] != '\0');
+    int cur_lines = max_h / fh_cur;
+    if (cur_lines > max_cur_lines) cur_lines = max_cur_lines;
+    if (cur_lines < 1) cur_lines = 1;
+
+    int cur_need = (cur && cur[0]) ? lyric_line_count(cur, maxw, cur_lines, measure, ctx) : 1;
+    if (cur_need < cur_lines) cur_lines = cur_need;
+    if (cur_lines < 1) cur_lines = 1;
+
+    if (has_sub && is_trans) {
+        while (cur_lines > 1 && cur_lines * fh_cur + gap + fh_sub > max_h) {
+            cur_lines--;
+        }
+    }
+
+    int left = max_h - cur_lines * fh_cur - gap;
+    int sub_lines = 0;
+    if (has_sub && left >= fh_sub) {
+        sub_lines = (left >= 2 * fh_sub) ? 2 : 1;
+        int sub_need = lyric_line_count(sub, maxw, sub_lines, measure, ctx);
+        if (sub_need < sub_lines) sub_lines = sub_need;
+    }
+
+    if (out_cur_lines)   *out_cur_lines = cur_lines;
+    if (out_sub_lines)   *out_sub_lines = sub_lines;
+    if (out_cur_marquee) *out_cur_marquee = (cur && cur[0]) ? lyric_overflows(cur, maxw, cur_lines, measure, ctx) : 0;
+    if (out_sub_marquee) *out_sub_marquee = (sub_lines > 0 && is_trans) ? lyric_overflows(sub, maxw, sub_lines, measure, ctx) : 0;
+}

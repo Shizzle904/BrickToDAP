@@ -345,6 +345,82 @@ static void test_unsupported_image(void) {
     unlink(both_ape); unlink(both_m4a); unlink(both_cue); unlink(cache); rmdir(dir);
 }
 
+static void test_bg_scan_and_cue_cache(void) {
+    char dir[] = "/tmp/test_cue_cache_XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+
+    char img[160], cue[160], mp3[160], cache[160];
+    snprintf(img, sizeof(img), "%s/Disc.flac", dir);
+    snprintf(cue, sizeof(cue), "%s/Disc.cue", dir);
+    snprintf(mp3, sizeof(mp3), "%s/Extra.mp3", dir);
+    snprintf(cache, sizeof(cache), "%s/library2.tsv", dir);
+
+    write_text(img, "flacdata");
+    write_text(mp3, "mp3data");
+    write_text(cue,
+        "PERFORMER \"ArtistA\"\n"
+        "TITLE \"AlbumA\"\n"
+        "FILE \"Disc.flac\" WAVE\n"
+        "  TRACK 01 AUDIO\n"
+        "    TITLE \"Track One\"\n"
+        "    INDEX 01 00:00:00\n"
+        "  TRACK 02 AUDIO\n"
+        "    TITLE \"Track Two\"\n"
+        "    INDEX 01 01:30:00\n");
+
+    /* Cold scan: 0 cache hits, writes #CUE metadata rows */
+    Song *s1 = NULL;
+    int n1 = 0;
+    assert(lib_scan_build(dir, cache, NULL, NULL, &s1, &n1) == 3);
+    assert(n1 == 3 && s1 != NULL);
+    assert(lib_scan_last_cue_cache_hits() == 0);
+    /* lib_scan_build must not mutate global g_songs/g_nsongs */
+    assert(g_songs == NULL && g_nsongs == 0);
+
+    /* lib_load_cached loads all 3 tracks without scanning audio files */
+    assert(lib_load_cached(dir, cache) == 3);
+    assert(g_nsongs == 3 && g_songs != NULL);
+
+    /* Warm lib_scan_build must hit the .cue (path, mtime, size) cache */
+    Song *s2 = NULL;
+    int n2 = 0;
+    assert(lib_scan_build(dir, cache, NULL, NULL, &s2, &n2) == 3);
+    assert(n2 == 3 && s2 != NULL);
+    assert(lib_scan_last_cue_cache_hits() == 1);
+
+    /* Modifying .cue content/size must invalidate the .cue cache entry */
+    write_text(cue,
+        "PERFORMER \"ArtistA\"\n"
+        "TITLE \"AlbumA\"\n"
+        "FILE \"Disc.flac\" WAVE\n"
+        "  TRACK 01 AUDIO\n"
+        "    TITLE \"Track One Renamed\"\n"
+        "    INDEX 01 00:00:00\n"
+        "  TRACK 02 AUDIO\n"
+        "    TITLE \"Track Two\"\n"
+        "    INDEX 01 01:30:00\n");
+    Song *s3 = NULL;
+    int n3 = 0;
+    assert(lib_scan_build(dir, cache, NULL, NULL, &s3, &n3) == 3);
+    assert(n3 == 3 && lib_scan_last_cue_cache_hits() == 0);
+    int found_renamed = 0;
+    for (int i = 0; i < n3; i++) {
+        if (strcmp(s3[i].title, "Track One Renamed") == 0) found_renamed = 1;
+    }
+    assert(found_renamed == 1);
+
+    /* Pre-set abort_flag must return -1 without touching out_songs or g_songs */
+    volatile int abort_now = 1;
+    Song *s4 = NULL;
+    int n4 = 99;
+    assert(lib_scan_build(dir, cache, NULL, &abort_now, &s4, &n4) == -1);
+    assert(s4 == NULL && n4 == 0 && g_nsongs == 3);
+
+    free(s1); free(s2); free(s3);
+    free(g_songs); g_songs = NULL; g_nsongs = 0;
+    unlink(img); unlink(cue); unlink(mp3); unlink(cache); rmdir(dir);
+}
+
 int main(void) {
     test_time_ms();
     test_parse_buffer();
@@ -352,6 +428,7 @@ int main(void) {
     test_resolve_and_gapless();
     test_lib_scan_integration();
     test_unsupported_image();
+    test_bg_scan_and_cue_cache();
     puts("test_cue: OK");
     return 0;
 }

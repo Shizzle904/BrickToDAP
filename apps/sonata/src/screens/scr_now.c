@@ -135,11 +135,11 @@ static void draw_now_lyrics(int x, int y, int w, int h) {
     SDL_RenderSetClipRect(ren, &clip);
 
     int cy = y + h / 2 - S(22);
-    /* Active line (centered) */
-    int ch = draw_text_wrap(F_M, g_lrc.lines[cur_idx].text, x, cy, w, S(68), WHITE);
+    /* Active line (wraps up to 2 lines, scrolling horizontally if still wider) */
+    int ch = draw_text_lines_marquee(F_M, g_lrc.lines[cur_idx].text, x, cy, w, 2, 0, WHITE);
     int next_y = cy + ch + S(6);
     if (g_lrc.lines[cur_idx].trans) {
-        int th = draw_text_wrap(F_S, g_lrc.lines[cur_idx].trans, x, next_y, w, S(54), ACCENT);
+        int th = draw_text_lines_marquee(F_S, g_lrc.lines[cur_idx].trans, x, next_y, w, 2, 0, ACCENT);
         next_y += th + S(10);
     } else {
         next_y += S(10);

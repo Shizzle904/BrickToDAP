@@ -247,6 +247,12 @@ host-tests:
 		tests/test_lyric_layout.c apps/sonata/src/ui/lyric_layout.c \
 		-o $(OUT_DIR)/tests/test_lyric_layout
 	@$(OUT_DIR)/tests/test_lyric_layout
+	@echo "[HOST_CC] tests/test_lyrics.c -> $(OUT_DIR)/tests/test_lyrics"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Itests/stubs -Iapps/sonata/src -Iapps/sonata/src/library \
+		tests/test_lyrics.c apps/sonata/src/lyrics.c \
+		-o $(OUT_DIR)/tests/test_lyrics -lm -lpthread
+	@$(OUT_DIR)/tests/test_lyrics
 	@echo "[HOST_CC] tests/test_auto_cover.c -> $(OUT_DIR)/tests/test_auto_cover"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Iapps/sonata/src/ui \

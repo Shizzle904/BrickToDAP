@@ -130,19 +130,20 @@
 
 ### P2.1 Sonata 本地播放器
 
-- **启动与增量扫描**（`apps/sonata/src/main.c`、`library/library_scan.c`、`cue_parser.c`）
-  - **现状核实**：`library_scan.c` 已具备 `cache/library2.tsv` 增量缓存（按 `mtime+size` 命中跳过读标签）和 `scan_cb` 进度回调；真实瓶颈在于 `main.c:307` 启动期仍在主线程同步跑完 `lib_scan()`（大曲库数千次 FAT32 `stat()` 阻塞进界面），且每个 `.cue` 都会重新 `cue_parse_file()`。
-  - **待改项**：先加载已有索引**立即进入 UI**，`lib_scan()` 迁至后台线程并仅展示非阻塞进度；对 `.cue` 文件按 `(path, mtime, size)` 缓存跳过无变动重解析。
-- **封面渲染与 SD 卡写寿命保护**（`apps/sonata/src/ui/art_loader.c`、`screens/scr_sound.c`）
-  - **现状核实**：`art_loader.c` 已有 `cache/thumbs/`（40 MB LRU 磁盘缓存）且 `make_blur()` 已在后台线程计算；`scr_now.c` 仅做 `SDL_RenderCopy`（无主线程 `SDL_RenderReadPixels`）；`scr_sound.c` 按文件名缓存了 IR 元数据，仅首次选中时在 UI 线程调用完整 `irfx_open()` 建 FFT 分区。
-  - **待改项**：将 `round_tex_from_px()`（L604）移入 worker 线程；`update_now_art()`（L699）同专辑切歌复用已加载 `now_tex`/`blur_tex`；缩略图磁盘缓存改为按专辑/封面内容哈希去重（降低 FAT32 小文件写放大，并加高低水位滞回清理与写盘防抖保护 SD 卡寿命）；`scr_sound.c` 改为只读 WAV 文件头获取时长与声道数（<1 ms，零 FFT）。
+- **[已完成] 启动与增量扫描**（`apps/sonata/src/main.c`、`library/library_scan.c`、`app/app_actions.c`、`screens/scr_browse.c`）
+  - 已封装局部 `ScanCtx`，新增 `lib_load_cached()` 启动期零 `stat()` 立即进 UI，`lib_scan_build()` 迁至后台线程非阻塞校验增量变更（支持 `abort_flag` 中止；播放中仅暂存提示，未播放或结束后自动切换）；顶栏与空库页展示非阻塞扫描计数；
+  - `cache/library2.tsv` 追加 `#CUE` 映射行，按 `.cue` 的 `(path, mtime, size)` 及音频文件 `(mtime, size)` 命中时跳过 `cue_parse_file()`。
+- **[已完成] 封面渲染与 SD 卡写寿命保护**（`apps/sonata/src/ui/art_loader.c`、`libs/brick_audio/src/ir_wav.c`、`screens/scr_sound.c`）
+  - 已将圆形遮罩 `make_round_px()` 移入 worker 线程（在圆角裁切前生成）；`update_now_art()` 同专辑同目录切歌直接复用 `now_tex` / `now_round_tex` / `blur_tex`；
+  - 缩略图磁盘缓存按 `(父目录, 专辑, 尺寸)` 去重，叠加零冗余重写、64 项像素采样哈希去重、快速翻页跳过落盘（`queue_depth > 6`）、单次启动最多新增 200 文件、≥150 ms 写间隔及高低水位滞回清理节流（≥64 次写入且 ≥300 s）；
+  - 新增 `irfx_probe_wav()` 仅解析 WAV `fmt ` / `data` 头，`scr_sound.c` 的 `ir_status()` 改为零 FFT 快探。
 - **检索、队列与大列表**（`apps/sonata/src/browse/browse_index.c`、`screens/scr_search.c`、`screens/ui_menu.c`）
   - 引入轻量 **拼音首字母 + 假名折叠映射表**，解决中文/日文曲目全部塌缩进 `*` 桶的问题；
   - `scr_search.c` 支持按“曲目 / 专辑 / 歌手”分组，并支持 **“插播下一首” / “追加到队列”** 而不暴力覆盖当前播放队列；
   - `ui_menu.c:908` 解除队列 `cap = 2000` 硬截断，补齐队列内重排、持久化与另存为歌单。
-- **歌词体验升级（落实 `docs/TODO.md`）**（`apps/sonata/src/lyrics.c`、`ui/lyric_layout.c`、`screens/skin_now.c`）
-  - `lyrics.c` 改为异步加载（消除切歌/渲染时同步开文件与 `avformat_open_input` 阻塞），并补齐 GBK / Shift-JIS / Big5 / UTF-8 自动编码探测；
-  - `lyric_layout.c` + `skin_now.c` 为超宽长句补齐平滑横向滚动（Marquee），并优化磁带、花信等紧凑皮肤的双语当前句垂直空间分配。
+- **[已完成] 歌词体验升级（已清掉 `docs/TODO.md`）**（`apps/sonata/src/lyrics.c`、`library/big5_enc_table.h`、`ui/lyric_layout.c`、`ui/ui_gfx.c`、`screens/skin_now.c`、`screens/scr_now.c`）
+  - 已实现单线程异步歌词加载（`lyrics_async_*`，支持代际取消与 wake 回调），消除切歌同步阻塞；补齐 UTF-8 / UTF-8 BOM / UTF-16 LE+BE / GBK / Shift-JIS / Big5 零依赖自动编码探测；
+  - 新增 `lyric_overflows()` / `lyric_compact_plan()` 与 `draw_text_marquee_box()` / `draw_text_lines_marquee()`（`MARQUEE_SLOTS` 增至 8），为经典及全部皮肤超宽当前句/译文补齐平滑横向滚动，并微调磁带（VFD `92 px`）与花信双语垂直空间。
 
 ### [已完成] P2.2 Kikoeru & Jellyfin 传输层重构（`http.c`）
 
@@ -197,7 +198,7 @@
 ### P2 分批实施顺序（待 P1 合并后执行）
 
 1. **[已完成] 第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器 + 蓝牙音量/回连止血）**：Batch 1A（`8a4cd88`）完成双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 / 跨域认证头恢复（`#28`）+ Kikoeru 补齐 `abort` 与总 Deadline（`#31` T04）/ 2× 扩容 / 206 `Content-Range` 校验（`#24`）/ `303` 与 interim `1xx` 处理（`#26`）+ `daemons/btaudio/src/daemon.c` 音量控制与启动回连止血（`#23`）；Batch 1B 完成 Kikoeru `engine.c` 断流续播 / `-rw_timeout` / 异步取消预取 / 预取池保留当前曲目（`#31` S01–S04）+ `download.c` 后台扫盘 / 等登录 / 退避重试 / 合并落盘 / 按 `job_id` 修复压缩下标失效（`#25`、`#31` S05–S08）+ Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切。
-2. **第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按内容哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测 + 长句跑马灯与紧凑皮肤双语排版（清掉 `docs/TODO.md`）。
+2. **[已完成] 第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按专辑/像素哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测（UTF-8/UTF-16/GBK/Shift-JIS/Big5）+ 长句跑马灯与磁带/花信紧凑皮肤双语排版（已清掉 `docs/TODO.md`）。
 3. **第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
 
 ---

@@ -213,6 +213,8 @@ void cleanup(void) {
     platform_led_shutdown();
     platform_restore_brightness();
     art_loader_stop();
+    bg_scan_stop();
+    lyrics_async_stop();
     if (g_tag_thr_active) { pthread_join(g_tag_thr, NULL); g_tag_thr_active = 0; }
     lyrics_free(&g_lrc);
     folder_invalidate();
@@ -305,19 +307,13 @@ int main(int argc, char **argv) {
     atexit(cleanup);
 
     mkdir("cache", 0755);
-    scan_cb(0);
-    startup_trace_step("library scan");
-    lib_scan(music_root, "cache/library2.tsv", scan_cb);
-    fprintf(stderr, "[start] %d songs\n", g_nsongs);
+    startup_trace_step("library cache load");
+    lib_load_cached(music_root, "cache/library2.tsv");
+    fprintf(stderr, "[start] %d cached songs\n", g_nsongs);
     startup_trace_step("library index");
     browse_build();
     pl_load();
     resume_load();
-    if (g_nsongs == 0) {
-        tab = 5;
-        ui_toast(TR("曲库为空：可使用「下载」或 MENU→USB 传歌导入音乐",
-                    "No music yet: use Download tab or MENU > USB mode"));
-    }
     reset_roots();
     vs[0] = saved_root[tab];
     art_loader_thumbs_realloc();
@@ -338,6 +334,8 @@ int main(int argc, char **argv) {
     }
     alog("==== start: %s", engine_audio_info());
     art_loader_start();
+    lyrics_async_start(app_wake_main);
+    bg_scan_start();
     startup_trace_done();
 
     Uint32 last_draw = 0;
@@ -361,6 +359,7 @@ int main(int argc, char **argv) {
                : (on_dl() && dl_busy()) ? 200
                : (scr == SCR_NOW && !sn.paused) ? ((vis_mode && !platform_is_dim_mode()) ? vis_ms / 2 : (g_lrc_view ? 150 : 250))
                : (mini_bar_active() && !sn.paused) ? 250
+               : bg_scan_active(NULL) ? 250
                : (platform_keep_awake_get() ? 250 : 1000);
         if (!bg && !scr_off && g_marquee_next_ms && !platform_is_dim_mode() && mq_wait < to) to = mq_wait;
 
@@ -421,6 +420,11 @@ int main(int argc, char **argv) {
 
         input_poll_repeat(now);
         if (art_loader_poll() && !bg) dirty = 1;
+        if (lyrics_async_poll(g_lrc_song, &g_lrc) && !bg) dirty = 1;
+        bg_scan_poll();
+        { static int s_last_bg_cnt = -1; int bc = 0; int ba = bg_scan_active(&bc);
+          if (ba && bc != s_last_bg_cnt) { s_last_bg_cnt = bc; if (!bg) dirty = 1; }
+          else if (!ba) s_last_bg_cnt = -1; }
         { static time_t lm; time_t nm = time(NULL) / 60; if (nm != lm) { lm = nm; dirty = 1; } }
 
         /* UsbAudioLink hotplug & daemon status polling */

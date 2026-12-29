@@ -326,8 +326,8 @@ int draw_text_vcenter_a(int f, const char *s, int x, int box_y, int box_h, int m
     return draw_text_a(f, s, x, y, maxw, align, c, alpha);
 }
 
-/* V3/P2: Selected-item smooth marquee (0.8s hold, 36px/s scroll, clipped, zero idle 30fps burn) */
-#define MARQUEE_SLOTS 4
+/* V3/P2: Selected-item & long-lyric smooth marquee (0.8s hold, 36px/s scroll, clipped, zero idle 30fps burn) */
+#define MARQUEE_SLOTS 8
 typedef struct { uint32_t key; Uint32 t0; uint32_t last_frame; } MarqueeSlot;
 static MarqueeSlot g_mq_slots[MARQUEE_SLOTS];
 
@@ -337,16 +337,26 @@ static void marquee_schedule(Uint32 target_ms) {
     }
 }
 
-int draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c) {
-    if (!ren || !s || !*s || maxw <= 0) return 0;
-    TC *t = text_get(f, s, 0, c);
-    if (!t) return 0;
-    if (t->w <= maxw) {
-        SDL_Rect d = { x, y, t->w, t->hgt };
-        SDL_RenderCopy(ren, t->t, NULL, &d);
+int draw_text_marquee_box(int f, const char *s, int x, int y, int w, int align, SDL_Color c) {
+    if (!ren || !s || !*s || w <= 0) return 0;
+    if (platform_is_dim_mode()) {
+        int anchor = (align == 1) ? x + w / 2 : (align == 2 ? x + w : x);
+        draw_text_a(f, s, anchor, y, w, align, (SDL_Color){ c.r, c.g, c.b, 255 }, c.a);
         return 0;
     }
-    uint32_t k = fnv1a_str(s) ^ (uint32_t)(f * 131 + maxw * 17 + x * 7 + y * 3);
+    SDL_Color o = c; o.a = 255;
+    TC *t = text_get(f, s, 0, o);
+    if (!t) return 0;
+    if (t->w <= w) {
+        SDL_Rect d = { x, y, t->w, t->hgt };
+        if (align == 1) d.x = x + (w - t->w) / 2;
+        else if (align == 2) d.x = x + (w - t->w);
+        if (c.a < 255) SDL_SetTextureAlphaMod(t->t, (Uint8)c.a);
+        SDL_RenderCopy(ren, t->t, NULL, &d);
+        if (c.a < 255) SDL_SetTextureAlphaMod(t->t, 255);
+        return 0;
+    }
+    uint32_t k = fnv1a_str(s) ^ (uint32_t)(f * 131 + w * 17 + x * 7 + y * 3);
     Uint32 now = SDL_GetTicks();
     int slot = -1, oldest = 0;
     for (int i = 0; i < MARQUEE_SLOTS; i++) {
@@ -360,7 +370,7 @@ int draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c)
     }
     g_mq_slots[slot].last_frame = frame_no;
     Uint32 elapsed = now - g_mq_slots[slot].t0;
-    int overflow = t->w - maxw + S(16);
+    int overflow = t->w - w + S(16);
     Uint32 pause_start = 800u, pause_end = 1000u;
     int spd = S(36); if (spd < 18) spd = 18;
     Uint32 scroll_ms = (Uint32)((overflow * 1000) / spd);
@@ -382,7 +392,7 @@ int draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c)
     SDL_bool had_clip = SDL_RenderIsClipEnabled(ren);
     SDL_Rect prev_clip;
     if (had_clip) SDL_RenderGetClipRect(ren, &prev_clip);
-    SDL_Rect clip = { x, y, maxw, t->hgt + 2 };
+    SDL_Rect clip = { x, y, w, t->hgt + 2 };
     if (had_clip) {
         SDL_Rect inter;
         if (SDL_IntersectRect(&prev_clip, &clip, &inter)) SDL_RenderSetClipRect(ren, &inter);
@@ -391,9 +401,15 @@ int draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c)
         SDL_RenderSetClipRect(ren, &clip);
     }
     SDL_Rect d = { x - offset, y, t->w, t->hgt };
+    if (c.a < 255) SDL_SetTextureAlphaMod(t->t, (Uint8)c.a);
     SDL_RenderCopy(ren, t->t, NULL, &d);
+    if (c.a < 255) SDL_SetTextureAlphaMod(t->t, 255);
     SDL_RenderSetClipRect(ren, had_clip ? &prev_clip : NULL);
     return 1;
+}
+
+int draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c) {
+    return draw_text_marquee_box(f, s, x, y, maxw, 0, c);
 }
 
 int draw_text_wrap(int f, const char *s, int x, int y, int w, int maxh, SDL_Color c) {
@@ -421,6 +437,26 @@ int draw_text_lines(int f, const char *s, int x, int y, int w, int max_lines, in
         const char *text = s, *rest = s + strlen(s);
         if (ln < max_lines - 1) { lyric_split(s, w, lyric_width, &f, line, sizeof(line), &rest); text = line; }
         draw_text_a(f, text, anchor, y + used, w, align, o, c.a);
+        used += lh;
+        s = rest;
+    }
+    return used;
+}
+
+int draw_text_lines_marquee(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c) {
+    if (!s || !s[0] || max_lines <= 0) return 0;
+    int lh = (f >= 0 && f < NF && fonts[f]) ? TTF_FontHeight(fonts[f]) : S(24);
+    int anchor = align == 1 ? x + w / 2 : x, used = 0;
+    SDL_Color o = c; o.a = 255;
+    char line[256];
+    for (int ln = 0; ln < max_lines && *s; ln++) {
+        const char *rest = s + strlen(s);
+        if (ln < max_lines - 1) {
+            lyric_split(s, w, lyric_width, &f, line, sizeof(line), &rest);
+            draw_text_a(f, line, anchor, y + used, w, align, o, c.a);
+        } else {
+            draw_text_marquee_box(f, s, x, y + used, w, align, c);
+        }
         used += lh;
         s = rest;
     }

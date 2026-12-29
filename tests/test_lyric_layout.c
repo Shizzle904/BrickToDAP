@@ -48,6 +48,27 @@ int main(void) {
     assert(lyric_line_count("", 100, 2, measure, NULL) == 1);
     assert(lyric_line_count(NULL, 100, 2, measure, NULL) == 1);
 
+    /* Overflow detection */
+    assert(lyric_overflows("short", 100, 1, measure, NULL) == 0);
+    assert(lyric_overflows("one two three", 100, 1, measure, NULL) == 1);
+    assert(lyric_overflows("one two three", 100, 2, measure, NULL) == 0);
+    assert(lyric_overflows("one two three four five six", 100, 2, measure, NULL) == 1);
+
+    /* Compact bilingual plan: cassette-like tight height preserves translation row + enables marquee */
+    int cur_l = 0, sub_l = 0, cur_mq = 0, sub_mq = 0;
+    lyric_compact_plan("one two three four five six", "translated long line here", 1,
+                       100, 62, 30, 24, 4, 2, measure, NULL,
+                       &cur_l, &sub_l, &cur_mq, &sub_mq);
+    assert(cur_l == 1 && sub_l == 1);
+    assert(cur_mq == 1 && sub_mq == 1);
+
+    /* Petal-like taller slot allows 2-line current + 1-line translation */
+    lyric_compact_plan("one two three", "trans", 1,
+                       100, 96, 30, 24, 4, 2, measure, NULL,
+                       &cur_l, &sub_l, &cur_mq, &sub_mq);
+    assert(cur_l == 2 && sub_l == 1);
+    assert(cur_mq == 0 && sub_mq == 0);
+
     printf("[PASS] test_lyric_layout\n");
     return 0;
 }

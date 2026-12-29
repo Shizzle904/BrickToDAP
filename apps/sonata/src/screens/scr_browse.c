@@ -142,6 +142,12 @@ void draw_header(const View *v, int n) {
     }
     int cl = draw_clock_battery();
     int gap = cl - S(24) - (tabs_end + S(24)), xr = cl - S(24);
+    {
+        int scan_cnt = 0;
+        if (bg_scan_active(&scan_cnt)) {
+            snprintf(b, sizeof b, TR("后台扫描 %d...", "Scanning %d..."), scan_cnt);
+        }
+    }
     if (b[0] && gap > S(70)) draw_text_vcenter(F_S, b, xr, 0, bar_h, gap, 2, GRAY);
     fill(0, S(59), W, 1, st.card_border.r, st.card_border.g, st.card_border.b, 255);
 }
@@ -405,15 +411,22 @@ static void draw_browse_page(void) {
                               "Press MENU on any song and choose Add to playlist."),
                       W / 2, H / 2, W - S(100), 1, DIM);
         } else if (g_nsongs == 0) {
-            char em[560];
-            snprintf(em, sizeof(em), TR("在 %s 中未找到音乐文件", "No music found in %s"), music_root);
-            draw_text(F_L, em, W / 2, H / 2 - S(54), W - S(80), 1, WHITE);
-            draw_text(F_M, TR("按 MENU 开启「USB 传歌模式」或按 R1 切到「下载」页导入音乐",
-                              "Press MENU for USB Transfer or switch to Download tab to add music"),
-                      W / 2, H / 2 + S(4), W - S(80), 1, ACCENT);
-            draw_text(F_S, TR("支持格式: MP3 / FLAC / OPUS / OGG / M4A / WAV",
-                              "Supported: MP3 / FLAC / OPUS / OGG / M4A / WAV"),
-                      W / 2, H / 2 + S(52), W - S(80), 1, DIM);
+            int scan_cnt = 0;
+            if (bg_scan_active(&scan_cnt)) {
+                char sm[128];
+                snprintf(sm, sizeof(sm), TR("正在后台扫描曲库... %d", "Scanning library in background... %d"), scan_cnt);
+                draw_text(F_L, sm, W / 2, H / 2 - S(20), W - S(80), 1, ACCENT);
+            } else {
+                char em[560];
+                snprintf(em, sizeof(em), TR("在 %s 中未找到音乐文件", "No music found in %s"), music_root);
+                draw_text(F_L, em, W / 2, H / 2 - S(54), W - S(80), 1, WHITE);
+                draw_text(F_M, TR("按 MENU 开启「USB 传歌模式」或按 R1 切到「下载」页导入音乐",
+                                  "Press MENU for USB Transfer or switch to Download tab to add music"),
+                          W / 2, H / 2 + S(4), W - S(80), 1, ACCENT);
+                draw_text(F_S, TR("支持格式: MP3 / FLAC / OPUS / OGG / M4A / WAV",
+                                  "Supported: MP3 / FLAC / OPUS / OGG / M4A / WAV"),
+                          W / 2, H / 2 + S(52), W - S(80), 1, DIM);
+            }
         } else {
             draw_text(F_M, TR("此目录暂无音乐文件", "No music in this folder"), W / 2, H / 2 - S(20), W - S(100), 1, GRAY);
         }

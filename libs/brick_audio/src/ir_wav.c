@@ -142,6 +142,75 @@ static int condition(IrData *ir, int out_rate, char *err, size_t errlen) {
     return 0;
 }
 
+int irfx_probe_wav(const char *path, double *seconds, int *channels, char *err, size_t errlen) {
+    if (!path || !path[0]) return fail(err, errlen, "cannot open");
+    FILE *f = fopen(path, "rb");
+    if (!f) return fail(err, errlen, "cannot open");
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return fail(err, errlen, "cannot open"); }
+    long fsz = ftell(f);
+    if (fsz < 0 || (unsigned long)fsz > IR_MAX_FILE) { fclose(f); return fail(err, errlen, "file too large"); }
+    if (fsz < 44 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return fail(err, errlen, "not a WAV file"); }
+
+    uint8_t riff[12];
+    if (fread(riff, 1, 12, f) != 12 || memcmp(riff, "RIFF", 4) || memcmp(riff + 8, "WAVE", 4)) {
+        fclose(f);
+        return fail(err, errlen, "not a WAV file");
+    }
+
+    int have_fmt = 0, have_data = 0;
+    uint8_t fmt[40];
+    size_t fmt_len = 0, data_len = 0;
+    unsigned long at = 12;
+    unsigned long size = (unsigned long)fsz;
+    while (at + 8 <= size) {
+        uint8_t chdr[8];
+        if (fseek(f, (long)at, SEEK_SET) != 0 || fread(chdr, 1, 8, f) != 8) {
+            fclose(f);
+            return fail(err, errlen, "truncated file");
+        }
+        size_t len = le32(chdr + 4);
+        if (len > size - at - 8) {
+            fclose(f);
+            return fail(err, errlen, "truncated file");
+        }
+        if (!memcmp(chdr, "fmt ", 4)) {
+            fmt_len = len;
+            size_t rlen = len < sizeof(fmt) ? len : sizeof(fmt);
+            if (rlen > 0 && fread(fmt, 1, rlen, f) != rlen) {
+                fclose(f);
+                return fail(err, errlen, "truncated file");
+            }
+            have_fmt = 1;
+        } else if (!memcmp(chdr, "data", 4)) {
+            data_len = len;
+            have_data = 1;
+        }
+        at += 8 + (unsigned long)len + (unsigned long)(len & 1);
+    }
+    fclose(f);
+
+    if (!have_fmt || fmt_len < 16 || !have_data) return fail(err, errlen, "missing fmt or data chunk");
+    int tag = (int)le16(fmt), ch = (int)le16(fmt + 2), bits = (int)le16(fmt + 14);
+    uint32_t rate = le32(fmt + 4);
+    int align = (int)le16(fmt + 12);
+    if (tag == 0xFFFE) {
+        if (fmt_len < 40) return fail(err, errlen, "short extensible fmt");
+        tag = (int)le16(fmt + 24);
+    }
+    if (!((tag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (tag == 3 && bits == 32)))
+        return fail(err, errlen, "unsupported sample format");
+    if (ch != 1 && ch != 2 && ch != 4) return fail(err, errlen, "channels must be 1, 2 or 4");
+    if (rate < 8000 || rate > 768000) return fail(err, errlen, "unsupported sample rate");
+    if (align != ch * bits / 8) return fail(err, errlen, "bad block align");
+    size_t frames = data_len / (size_t)align;
+    if (frames < 1) return fail(err, errlen, "no samples");
+    if ((uint64_t)frames * 44100u > (uint64_t)IRFX_MAX_FRAMES_44K * rate) return fail(err, errlen, "IR longer than 1.49 s");
+
+    if (seconds) *seconds = (double)frames / (double)rate;
+    if (channels) *channels = ch;
+    return 0;
+}
+
 int ir_load(const char *path, int out_rate, IrData *ir, char *err, size_t errlen) {
     memset(ir, 0, sizeof(*ir));
     FILE *f = fopen(path, "rb");

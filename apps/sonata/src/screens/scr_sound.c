@@ -300,16 +300,14 @@ static const char *ir_status(void) {
         c.ir_on = 1;
         snprintf(c.ir_file, sizeof(c.ir_file), "%s", name);
         snprintf(s_ir_stat_name, sizeof(s_ir_stat_name), "%s", name);
-        IrFx *fx = bi_sound_ir_path(&c, path, sizeof(path)) == 0 ? irfx_open(path, 44100, 1.0f, err, sizeof(err)) : NULL;
-        if (fx) {
-            double sec;
-            int ch;
-            irfx_info(fx, &sec, &ch);
+        double sec = 0.0;
+        int ch = 0;
+        if (bi_sound_ir_path(&c, path, sizeof(path)) == 0 &&
+            irfx_probe_wav(path, &sec, &ch, err, sizeof(err)) == 0) {
             snprintf(s_ir_stat, sizeof(s_ir_stat), TR("%.2f 秒 · %s", "%.2f s · %s"), sec,
                      ch == 1 ? TR("单声道", "mono") : ch == 2 ? TR("立体声", "stereo") : TR("四声道", "4 ch"));
-            irfx_close(fx);
         } else {
-            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("无法使用: %s", "Cannot use: %s"), err);
+            snprintf(s_ir_stat, sizeof(s_ir_stat), TR("无法使用: %s", "Cannot use: %s"), err[0] ? err : "?");
         }
     }
     return s_ir_stat;

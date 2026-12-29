@@ -315,6 +315,30 @@ static void test_files(const char *path) {
     irfx_close(fx);
 }
 
+static void test_probe(const char *path) {
+    char err[64] = "";
+    double sec = 0.0;
+    int ch = 0;
+
+    static const int chs[3] = { 1, 2, 4 };
+    for (int i = 0; i < 3; i++) {
+        write_wav(path, i == 2 ? 3 : 1, i == 2 ? 32 : (i == 1 ? 24 : 16), chs[i], 48000, NULL, 24000, 0);
+        CHECK(irfx_probe_wav(path, &sec, &ch, err, sizeof(err)) == 0, "probe failed ch=%d: %s", chs[i], err);
+        CHECK(ch == chs[i] && fabs(sec - 0.5) < 1e-4, "probe mismatch ch=%d sec=%.4f", ch, sec);
+    }
+    /* Truncated file */
+    write_wav(path, 1, 16, 2, 44100, NULL, 1000, 500);
+    CHECK(irfx_probe_wav(path, &sec, &ch, err, sizeof(err)) != 0, "probe accepted truncated");
+    /* Too long (> 1.49 s) */
+    write_wav(path, 1, 16, 1, 44100, NULL, IRFX_MAX_FRAMES_44K + 1, 0);
+    CHECK(irfx_probe_wav(path, &sec, &ch, err, sizeof(err)) != 0, "probe accepted >1.49s");
+    /* Bad channel count */
+    write_wav(path, 1, 16, 6, 44100, NULL, 100, 0);
+    CHECK(irfx_probe_wav(path, &sec, &ch, err, sizeof(err)) != 0, "probe accepted 6ch");
+    /* Missing file */
+    CHECK(irfx_probe_wav("/nonexistent.wav", &sec, &ch, err, sizeof(err)) != 0, "probe accepted missing");
+}
+
 int main(int argc, char **argv) {
     char path[512];
     snprintf(path, sizeof(path), "%s/irtest.wav", argc > 1 ? argv[1] : "/tmp");
@@ -327,6 +351,7 @@ int main(int argc, char **argv) {
     test_player(path);
     test_level(path);
     test_files(path);
+    test_probe(path);
     remove(path);
     printf(g_fail ? "test_ir: %d FAILED\n" : "test_ir: OK\n", g_fail);
     return g_fail != 0;

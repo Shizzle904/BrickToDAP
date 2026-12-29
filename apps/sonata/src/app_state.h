@@ -251,10 +251,13 @@ int      draw_text(int f, const char *s, int x, int y, int maxw, int align, SDL_
 int      draw_text_vcenter_a(int f, const char *s, int x, int box_y, int box_h, int maxw, int align, SDL_Color c, int alpha);
 int      draw_text_vcenter(int f, const char *s, int x, int box_y, int box_h, int maxw, int align, SDL_Color c);
 int      draw_text_marquee(int f, const char *s, int x, int y, int maxw, SDL_Color c);
+int      draw_text_marquee_box(int f, const char *s, int x, int y, int w, int align, SDL_Color c);
 int      draw_text_wrap(int f, const char *s, int x, int y, int w, int maxh, SDL_Color c);
 int      text_line_count(int f, const char *s, int w, int max_lines);
 /* Wraps to max_lines, truncating the last; x is the left edge, align 0 left / 1 centre */
 int      draw_text_lines(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c);
+/* Wraps to max_lines, horizontally scrolling the last line if it overflows w */
+int      draw_text_lines_marquee(int f, const char *s, int x, int y, int w, int max_lines, int align, SDL_Color c);
 void     fill(int x, int y, int w, int h, int r, int g, int b, int a);
 void     circle_a(int cx, int cy, int rad, int r, int g, int b, int a);
 void     circle(int cx, int cy, int rad, int r, int g, int b);
@@ -437,6 +440,10 @@ void        usb_toggle(void);
 void        usb_toggle_poll(Uint32 now);
 void        rescan_library(void);
 void        scan_cb(int n);
+void        bg_scan_start(void);
+void        bg_scan_stop(void);
+void        bg_scan_poll(void);
+int         bg_scan_active(int *out_count);
 void        play_album_seek(int album, int track, double seek);
 void        play_album(int album, int track);
 void        resume_playback(void);

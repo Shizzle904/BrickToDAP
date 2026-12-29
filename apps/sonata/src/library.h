@@ -45,6 +45,14 @@ typedef void (*ScanCB)(int count);
 void lib_init(void);
 /* Recursively scans root. Uses/updates a tab-separated metadata cache. */
 int  lib_scan(const char *root, const char *cache_file, ScanCB cb);
+/* Loads cached index into g_songs/g_nsongs without touching audio files on disk. */
+int  lib_load_cached(const char *root, const char *cache_file);
+/* Thread-safe background scan: builds a new song array without modifying g_songs/g_nsongs.
+ * Returns song count (>= 0) on success, -1 on error or if *abort_flag becomes non-zero. */
+int  lib_scan_build(const char *root, const char *cache_file, ScanCB cb,
+                    volatile int *abort_flag, Song **out_songs, int *out_nsongs);
+/* Number of .cue sheets served from cache during the most recent lib_scan/lib_scan_build. */
+int  lib_scan_last_cue_cache_hits(void);
 
 typedef struct { uint8_t *px; int size; } Img;
 /* Extracts the song's own embedded art, center-cropped to size x size RGBA.
