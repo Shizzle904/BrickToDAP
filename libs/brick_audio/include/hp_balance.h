@@ -18,6 +18,11 @@
 #define HP_BAL_FILE  "/tmp/hp_balance"
 #endif
 #define HP_BAL_MAX   10     /* dB, either way */
+/* Settings creates this to have the service publish again; not the EQ reload, which also
+ * rewrites the hardware volume and is audible on a USB DAC. */
+#define HP_BAL_RELOAD_NAME "hp_balance.reload"
+#define HP_BAL_RELOAD      "/tmp/" HP_BAL_RELOAD_NAME
+#define HP_RAMP_S    0.015  /* time constant of a change */
 
 typedef struct {
     int atten;      /* 0, 6 or 12 dB */
@@ -85,13 +90,16 @@ static inline int hp_is_dop(const uint8_t *p, size_t step, HpFmt fmt, size_t fra
     return 1;
 }
 
+/* Per-sample share of the remaining distance, so a change takes as long at any rate. */
+static inline double hp_ramp(unsigned rate) { return 1.0 / ((rate ? rate : 48000) * HP_RAMP_S); }
+
 /* Scales one channel in place, gliding from *cur to target. msb: S24 kept in the top bytes. */
 static inline void hp_scale(uint8_t *p, size_t step, HpFmt fmt, int msb, size_t frames,
-                            double *cur, double target, uint32_t *rng) {
+                            double *cur, double target, double ramp, uint32_t *rng) {
     double g = *cur;
     for (size_t i = 0; i < frames; i++, p += step) {
         if (g != target) {
-            g += (target - g) * 0.004;
+            g += (target - g) * ramp;
             if (fabs(target - g) < 1e-4) g = target;
         }
         if (fmt == HP_S16) {

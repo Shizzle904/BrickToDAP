@@ -80,7 +80,7 @@ static void hp_store(HpBal b) {
         bu_toast_show(bu_tr("保存失败", "Could not save"), BU_TOAST_ERR, 1500);
         return;
     }
-    FILE *f = fopen(USBEQ_RELOAD_FLAG, "w");
+    FILE *f = fopen(HP_BAL_RELOAD, "w");
     if (f) fclose(f);
 }
 

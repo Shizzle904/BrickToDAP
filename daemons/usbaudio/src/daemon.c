@@ -1254,6 +1254,7 @@ int main(int argc, char **argv) {
     jack_open_if_needed();
     volkey_open_if_needed();
     cmd_fifo_init();
+    unlink(HP_BAL_RELOAD);
     hp_bal_load();
     hp_publish();
 
@@ -1630,7 +1631,11 @@ int main(int argc, char **argv) {
                     while (off < n) {
                         struct inotify_event *ie = (struct inotify_event *)(ibuf + off);
                         if (ie->wd == wd_tmp && ie->len > 0) {
-                            if (strcmp(ie->name, "usbaudio_reload") == 0) {
+                            if (strcmp(ie->name, HP_BAL_RELOAD_NAME) == 0) {
+                                unlink(HP_BAL_RELOAD);
+                                hp_bal_load();
+                                hp_publish();
+                            } else if (strcmp(ie->name, "usbaudio_reload") == 0) {
                                 force_sync = 1;
                                 relevant_tmp = 1;
                             } else if (strcmp(ie->name, "audio_route") == 0 ||

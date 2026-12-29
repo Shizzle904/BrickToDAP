@@ -62,7 +62,8 @@ typedef struct {
 
     /* system-wide headphone attenuation and balance */
     int               hp_builtin;
-    time_t            hp_check;
+    snd_pcm_uframes_t hp_due;          /* frames until the choice is read again */
+    int               hp_primed;
     double            hp_target[2], hp_cur[2];
 
     int               num_bands;
@@ -212,7 +213,8 @@ static int usbeq_init(snd_pcm_extplug_t *ext) {
     priv->channels = ext->channels;
     priv->format = ext->format;
     priv->gain_inited = 0;
-    priv->hp_check = 0;
+    priv->hp_due = 0;
+    priv->hp_primed = 0;
     priv->ramp_left = 0;
     priv->cur_gain = 1.0;
     priv->target_gain = 1.0;
@@ -752,12 +754,13 @@ static void apply_hp(UsbEqPriv *priv, const snd_pcm_channel_area_t *dst, snd_pcm
                      const snd_pcm_channel_area_t *src, snd_pcm_uframes_t src_off, snd_pcm_uframes_t size) {
     snd_pcm_extplug_t *ext = &priv->ext;
     if (!priv->shm_path || ext->channels > 2) return;          /* passthrough instance */
-    time_t now = time(NULL);
-    if (now != priv->hp_check) {
-        int first = priv->hp_check == 0;
-        priv->hp_check = now;
+    if (priv->hp_due <= size) {          /* five times a second of audio */
+        priv->hp_due = priv->rate / 5;
         hp_read(HP_BAL_FILE, priv->hp_builtin, priv->hp_target);
-        if (first) memcpy(priv->hp_cur, priv->hp_target, sizeof(priv->hp_cur));
+        if (!priv->hp_primed) memcpy(priv->hp_cur, priv->hp_target, sizeof(priv->hp_cur));
+        priv->hp_primed = 1;
+    } else {
+        priv->hp_due -= size;
     }
     if (priv->hp_target[0] == 1.0 && priv->hp_target[1] == 1.0 &&
         priv->hp_cur[0] == 1.0 && priv->hp_cur[1] == 1.0) return;
@@ -780,7 +783,7 @@ static void apply_hp(UsbEqPriv *priv, const snd_pcm_channel_area_t *dst, snd_pcm
     for (unsigned int ch = 0; ch < ext->channels; ch++) {
         hp_scale((uint8_t *)dst[ch].addr + (dst[ch].first + dst_off * dst[ch].step) / 8, dst[ch].step / 8,
                  fmt, priv->sunxi_s24_msb_fix, size, &priv->hp_cur[ch],
-                 ext->channels == 1 ? mono : priv->hp_target[ch], &priv->dither_rng);
+                 ext->channels == 1 ? mono : priv->hp_target[ch], hp_ramp(priv->rate), &priv->dither_rng);
     }
 }
 

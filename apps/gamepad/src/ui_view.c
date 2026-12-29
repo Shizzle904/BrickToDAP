@@ -292,9 +292,10 @@ void pad_ui_draw_connected(const BtHidStatus *st, const PadCfg *cfg,
     char tx_txt[64];
     int tl = snprintf(tx_txt, sizeof(tx_txt),
                       bu_lang_get() == BU_LANG_ZH ? "报文 %u" : "TX %u", (unsigned)st->tx_reports);
-    if (s_sig_known) {
+    /* 0 means "within the preferred range", which covers most distances: say nothing then */
+    if (s_sig_known && s_sig_db < 0) {
         snprintf(tx_txt + tl, sizeof(tx_txt) - (size_t)tl,
-                 bu_lang_get() == BU_LANG_ZH ? "   信号 %d dB" : "   Signal %d dB", s_sig_db);
+                 bu_lang_get() == BU_LANG_ZH ? "   信号偏弱 %d dB" : "   Weak signal %d dB", s_sig_db);
     }
     bu_draw_text(BU_FONT_XS, tx_txt, 640, 96, 336, BU_ALIGN_RIGHT, sub);
 
