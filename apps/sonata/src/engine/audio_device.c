@@ -165,6 +165,7 @@ static int commit_device_state_locked(int new_rate, SDL_AudioFormat fmt, int bpf
     g_eng.cb_time_us = 0;
     g_eng.cb_rd = 0;
     g_eng.dbg_grace = 12;
+    g_eng.fade.g = 0.0f;            /* a new device fades in */
     pthread_mutex_unlock(&g_eng.mu);
 
     dsp_reset_state();
@@ -187,6 +188,11 @@ int device_open_audio_locked(const EngineAudioConfig *cfg, int target_rate,
         g_eng.bt_dev = NULL;
     }
     if (g_eng.dev) {
+        /* The last audible block may still be queued: let it play before closing. */
+        if (g_eng.out_rate > 0) {
+            int64_t us = (int64_t)g_eng.period_frames * 1000000LL / g_eng.out_rate;
+            usleep((useconds_t)(us > 100000 ? 100000 : us));
+        }
         SDL_PauseAudioDevice(g_eng.dev, 1);
         SDL_CloseAudioDevice(g_eng.dev);
         g_eng.dev = 0;
@@ -416,11 +422,16 @@ void engine_reconfigure_audio(const EngineAudioConfig *cfg, int force_pause) {
     engine_snapshot(&sn_before);
 
     pthread_mutex_lock(&g_eng.mu);
+    int was_paused = g_eng.paused;
+    pthread_mutex_unlock(&g_eng.mu);
+    engine_fade_out_wait();
+
+    pthread_mutex_lock(&g_eng.mu);
     int was_valid = g_eng.cur_valid && !g_eng.ended && g_eng.norder > 0;
     int resume_song = g_eng.cur_valid ? g_eng.cur.song : -1;
     int src_rate = g_eng.cur_valid ? g_eng.cur.src_rate : 0;
     double cur_dur = g_eng.cur_valid ? g_eng.cur.dur : 0.0;
-    int want_pause = force_pause ? 1 : g_eng.paused;
+    int want_pause = force_pause ? 1 : was_paused;
 
     __atomic_store_n(&g_eng.audio_reopening, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_eng.generation, g_eng.generation + 1, __ATOMIC_RELEASE);

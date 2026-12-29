@@ -34,7 +34,8 @@ OSD_OBJS := \
 
 IDLE_OBJS := \
 	$(OBJ_DIR)/brick_idle.o \
-	$(OBJ_DIR)/idle_policy.o
+	$(OBJ_DIR)/idle_policy.o \
+	$(OBJ_DIR)/keymon_health.o
 
 IDLE_LIBS := $(OUT_DIR)/lib/libbrick_platform.a $(OUT_DIR)/lib/libbrick_ipc.a
 

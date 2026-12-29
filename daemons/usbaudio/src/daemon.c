@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <eq_common.h>
+#include <hp_balance.h>
 #include "brick_ipc.h"
 #include "cJSON.h"
 
@@ -274,6 +275,27 @@ static int is_usbdsd_lock_active(void) {
     if (bi_usbdsd_is_locked()) return 1;
     unlink("/tmp/usbaudio_usbdsd.lock");
     return 0;
+}
+
+/* Is a USB audio device physically there? The interfaces stay in sysfs while a player has
+ * detached snd-usb-audio for Native DSD, and vanish when the DAC is pulled out. */
+static int usb_audio_device_present(void) {
+    DIR *dir = opendir("/sys/bus/usb/devices");
+    if (!dir) return 1; /* cannot tell: keep trusting the player's lock */
+    int found = 0;
+    struct dirent *de;
+    while (!found && (de = readdir(dir)) != NULL) {
+        if (!strchr(de->d_name, ':')) continue; /* interfaces only */
+        char path[320];
+        snprintf(path, sizeof(path), "/sys/bus/usb/devices/%s/bInterfaceClass", de->d_name);
+        FILE *fp = fopen(path, "r");
+        if (!fp) continue;
+        char cls[8] = "";
+        if (fgets(cls, (int)sizeof(cls), fp) && strncmp(cls, "01", 2) == 0) found = 1;
+        fclose(fp);
+    }
+    closedir(dir);
+    return found;
 }
 
 static void osd_show_volume(int vol) {
@@ -640,6 +662,24 @@ static void jack_open_if_needed(void) {
         break;
     }
     closedir(dir);
+}
+
+/* Headphone attenuation and balance for the EQ plugin: the saved choice plus the jack state. */
+static HpBal g_hp_bal;
+
+static void hp_bal_load(void) {
+    char dir[512], path[600];
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir)) != 0) return;
+    snprintf(path, sizeof(path), "%s/" HP_BAL_CFG, dir);
+    hp_cfg_load(path, &g_hp_bal);
+}
+
+static void hp_publish(void) {
+    static char last[32];
+    char line[32];
+    int n = hp_publish_format(line, sizeof(line), g_hp_bal, g_hp_plugged);
+    if (strcmp(line, last) == 0) return;
+    if (bi_write_file_atomic(HP_BAL_FILE, line, (size_t)n) == 0) memcpy(last, line, sizeof(last));
 }
 
 static void get_card_name(int card_idx, char *buf, size_t sz) {
@@ -1214,6 +1254,9 @@ int main(int argc, char **argv) {
     jack_open_if_needed();
     volkey_open_if_needed();
     cmd_fifo_init();
+    unlink(HP_BAL_RELOAD);
+    hp_bal_load();
+    hp_publish();
 
     DaemonState st;
     memset(&st, 0, sizeof(st));
@@ -1282,6 +1325,8 @@ int main(int argc, char **argv) {
             if (access(USBEQ_RELOAD_FLAG, F_OK) == 0) {
                 unlink(USBEQ_RELOAD_FLAG);
                 load_settings_and_push_shm(&cfg);
+                hp_bal_load();
+                hp_publish();
                 st.usb_eq_enabled = cfg.eq_enabled ? 1 : 0;
                 st.builtin_eq_enabled = cfg.builtin_eq.eq_enabled ? 1 : 0;
                 st.bt_eq_enabled = cfg.bt_eq.eq_enabled ? 1 : 0;
@@ -1291,8 +1336,9 @@ int main(int argc, char **argv) {
             }
 
             card_idx = find_usb_card_index();
-            usbdsd_active = (card_idx < 0 && last_card >= 0 && is_usbdsd_lock_active());
-            if (!usbdsd_active && is_usbdsd_lock_active()) usbdsd_active = 1;
+            /* The lock alone would keep a pulled-out DAC "connected" for as long as the player
+             * holds it, and the player only learns of the unplug from us. */
+            usbdsd_active = is_usbdsd_lock_active() && (card_idx >= 0 || usb_audio_device_present());
 
         /* Unified audio route arbitration (usb > bt > builtin; honors manual_override when valid) */
         int bt_rc = bi_bt_state_read(&bt_st, &bt_cache);
@@ -1585,7 +1631,11 @@ int main(int argc, char **argv) {
                     while (off < n) {
                         struct inotify_event *ie = (struct inotify_event *)(ibuf + off);
                         if (ie->wd == wd_tmp && ie->len > 0) {
-                            if (strcmp(ie->name, "usbaudio_reload") == 0) {
+                            if (strcmp(ie->name, HP_BAL_RELOAD_NAME) == 0) {
+                                unlink(HP_BAL_RELOAD);
+                                hp_bal_load();
+                                hp_publish();
+                            } else if (strcmp(ie->name, "usbaudio_reload") == 0) {
                                 force_sync = 1;
                                 relevant_tmp = 1;
                             } else if (strcmp(ie->name, "audio_route") == 0 ||
@@ -1609,7 +1659,7 @@ int main(int argc, char **argv) {
                 }
                 if (need_hid_rescan) {
                     usleep(50000);
-                    if (g_jack_fd < 0) jack_open_if_needed();
+                    if (g_jack_fd < 0) { jack_open_if_needed(); hp_publish(); }
                     if (g_volkey_fd < 0) volkey_open_if_needed();
                     if (hid_rescan_usb_devices()) state_dirty = 1;
                 }
@@ -1653,6 +1703,7 @@ int main(int argc, char **argv) {
                                 int plugged = jev[k].value ? 1 : 0;
                                 if (plugged != g_hp_plugged) {
                                     g_hp_plugged = plugged;
+                                    hp_publish();
                                     log_msg("[JACK] 3.5mm Headphone %s", plugged ? "inserted" : "removed");
                                     bi_osd_device_toast_send("jack", "", plugged, 2000);
                                     state_dirty = 1;

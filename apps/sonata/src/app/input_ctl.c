@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
+#include "brick_platform.h"
 #include "brick_ipc.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +35,7 @@ static void dir_press(int d) {
         press(d);
         /* Counted from here: re-opening the DAC inside press() can outlast the delay, and the release
          * waiting in the queue would come too late to stop a second step */
-        nextfire[d] = SDL_GetTicks() + 350;
+        nextfire[d] = SDL_GetTicks() + BP_REPEAT_DELAY_MS;
     }
 }
 
@@ -52,7 +53,7 @@ void input_poll_repeat(Uint32 now) {
         if (held[d] && !platform_is_screen_off() && !platform_is_dim_mode() &&
             (int32_t)(now - nextfire[d]) >= 0) {
             press(d);
-            nextfire[d] = SDL_GetTicks() + 70;
+            nextfire[d] = SDL_GetTicks() + BP_REPEAT_STEP_MS;
         }
     }
 }

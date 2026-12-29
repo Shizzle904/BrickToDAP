@@ -11,6 +11,7 @@
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "idle_policy.h"
+#include "keymon_health.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -257,8 +258,32 @@ static int keymon_spawn(void) {
     return 0;
 }
 
+#define KEYMON_HELPER_MS  8000          /* normally well under a second */
+#define KEYMON_STOPPED_MS 10000
+
+/* keymon alive but deaf to the keys: stuck waiting on a helper, or left stopped. */
+static void keymon_unstick(int64_t now) {
+    static KeymonStall helper, stopped;
+    char comm[32], state = 0;
+    int usable = g_keymon_pid > 0 && proc_info(g_keymon_pid, comm, sizeof(comm), &state, NULL) &&
+                 access("/tmp/.try_upgrade_file", F_OK) != 0 && access("/tmp/bricktodap_stock_mode", F_OK) != 0;
+    /* A killed deep_sleep.sh leaves its state file behind, so ask for the script itself */
+    int is_stopped = usable && state == 'T' && !keymon_deep_sleep_running();
+    if (keymon_stall_tick(&stopped, is_stopped ? g_keymon_pid : 0, now, KEYMON_STOPPED_MS)) {
+        say("keymon was left stopped: continuing it");
+        (void)kill((pid_t)g_keymon_pid, SIGCONT);
+    }
+    long child = (usable && state != 'T') ? keymon_helper_child(g_keymon_pid) : 0;
+    if (keymon_stall_tick(&helper, child, now, KEYMON_HELPER_MS)) {
+        say("keymon stuck on helper pid %ld: killing it", child);
+        keymon_kill_helper(child);
+    }
+}
+
 static int keymon_check(int64_t now) {
-    if (!keymon_wd_tick(&g_km_wd, keymon_alive(), keymon_paused(), now)) return 0;
+    int alive = keymon_alive();
+    if (alive) keymon_unstick(now);
+    if (!keymon_wd_tick(&g_km_wd, alive, keymon_paused(), now)) return 0;
     if (keymon_spawn() == 0) {
         say("keymon missing: respawned (count=%d)", g_km_wd.restarts);
     }

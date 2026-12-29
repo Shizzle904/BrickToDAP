@@ -335,6 +335,17 @@ static SDL_Surface *render_chain(int f, const char *s, SDL_Color c) {
     return out;
 }
 
+/* Advance of one glyph on its own; summing these is a cheap estimate of a line's width. */
+static int glyph_width(int f, int cp, const char *p, int n) {
+    char one[8];
+    int w = 0;
+    memcpy(one, p, (size_t)n);
+    one[n] = '\0';
+    TTF_Font *ft = pick_font(f, cp);
+    if (ft) TTF_SizeUTF8(ft, one, &w, NULL);
+    return w;
+}
+
 static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
                            char ***out_lines, int *out_skip, int *out_fh) {
     TTF_Font *base_f = ensure_font(f);
@@ -360,6 +371,7 @@ static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
 
     char cur[LINE_CAP];
     int nl = 0, cl = 0, lastsp = -1;
+    int est = 0; /* never far from the width of cur; measured exactly only close to maxw */
     cur[0] = '\0';
     const char *p = s;
 
@@ -373,14 +385,14 @@ static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
                 lines[nl] = malloc((size_t)cl + 1);
                 if (lines[nl]) memcpy(lines[nl], cur, (size_t)cl + 1);
             }
-            nl++; cl = 0; cur[0] = '\0'; lastsp = -1; p = nx; continue;
+            nl++; cl = 0; cur[0] = '\0'; lastsp = -1; est = 0; p = nx; continue;
         }
         if (cl + n >= LINE_CAP - 1) {
             if (lines) {
                 lines[nl] = malloc((size_t)cl + 1);
                 if (lines[nl]) memcpy(lines[nl], cur, (size_t)cl + 1);
             }
-            nl++; cl = 0; cur[0] = '\0'; lastsp = -1;
+            nl++; cl = 0; cur[0] = '\0'; lastsp = -1; est = 0;
             if (nl >= max_lines) break;
         }
         memcpy(cur + cl, p, (size_t)n);
@@ -388,7 +400,8 @@ static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
         cur[cl] = '\0';
         if (cp == ' ' || cp == '\t') lastsp = cl - n;
 
-        if (cl > n && chain_width_uncached(f, cur) > maxw) {
+        est += glyph_width(f, cp, p, n);
+        if (cl > n && est > maxw - fh && (est = chain_width_uncached(f, cur)) > maxw) {
             if (lastsp > 0 && lastsp >= cl / 2) {
                 if (lines) {
                     lines[nl] = malloc((size_t)lastsp + 1);
@@ -402,6 +415,7 @@ static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
                 if (rem > 0) memmove(cur, cur + lastsp + 1, (size_t)rem);
                 cur[rem] = '\0';
                 cl = rem;
+                est = chain_width_uncached(f, cur);
             } else {
                 int keep = cl - n;
                 if (lines) {
@@ -415,6 +429,7 @@ static int wrap_text_lines(int f, const char *s, int maxw, int maxh,
                 memcpy(cur, p, (size_t)n);
                 cur[n] = '\0';
                 cl = n;
+                est = glyph_width(f, cp, p, n);
             }
             lastsp = -1;
         }
@@ -479,7 +494,10 @@ static TC *text_get(int fw, const char *s, int maxw, int maxh, SDL_Color c) {
     char sub[4096];
     s = bu_text_subst(s, sub, sizeof(sub));
 
-    uint32_t col = ((uint32_t)c.a << 24) | ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b;
+    /* Glyphs are cached white and tinted when drawn, so one texture serves every colour.
+     * Alpha stays part of the key: SDL_ttf decides what it does with it. */
+    c.r = c.g = c.b = 255;
+    uint32_t col = ((uint32_t)c.a << 24) | 0x00FFFFFFu;
     uint32_t h = fnv1a_str(s) ^ (uint32_t)(fw * 131 + maxw * 7 + maxh * 31) ^ col;
 
     int base = (int)((h ^ (h >> 9)) & (TCN - 1)) & ~(TC_WAYS - 1);
@@ -574,6 +592,10 @@ static TC *text_get(int fw, const char *s, int maxw, int maxh, SDL_Color c) {
     return e;
 }
 
+static void tint(const TC *e, BuColor col) {
+    SDL_SetTextureColorMod(e->t, col.r, col.g, col.b);
+}
+
 int bu_draw_text(BuFontSlot slot, const char *utf8, int x, int y, int maxw,
                  BuTextAlign align, BuColor col) {
     SDL_Renderer *ren = bu_gfx_renderer();
@@ -584,6 +606,7 @@ int bu_draw_text(BuFontSlot slot, const char *utf8, int x, int y, int maxw,
     if (align == BU_ALIGN_CENTER && maxw > 0) dx = x + (maxw - e->w) / 2;
     else if (align == BU_ALIGN_RIGHT && maxw > 0) dx = x + maxw - e->w;
     SDL_Rect d = { dx, y, e->w, e->hgt };
+    tint(e, col);
     SDL_RenderCopy(ren, e->t, NULL, &d);
     return e->w;
 }
@@ -622,6 +645,7 @@ int bu_draw_text_marquee(BuFontSlot slot, const char *utf8, int x, int y, int ma
     SDL_Rect clip = { x, y, maxw, e->hgt };
     SDL_RenderSetClipRect(ren, &clip);
     SDL_Rect d = { x - offset, y, e->w, e->hgt };
+    tint(e, col);
     SDL_RenderCopy(ren, e->t, NULL, &d);
     SDL_RenderSetClipRect(ren, had_clip ? &old_clip : NULL);
     return maxw;
@@ -638,6 +662,7 @@ int bu_draw_text_wrap(BuFontSlot slot, const char *utf8, int x, int y, int maxw,
     if (align == BU_ALIGN_CENTER && maxw > 0) dx = x + (maxw - e->w) / 2;
     else if (align == BU_ALIGN_RIGHT && maxw > 0) dx = x + maxw - e->w;
     SDL_Rect d = { dx, y, e->w, e->hgt };
+    tint(e, col);
     SDL_RenderCopy(ren, e->t, NULL, &d);
     return e->hgt;
 }

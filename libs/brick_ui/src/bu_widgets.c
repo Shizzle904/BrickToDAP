@@ -893,13 +893,29 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
                  th->colors[BU_COL_TEXT]);
 
     int cw = (cols == 2) ? (aw - 60) / 2 : (aw - 48);
+    /* Rows that fit; the column holding the cursor scrolls so it stays visible. */
+    int vis = (ah - 74 - 36 - row_h) / (row_h + 6) + 1;
+    if (vis < 1) vis = 1;
+    int rows[2] = { 0, 0 }, off[2] = { 0, 0 };
+    for (int i = 0; i < menu->count; i++) {
+        int c = menu_item_col(menu, i, cols);
+        if (i == menu->selected && rows[c] >= vis) off[c] = rows[c] - vis + 1;
+        rows[c]++;
+    }
+    for (int c = 0; c < cols; c++) {
+        if (rows[c] <= vis) continue;
+        int track = vis * (row_h + 6) - 6;
+        int tx = ax + 24 + c * (cw + 12) + cw + 4;
+        bu_fill_round_rect(tx, ay + 74 + track * off[c] / rows[c], 4, track * vis / rows[c], 2,
+                           th->colors[BU_COL_TEXT_MUTED]);
+    }
     int r_idx[2] = { 0, 0 };
     for (int i = 0; i < menu->count; i++) {
         int c = menu_item_col(menu, i, cols);
         int ix = ax + 24 + c * (cw + 12);
-        int iy = ay + 74 + r_idx[c] * (row_h + 6);
-        r_idx[c]++;
-        if (iy + row_h > ay + ah - 36) continue;
+        int r = r_idx[c]++ - off[c];
+        if (r < 0 || r >= vis) continue;
+        int iy = ay + 74 + r * (row_h + 6);
 
         int sel = (i == menu->selected);
         int is_choice = (menu->items[i].choice_count > 1);
@@ -964,9 +980,16 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
             bu_draw_text(BU_FONT_M, sit->label, sax + 22, say + 18, saw - 44,
                          BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
 
-            for (int c = 0; c < n; c++) {
-                int cy = say + 64 + c * (srow_h + 6);
-                if (cy + srow_h > say + sah - 36) break;
+            int svis = (sah - 64 - 36 - srow_h) / (srow_h + 6) + 1;
+            if (svis < 1) svis = 1;
+            int sfirst = menu->sub_selected >= svis ? menu->sub_selected - svis + 1 : 0;
+            if (n > svis) {
+                int track = svis * (srow_h + 6) - 6;
+                bu_fill_round_rect(sax + saw - 14, say + 64 + track * sfirst / n, 4, track * svis / n, 2,
+                                   th->colors[BU_COL_TEXT_MUTED]);
+            }
+            for (int c = sfirst; c < n && c < sfirst + svis; c++) {
+                int cy = say + 64 + (c - sfirst) * (srow_h + 6);
                 int focused = (c == menu->sub_selected);
                 int active = (c == sit->choice_idx);
                 bu_fill_round_rect(sax + 20, cy, saw - 40, srow_h, 9,
@@ -1040,8 +1063,15 @@ BuKbdResult bu_kbd_handle_input(BuKeyboard *kbd, const BpInputEvent *ev) {
     if (ev->kind == BP_EV_DIR_PRESS) {
         if (ev->btn == BP_BTN_UP)    kbd->cursor_row = (kbd->cursor_row + 4) % 5;
         if (ev->btn == BP_BTN_DOWN)  kbd->cursor_row = (kbd->cursor_row + 1) % 5;
-        if (ev->btn == BP_BTN_LEFT)  kbd->cursor_col = (kbd->cursor_col + 9) % 10;
-        if (ev->btn == BP_BTN_RIGHT) kbd->cursor_col = (kbd->cursor_col + 1) % 10;
+        int step = ev->btn == BP_BTN_LEFT ? -1 : ev->btn == BP_BTN_RIGHT ? 1 : 0;
+        if (step && kbd->cursor_row < 4) {
+            kbd->cursor_col = (kbd->cursor_col + 10 + step) % 10;
+        } else if (step) {
+            /* The action row has four wide keys starting at these columns. */
+            static const int first_col[4] = { 0, 3, 6, 8 };
+            int key = kbd->cursor_col <= 2 ? 0 : kbd->cursor_col <= 5 ? 1 : kbd->cursor_col <= 7 ? 2 : 3;
+            kbd->cursor_col = first_col[(key + 4 + step) % 4];
+        }
         return BU_KBD_RES_EDITING;
     }
     if (ev->kind != BP_EV_PRESS) return BU_KBD_RES_EDITING;

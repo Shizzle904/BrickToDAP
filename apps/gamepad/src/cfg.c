@@ -49,10 +49,12 @@ static PadMode str_to_mode(const char *s) {
 }
 
 static const char *layout_to_str(PadLayout l) {
+    if (l == PAD_LAYOUT_DINPUT) return "dinput";
     return l == PAD_LAYOUT_NINTENDO ? "nintendo" : "xbox";
 }
 
 static PadLayout str_to_layout(const char *s) {
+    if (strcmp(s, "dinput") == 0) return PAD_LAYOUT_DINPUT;
     return strcmp(s, "nintendo") == 0 ? PAD_LAYOUT_NINTENDO : PAD_LAYOUT_XBOX;
 }
 

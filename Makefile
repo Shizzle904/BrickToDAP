@@ -142,6 +142,9 @@ host-tests:
 	@echo "[HOST_CC] tests/test_dac.c -> $(OUT_DIR)/tests/test_dac"
 	@$(HOST_CC) $(HOST_CFLAGS) -O3 -ffast-math -Iapps/dac/src tests/test_dac.c apps/dac/src/asrc.c -o $(OUT_DIR)/tests/test_dac -lm
 	@$(OUT_DIR)/tests/test_dac
+	@echo "[HOST_CC] tests/test_hp_balance.c -> $(OUT_DIR)/tests/test_hp_balance"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_audio/include tests/test_hp_balance.c -o $(OUT_DIR)/tests/test_hp_balance -lm
+	@cd $(OUT_DIR)/tests && ./test_hp_balance
 	@echo "[HOST_CC] tests/test_dac_remote.c -> $(OUT_DIR)/tests/test_dac_remote"
 	@$(HOST_CC) $(HOST_CFLAGS) -Iapps/dac/src -Ilibs/brick_platform/include '-DREMOTE_DEV="/tmp/test_dac_remote.fifo"' tests/test_dac_remote.c apps/dac/src/remote.c -o $(OUT_DIR)/tests/test_dac_remote
 	@$(OUT_DIR)/tests/test_dac_remote
@@ -223,6 +226,9 @@ host-tests:
 		tests/test_style.c libs/brick_audio/src/style_fx.c \
 		-o $(OUT_DIR)/tests/test_style -lm
 	@$(OUT_DIR)/tests/test_style
+	@echo "[HOST_CC] tests/test_fade.c -> $(OUT_DIR)/tests/test_fade"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_audio/include tests/test_fade.c -o $(OUT_DIR)/tests/test_fade -lm
+	@$(OUT_DIR)/tests/test_fade
 	@echo "[HOST_CC] tests/test_tube.c -> $(OUT_DIR)/tests/test_tube"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Ilibs/brick_audio/include \
@@ -262,7 +268,7 @@ host-tests:
 	@echo "[HOST_CC] tests/test_idle_policy.c -> $(OUT_DIR)/tests/test_idle_policy"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src -Ilibs/brick_platform/include \
-		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c libs/brick_platform/src/bp_idle_conf.c \
+		tests/test_idle_policy.c daemons/powertuner/src/idle_policy.c daemons/powertuner/src/keymon_health.c libs/brick_platform/src/bp_idle_conf.c \
 		-o $(OUT_DIR)/tests/test_idle_policy
 	@$(OUT_DIR)/tests/test_idle_policy
 	@echo "[HOST_CC] tests/test_adaptive_daemon.c -> $(OUT_DIR)/tests/test_adaptive_daemon"
@@ -271,6 +277,11 @@ host-tests:
 		tests/test_adaptive_daemon.c daemons/powertuner/src/adaptive.c daemons/powertuner/src/charge_limit.c libs/brick_ipc/src/*.c \
 		-no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -lm -lpthread -o $(OUT_DIR)/tests/test_adaptive_daemon
 	@$(OUT_DIR)/tests/test_adaptive_daemon
+	@echo "[HOST_CC] tests/test_font_cache.c -> $(OUT_DIR)/tests/test_font_cache"
+	@$(HOST_CC) -std=c99 -O1 -D_GNU_SOURCE -w -ffunction-sections -fdata-sections -Itests/stubs/sdl \
+		-Ilibs/brick_ui/include -Ilibs/brick_ui/src -Ilibs/brick_ipc/include -Ilibs/brick_platform/include \
+		tests/test_font_cache.c -no-pie -Wl,--gc-sections,--unresolved-symbols=ignore-all -o $(OUT_DIR)/tests/test_font_cache
+	@$(OUT_DIR)/tests/test_font_cache
 	@echo "[HOST_CC] tests/test_charge_limit.c -> $(OUT_DIR)/tests/test_charge_limit"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
 		-Idaemons/powertuner/src \
@@ -408,7 +419,7 @@ host-tests:
 		$(HOST_CC) $(HOST_CFLAGS) -DDAC_NOW_FILE='"c_now"' -DDAC_LINK_FILE='"link"' -Itests/stubs -Iapps/dac/src -Ilibs/brick_audio/include -Ilibs/brick_audio/oversample \
 			-Ilibs/brick_ipc/include -I$(HOST_DEPS)/include -I$(HOST_DEPS)/include/r8brain tests/test_dac_engine.c tests/os_r8b_host_stub.c \
 			apps/dac/src/engine.c apps/dac/src/asrc.c apps/dac/src/btsink.c apps/dac/src/btparse.c libs/brick_audio/src/tube_h2.c libs/brick_audio/src/crossfeed.c \
-			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c \
+			libs/brick_audio/src/ir_fx.c libs/brick_audio/src/ir_wav.c libs/brick_audio/src/style_fx.c \
 			libs/brick_ipc/src/*.c libs/brick_audio/oversample/*.c \
 			-L$(HOST_DEPS)/lib -lsoxr -lpffftd -lm -lpthread -ldl -o $(OUT_DIR)/tests/test_dac_engine || exit 1; \
 		(cd $(OUT_DIR)/tests && echo 'exit 0' > dac.sh && ./test_dac_engine) || exit 1; \

@@ -6,6 +6,8 @@
 #include "crossfeed.h"
 #include "engine.h"
 #include "os_engine.h"
+#include "ir_list.h"
+#include "style_fx.h"
 #include "snd_ovr.h"
 #include "tube_h2.h"
 
@@ -18,7 +20,9 @@
 #define EQ_FILE  "/tmp/usbeq_app_dac.bin"
 
 enum { ST_TUBE, ST_XF, ST_OS, ST_EQ, ST_OUT, ST_COUNT };
-enum { R_ROUTE = SND_ITEM_COUNT, R_RESTORE };        /* other row ids are SndItem values */
+/* other row ids are SndItem values; the three style settings share SND_STYLE_SET */
+enum { R_ROUTE = SND_ITEM_COUNT, R_RESTORE, R_ST_LEVEL, R_ST_OPT1, R_ST_OPT2 };
+#define IR_MAX 32
 
 static SndOvr     s_ovr;
 static BiSoundCfg s_sys, s_eff;
@@ -27,6 +31,25 @@ static BuChain    s_chain;
 static int        s_open, s_dirty, s_eq_live;
 static BiEqShm    s_eq_last;
 static DacCfg    *s_cfg;
+static int        s_last_style;             /* what Y brings back */
+static char       s_irs[IR_MAX][IRFX_NAME_MAX];
+static int        s_ir_count;
+
+static int item_of(int id) {
+    return id >= R_ST_LEVEL && id <= R_ST_OPT2 ? SND_STYLE_SET : id;
+}
+
+static int *style_field(BiSoundCfg *c, int id) {
+    return id == R_ST_LEVEL ? &c->style_level : id == R_ST_OPT1 ? &c->style_opt1 : &c->style_opt2;
+}
+
+static void ir_scan(void) {
+    char dir[560];
+    s_ir_count = 0;
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir) - 8) != 0) return;
+    strcat(dir, "/" IRFX_SUBDIR);
+    s_ir_count = irlist_scan(dir, s_irs, IR_MAX);
+}
 
 /* ---------------- settings ---------------- */
 
@@ -164,6 +187,9 @@ static int *field(BiSoundCfg *c, int id) {
     case SND_OS_MULT:       return &c->os_mult;
     case SND_OS_AVOID_352K: return &c->os_avoid_352k;
     case SND_OS_HEADROOM:   return &c->os_headroom;
+    case SND_STYLE:         return &c->style;
+    case SND_IR_ON:         return &c->ir_on;
+    case SND_IR_MIX:        return &c->ir_mix;
     default:              return NULL;
     }
 }
@@ -174,10 +200,20 @@ static void add(BuChainView *v, int id, const char *label, int dim) {
     char eq[32] = "";
     r->id = id;
     r->dim = dim;
-    r->changed = id < SND_ITEM_COUNT && snd_ovr_has(&s_ovr, (SndItem)id);
+    r->changed = item_of(id) < SND_ITEM_COUNT && snd_ovr_has(&s_ovr, (SndItem)item_of(id));
     snprintf(r->label, sizeof(r->label), "%s", label);
     const char *t = "";
     switch (id) {
+    case SND_STYLE:       t = val ? style_name(val, zh()) : bu_tr("关", "Off"); break;
+    case R_ST_LEVEL:
+    case R_ST_OPT1:
+    case R_ST_OPT2:       t = style_value(s_eff.style, id - R_ST_LEVEL, *style_field(&s_eff, id), zh()); break;
+    case SND_IR_MIX:      snprintf(r->value, sizeof(r->value), "%d%%", val); return;
+    case SND_IR_FILE:
+        snprintf(r->value, sizeof(r->value), "%.40s",
+                 s_eff.ir_file[0] ? s_eff.ir_file : bu_tr("（没有 .wav）", "(no .wav)"));
+        return;
+    case SND_IR_ON:
     case SND_TUBE_ON:
     case SND_XF_ON:       t = val ? bu_tr("开", "On") : bu_tr("关", "Off"); break;
     case SND_TUBE_MATCH:  t = val ? bu_tr("自动", "Auto") : bu_tr("关", "Off"); break;
@@ -208,26 +244,32 @@ static void build(void *u, int stage, int row, BuChainView *v) {
     char id[32] = "";
     eq_state(&eq_on, id);
     const struct { const char *n; int on; SndItem a, b; } st[ST_COUNT] = {
-        { bu_tr("胆味", "Tube"), s_eff.tube_on, SND_TUBE_ON, SND_TUBE_MATCH },
+        { bu_tr("胆味与风格", "Tube & Style"), s_eff.tube_on || s_eff.style, SND_TUBE_ON, SND_TUBE_MATCH },
         { bu_tr("串扰馈送", "XFeed"), s_eff.xf_on, SND_XF_ON, SND_XF_FEED },
         { bu_tr("超采样", "OS"), s_eff.os_out != 0, SND_OS_OUT, SND_OS_HEADROOM },
-        { bu_tr("均衡器", "EQ"), eq_on, SND_EQ_ON, SND_EQ_PRESET },
+        { bu_tr("均衡与 IR", "EQ & IR"), eq_on || s_eff.ir_on, SND_EQ_ON, SND_EQ_PRESET },
         { bu_tr("输出", "Output"), -1, SND_ITEM_COUNT, SND_ITEM_COUNT },
     };
     v->stage_count = ST_COUNT;
     for (int i = 0; i < ST_COUNT; i++) {
         snprintf(v->stages[i].name, sizeof(v->stages[i].name), "%s", st[i].n);
         v->stages[i].state = st[i].on;
-        v->stages[i].changed = i != ST_OUT && snd_ovr_any(&s_ovr, st[i].a, st[i].b);
+        v->stages[i].changed = i != ST_OUT && (snd_ovr_any(&s_ovr, st[i].a, st[i].b) ||
+            (i == ST_TUBE && snd_ovr_any(&s_ovr, SND_STYLE, SND_STYLE_SET)) ||
+            (i == ST_EQ && snd_ovr_any(&s_ovr, SND_IR_ON, SND_IR_FILE)));
     }
     const char *title = st[stage].n, *help = "";
     char os_help[420] = "";
     switch (stage) {
     case ST_TUBE:
-        add(v, SND_TUBE_ON, bu_tr("开关", "Tube Glow"), 0);
+        add(v, SND_TUBE_ON, bu_tr("胆味", "Tube Glow"), 0);
         add(v, SND_TUBE_TONE, bu_tr("预设", "Preset"), !s_eff.tube_on);
         add(v, SND_TUBE_MATCH, bu_tr("响度补偿", "Loudness Match"), !s_eff.tube_on);
-        help = bu_tr("「自定义」使用 Sonata 音效面板里调好的参数。", "Custom uses the parameters set in Sonata's sound panel.");
+        add(v, SND_STYLE, bu_tr("风格", "Style"), 0);
+        for (int w = 0; w < style_rows(s_eff.style); w++)
+            add(v, R_ST_LEVEL + w, style_label(s_eff.style, w, zh()), 0);
+        help = bu_tr("胆味和风格二选一。超过 192 kHz 时风格不处理。「自定义」胆味使用 Sonata 音效面板里的参数。",
+                     "Tube or style, one at a time. Styles pass audio above 192 kHz untouched. Custom tube uses Sonata's parameters.");
         break;
     case ST_XF:
         add(v, SND_XF_ON, bu_tr("开关", "Crossfeed"), 0);
@@ -276,9 +318,13 @@ static void build(void *u, int stage, int row, BuChainView *v) {
         }
         break;
     case ST_EQ:
-        add(v, SND_EQ_ON, bu_tr("开关", "EQ"), 0);
+        add(v, SND_EQ_ON, bu_tr("均衡器", "EQ"), 0);
         add(v, SND_EQ_PRESET, bu_tr("预设", "Preset"), !eq_on);
-        help = bu_tr("约一秒内生效。10 段细调在系统设置里。", "Takes effect within a second. The 10-band editor is in System Settings.");
+        add(v, SND_IR_ON, bu_tr("卷积 (IR)", "Convolver (IR)"), 0);
+        add(v, SND_IR_FILE, bu_tr("IR 文件", "IR File"), !s_eff.ir_on);
+        add(v, SND_IR_MIX, bu_tr("处理声占比", "Mix"), !s_eff.ir_on);
+        help = bu_tr("均衡约一秒内生效，10 段细调在系统设置里。IR 文件与 Sonata 共用，超过 192 kHz 时不处理。",
+                     "EQ takes effect within a second; the 10-band editor is in System Settings. IR files are shared with Sonata; audio above 192 kHz is left alone.");
         break;
     default:
         add(v, R_ROUTE, bu_tr("输出到 (系统共用)", "Output (system-wide)"), 0);
@@ -362,8 +408,29 @@ static void step(void *u, int id, int dir, int big) {
         edited();
         return;
     }
+    if (id == SND_IR_FILE || (id == SND_IR_ON && !s_eff.ir_on)) {
+        ir_scan();
+        if (!s_ir_count) {
+            bu_toast_show(bu_tr("没有 .wav：请放进共享的 ir 文件夹", "No .wav in the shared ir folder"), BU_TOAST_INFO, 2200);
+            return;
+        }
+        int k = irlist_find(s_irs, s_ir_count, c.ir_file);
+        int next = id == SND_IR_FILE ? (k < 0 ? 0 : (k + dir + s_ir_count) % s_ir_count) : (k < 0 ? 0 : k);
+        snprintf(c.ir_file, sizeof(c.ir_file), "%s", s_irs[next]);
+        snd_ovr_pin(&s_ovr, SND_IR_FILE, &c);
+        if (id == SND_IR_FILE) { edited(); return; }
+    }
+    if (id >= R_ST_LEVEL && id <= R_ST_OPT2) {
+        int *v = style_field(&c, id);
+        *v = (*v + dir + STYLE_LEVELS) % STYLE_LEVELS;
+        snd_ovr_pin(&s_ovr, SND_STYLE_SET, &c);
+        edited();
+        return;
+    }
     if (!f) return;
     switch (id) {
+    case SND_IR_MIX:      *f += dir * (big ? 25 : 5); *f = *f < 0 ? 0 : *f > 100 ? 100 : *f; break;
+    case SND_STYLE:       n = STYLE_COUNT; break;
     case SND_XF_FCUT:     *f = xf_clamp_fcut(*f + dir * (big ? 100 : 10)); break;
     case SND_XF_FEED:     *f = xf_clamp_feed(*f + dir * (big ? 10 : 1)); break;
     case SND_OS_FILTER:
@@ -378,6 +445,9 @@ static void step(void *u, int id, int dir, int big) {
     if (id == SND_OS_MULT && *f == OS_MULT_MAX && !c.os_avoid_352k) { high_ask(HIGH_OUT, use_max_mult); return; }
     if (id == SND_TUBE_TONE) memcpy(c.tube_v, s_sys.tube_v, sizeof(c.tube_v));
     snd_ovr_pin(&s_ovr, (SndItem)id, &c);
+    /* one flavour at a time: switching one on pins the other off */
+    if (id == SND_STYLE && c.style) { c.tube_on = 0; snd_ovr_pin(&s_ovr, SND_TUBE_ON, &c); s_last_style = c.style; }
+    if (id == SND_TUBE_ON && c.tube_on) { s_last_style = c.style ? c.style : s_last_style; c.style = 0; snd_ovr_pin(&s_ovr, SND_STYLE, &c); }
     edited();
 }
 
@@ -391,14 +461,25 @@ static void activate(void *u, int id) {
 
 static void bypass(void *u, int stage) {
     static const int id[ST_COUNT] = { SND_TUBE_ON, SND_XF_ON, SND_OS_OUT, SND_EQ_ON, -1 };
+    if (stage == ST_TUBE && (s_eff.style || (!s_eff.tube_on && s_last_style))) {
+        /* Y switches whichever colour is in use, and brings the same one back */
+        BiSoundCfg c = s_eff;
+        if (c.style) s_last_style = c.style;
+        c.style = c.style ? STYLE_OFF : s_last_style;
+        snd_ovr_pin(&s_ovr, SND_STYLE, &c);
+        if (c.style) { c.tube_on = 0; snd_ovr_pin(&s_ovr, SND_TUBE_ON, &c); }
+        edited();
+        return;
+    }
     if (id[stage] >= 0) step(u, id[stage], 1, 0);
 }
 
 static void reset_row(void *u, int stage, int id) {
     (void)stage;
     if (id == R_RESTORE) { activate(u, id); return; }
-    if (id >= SND_ITEM_COUNT || !snd_ovr_has(&s_ovr, (SndItem)id)) return;
-    snd_ovr_clear(&s_ovr, (SndItem)id);
+    int it = item_of(id);
+    if (it >= SND_ITEM_COUNT || !snd_ovr_has(&s_ovr, (SndItem)it)) return;
+    snd_ovr_clear(&s_ovr, (SndItem)it);
     edited();
 }
 

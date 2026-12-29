@@ -162,7 +162,7 @@ static void *input_thread(void *arg) {
 
 static void menu_open(void) {
     const char *modes[]   = { bu_tr("蓝牙手柄", "Gamepad"), bu_tr("媒体遥控", "Media Remote"), bu_tr("无线键盘", "Keyboard") };
-    const char *layouts[] = { bu_tr("Xbox / PC", "Xbox / PC"), bu_tr("任天堂 / 原生", "Nintendo") };
+    const char *layouts[] = { bu_tr("Xbox / PC", "Xbox / PC"), bu_tr("任天堂 / 原生", "Nintendo"), "DirectInput" };
     const char *dpads[]   = { bu_tr("十字键", "D-Pad"), bu_tr("模拟左摇杆", "Left Stick"), bu_tr("FN 拨杆切换", "FN Switch") };
     const char *fns[]     = { bu_tr("切左摇杆", "L-Stick Swap"), bu_tr("息屏继续操控", "Screen Off"), bu_tr("锁定防误触", "Hold Lock"), bu_tr("禁用", "Disabled") };
 
@@ -287,10 +287,11 @@ int main(int argc, char **argv) {
 
     BpSysStatus sys;
     bp_poll_sys_status(&sys);
-    BuModal power = { 0 }, leave = { 0 };
+    BuModal power = { 0 }, leave = { 0 }, forget = { 0 };
+    char forget_mac[18] = "";
     uint32_t last_sys = bp_now_ms(), last_active = bp_now_ms();
     int held_awake = 1, running = 1, poweroff = 0, dirty = 1, had_toast = 0;
-    int was_connected = 0;
+    int was_connected = 0, low_warned = 0;
 
 #ifndef BRICK_GAMEPAD_NO_HW_INPUT
     if (pthread_create(&s_in_thr, NULL, input_thread, NULL) != 0) running = 0;
@@ -320,7 +321,7 @@ int main(int argc, char **argv) {
         }
 
         pthread_mutex_lock(&s_in_mu);
-        int popup = s_menu.open || power.open || leave.open || s_in.want_menu;
+        int popup = s_menu.open || power.open || leave.open || forget.open || s_in.want_menu;
         int passthrough = (s_bt.state == BT_HID_CONNECTED) && !popup;
         int prev_passthrough = s_fsm.passthrough;
         pad_fsm_set_passthrough(&s_fsm, passthrough, now);
@@ -389,6 +390,8 @@ int main(int argc, char **argv) {
                 }
             } else if (leave.open) {
                 if (bu_modal_handle_input(&leave, ev) == BU_MODAL_RES_PRIMARY) running = 0;
+            } else if (forget.open) {
+                if (bu_modal_handle_input(&forget, ev) == BU_MODAL_RES_PRIMARY) bt_hid_forget(forget_mac);
             } else if (s_menu.open) {
                 int blank_now = 0;
                 if (menu_handle(ev, &blank_now)) running = 0;
@@ -413,7 +416,14 @@ int main(int argc, char **argv) {
                         bt_hid_set_discoverable(1, 180);
                     }
                 } else if (ev->btn == BP_BTN_Y && s_bt.paired_count > 0 && s_host_sel < s_bt.paired_count) {
-                    bt_hid_forget(s_bt.paired[s_host_sel].mac);
+                    char body[160];
+                    snprintf(forget_mac, sizeof(forget_mac), "%s", s_bt.paired[s_host_sel].mac);
+                    snprintf(body, sizeof(body),
+                             bu_tr("遗忘 %s？之后需要重新配对。", "Forget %s? It will need pairing again."),
+                             s_bt.paired[s_host_sel].name);
+                    bu_modal_open(&forget, BU_MODAL_CONFIRM, bu_tr("遗忘主机", "Forget host"), body,
+                                  bu_tr("遗忘", "Forget"), bu_tr("取消", "Cancel"));
+                    forget.selected_idx = 1; /* a stray A must not forget the host */
                 }
             }
         }
@@ -435,6 +445,17 @@ int main(int argc, char **argv) {
             last_sys = now;
             bp_poll_sys_status(&sys);
             if (!bp_is_screen_off()) dirty = 1;
+        }
+        /* Say it once; the red battery icon stays. Waits for the screen to be on. */
+        if (sys.charging || sys.bat_pct > 20) {
+            low_warned = 0;
+        } else if (!low_warned && sys.bat_pct >= 0 && sys.bat_pct <= 15 && !bp_is_screen_off()) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), bu_tr("电量低（%d%%），请充电", "Battery low (%d%%), please charge"),
+                     sys.bat_pct);
+            bu_toast_show(msg, BU_TOAST_WARN, 3000);
+            low_warned = 1;
+            dirty = 1;
         }
         int toast = bu_toast_is_active(now);
         if (toast != had_toast) dirty = 1;
@@ -485,6 +506,7 @@ int main(int argc, char **argv) {
 
             if (s_menu.open)  bu_menu_render(&s_menu, now);
             if (leave.open)   bu_modal_render(&leave, now);
+            if (forget.open)  bu_modal_render(&forget, now);
             if (power.open)   bu_modal_render(&power, now);
             bu_toast_render(now);
             bu_gfx_present();

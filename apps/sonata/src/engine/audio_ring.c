@@ -99,6 +99,20 @@ int ring_try_seek_locked(double target_sec) {
     if (min_frame < 0) min_frame = 0;
     int64_t max_frame = (g_eng.nmarks > 0) ? g_eng.marks[0].frame : g_eng.wr_pos;
     if (target_frame >= min_frame && target_frame < max_frame) {
+        /* Jumping inside the ring: blend the old position into the new one. */
+        if (!g_eng.paused && !g_eng.bt_dev && g_eng.out_native_dsd_fmt == 0u && !g_eng.cur.is_dop) {
+            int64_t n = (int64_t)g_eng.out_rate * BA_FADE_MS / 1000;
+            if (n > g_eng.wr_pos - g_eng.rd_pos) n = g_eng.wr_pos - g_eng.rd_pos;
+            if (n > max_frame - target_frame) n = max_frame - target_frame;
+            int mask = g_eng.ring_cap_frames - 1;
+            for (int64_t i = 0; i < n; i++) {
+                float a = (float)(i + 1) / (float)(n + 1);
+                const float *from = g_eng.ring_buf + (size_t)((g_eng.rd_pos + i) & mask) * 2u;
+                float *to = g_eng.ring_buf + (size_t)((target_frame + i) & mask) * 2u;
+                to[0] = to[0] * a + from[0] * (1.0f - a);
+                to[1] = to[1] * a + from[1] * (1.0f - a);
+            }
+        }
         g_eng.rd_pos = target_frame;
         g_eng.cb_rd = g_eng.rd_pos;
         g_eng.cb_time_us = 0;

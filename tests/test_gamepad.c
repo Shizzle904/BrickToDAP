@@ -7,6 +7,7 @@
 #include "pad_mapper.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -68,6 +69,19 @@ static void test_gamepad_mapper(void) {
     assert((int8_t)out[0].data[5] == 127);  /* Left Stick Y */
 
     /* Nintendo layout maps physical A->bit0, B->bit1 */
+    /* DirectInput order differs from the other two only on the face buttons */
+    {
+        static const BpButton face[4] = { BP_BTN_Y, BP_BTN_B, BP_BTN_A, BP_BTN_X };
+        cfg.layout = PAD_LAYOUT_DINPUT;
+        for (int i = 0; i < 4; i++) {
+            PadMapperState m;
+            PadHidPacket out[3];
+            PadRawState r = { 1u << face[i], 0 };
+            pad_mapper_init(&m);
+            assert(pad_mapper_encode(&m, &cfg, &r, out) >= 1);
+            assert(out[0].data[1] == (1u << i) && out[0].data[2] == 0);
+        }
+    }
     cfg.layout = PAD_LAYOUT_NINTENDO;
     raw.fn_on = 0;
     raw.btn_mask = BIT(BP_BTN_A) | BIT(BP_BTN_F1) | BIT(BP_BTN_F2);
@@ -246,7 +260,18 @@ static void test_cfg_roundtrip(void) {
     unlink(path);
 }
 
+static void test_reconnect_policy(void) {
+    assert(bt_hid_retry_delay_s(0) == 2 && bt_hid_retry_delay_s(5) == 30);
+    assert(bt_hid_retry_delay_s(-1) < 0 && bt_hid_retry_delay_s(24) < 0);
+    int total = 0;
+    for (int i = 0; bt_hid_retry_delay_s(i) >= 0; i++) total += bt_hid_retry_delay_s(i);
+    assert(total >= 480 && total <= 720);
+    assert(bt_hid_drop_is_retryable(ETIMEDOUT) && bt_hid_drop_is_retryable(0));
+    assert(!bt_hid_drop_is_retryable(ECONNRESET));   /* the host hung up */
+}
+
 int main(void) {
+    test_reconnect_policy();
     test_descriptor_and_sdp();
     test_gamepad_mapper();
     test_media_and_keyboard_mapper();

@@ -93,6 +93,10 @@ typedef enum {
     BP_BTN_COUNT
 } BpButton;
 
+/* Holding a direction key repeats it at the same pace in every app. */
+#define BP_REPEAT_DELAY_MS 260u
+#define BP_REPEAT_STEP_MS  65u
+
 typedef enum {
     BP_EV_NONE = 0,
     BP_EV_PRESS,

@@ -5,6 +5,7 @@
 #include "crossfeed.h"
 #include "os_engine.h"
 #include "tube_h2.h"
+#include "style_fx.h"
 #include "ir_fx.h"
 
 #include <alsa/asoundlib.h>
@@ -57,6 +58,7 @@ static OsContext *s_os;
 static Asrc       s_asrc;
 static Drift      s_drift;
 static TubeState  s_tube;
+static StyleFx    s_style;
 static Crossfeed  s_xf;
 static BiSoundCfg s_snd;
 static IrFx      *s_ir;                     /* NULL = convolver off: nothing in the path */
@@ -325,13 +327,18 @@ static void sound_apply(int init) {
     } else {
         tube_preset(s_snd.tube_preset, &p);
     }
+    /* like the convolver, the colouring leaves faster streams alone */
+    StyleParams sp = { s_in_rate > IRFX_MAX_RATE ? STYLE_OFF : s_snd.style,
+                       s_snd.style_level, s_snd.style_opt1, s_snd.style_opt2 };
     if (init) {
+        style_init(&s_style, s_in_rate, &sp);
         tube_init(&s_tube, s_in_rate, &p, s_snd.tube_on, s_snd.tube_match);
         xf_init(&s_xf, s_in_rate, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
         ir_apply();
         if (s_ir) irfx_reset(s_ir);
         s_ir_change = s_ir_fade_in = 0;
     } else {
+        style_set(&s_style, &sp);
         tube_set_target(&s_tube, &p, s_snd.tube_on, s_snd.tube_match);
         xf_set(&s_xf, s_snd.xf_fcut, s_snd.xf_feed, s_snd.xf_on);
         /* opening or closing waits for process() to fade the old path out */
@@ -406,6 +413,7 @@ static int out_write(const float *f, int frames, int muted) {
 static int process(float *f, int frames, int muted, int metering, int live) {
     tube_run(&s_tube, f, frames);
     tube_flush_denormals(&s_tube);
+    style_run(&s_style, f, frames);
     xf_run(&s_xf, f, frames);
     if (s_ir_fade_in) { ramp(f, frames, 1); s_ir_fade_in = 0; }
     if (s_ir) irfx_process(s_ir, f, frames);

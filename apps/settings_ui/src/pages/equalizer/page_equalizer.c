@@ -3,6 +3,7 @@
 #include "page.h"
 #include "audio_ctrl.h"
 #include <brick_ipc.h>
+#include <hp_balance.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -26,7 +27,9 @@ enum {
     EQ_PARAM_COUNT
 };
 
-#define EQ_CTRL_ROWS 9
+#define EQ_CTRL_ROWS 11
+/* Shown first: headphone attenuation (9) and balance (10); the numbers are what run_ctrl_item takes. */
+static const int k_ctrl_order[EQ_CTRL_ROWS] = { 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
 #define EQ_LOG_BUF   80
 #define EQ_LOG_VIS   6
 
@@ -59,6 +62,46 @@ typedef struct {
 } EqPageState;
 
 static EqPageState g_eq;
+static HpBal g_hp;
+
+static int hp_path(char *out, size_t sz) {
+    char dir[512];
+    if (bi_resolve_asset_path(BI_ASSET_CONFIG_DIR, NULL, dir, sizeof(dir)) != 0) return -1;
+    snprintf(out, sz, "%s/" HP_BAL_CFG, dir);
+    return 0;
+}
+
+/* The usbaudio service publishes the choice to the EQ plugin, which every output goes through. */
+static void hp_store(HpBal b) {
+    char path[600], buf[48];
+    g_hp = hp_clamp(b);
+    int n = snprintf(buf, sizeof(buf), "atten=%d\nbalance=%d\n", g_hp.atten, g_hp.balance);
+    if (hp_path(path, sizeof(path)) != 0 || bi_write_file_atomic(path, buf, (size_t)n) != 0) {
+        bu_toast_show(bu_tr("保存失败", "Could not save"), BU_TOAST_ERR, 1500);
+        return;
+    }
+    FILE *f = fopen(HP_BAL_RELOAD, "w");
+    if (f) fclose(f);
+}
+
+static void hp_text(int idx, char *out, size_t sz) {
+    if (idx == 9) {
+        if (g_hp.atten) snprintf(out, sz, "-%d dB", g_hp.atten);
+        else snprintf(out, sz, "%s", bu_tr("关", "Off"));
+    } else if (!g_hp.balance) {
+        snprintf(out, sz, "%s", bu_tr("居中", "Centre"));
+    } else {
+        snprintf(out, sz, g_hp.balance > 0 ? bu_tr("偏右 %d dB", "Right %d dB") : bu_tr("偏左 %d dB", "Left %d dB"),
+                 abs(g_hp.balance));
+    }
+}
+
+static void hp_step(int idx, int delta) {
+    HpBal b = g_hp;
+    if (idx == 9) b.atten = ((b.atten / 6 + delta + 3) % 3) * 6;
+    else b.balance += delta;
+    hp_store(b);
+}
 
 static void flush_eq_if_dirty(int force) {
     if (!g_eq.eq_dirty) return;
@@ -179,6 +222,15 @@ static void adjust_eq_param(int delta) {
 static void run_ctrl_item(int idx) {
     UsbAudioSettings *cfg = audio_ctrl_settings();
     switch (idx) {
+    case 9:
+        hp_step(9, 1);
+        break;
+    case 10: { /* A centres the balance */
+        HpBal b = g_hp;
+        b.balance = 0;
+        hp_store(b);
+        break;
+    }
     case 0: /* Start / Stop daemon */
         if (g_eq.snap.daemon_running) {
             bu_toast_show(audio_ctrl_daemon_stop() == 0
@@ -281,7 +333,9 @@ static void run_ctrl_item(int idx) {
 }
 
 static void step_ctrl_choice(int idx, int delta) {
-    if (idx == 2) {
+    if (idx >= 9) {
+        hp_step(idx, delta);
+    } else if (idx == 2) {
         cycle_eq_target(delta);
     } else if (idx == 6) {
         UsbAudioSettings *cfg = audio_ctrl_settings();
@@ -314,6 +368,8 @@ static void pg_shutdown(void) {
 }
 
 static void pg_on_enter(void) {
+    char path[600];
+    if (hp_path(path, sizeof(path)) == 0) hp_cfg_load(path, &g_hp);
     (void)audio_ctrl_reload_settings_if_changed();
     if (!g_eq.user_picked_target) {
         (void)audio_ctrl_select_target_from_active_route();
@@ -397,8 +453,8 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         } else if (g_eq.sub_tab == EQ_SUB_DAC) {
             if (ev->btn == BP_BTN_UP)    { g_eq.ctrl_sel = (g_eq.ctrl_sel + EQ_CTRL_ROWS - 1) % EQ_CTRL_ROWS; ensure_ctrl_visible(5); return 1; }
             if (ev->btn == BP_BTN_DOWN)  { g_eq.ctrl_sel = (g_eq.ctrl_sel + 1) % EQ_CTRL_ROWS; ensure_ctrl_visible(5); return 1; }
-            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_choice(g_eq.ctrl_sel, -1); return 1; }
-            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_choice(g_eq.ctrl_sel, +1); return 1; }
+            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], -1); return 1; }
+            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], +1); return 1; }
         } else if (g_eq.sub_tab == EQ_SUB_PRESETS) {
             int pcount = 0;
             (void)audio_ctrl_presets(&pcount);
@@ -477,9 +533,9 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
                 return 1;
             }
         } else if (g_eq.sub_tab == EQ_SUB_DAC) {
-            if (ev->btn == BP_BTN_A)  { run_ctrl_item(g_eq.ctrl_sel); return 1; }
-            if (ev->btn == BP_BTN_L2) { step_ctrl_choice(g_eq.ctrl_sel, -1); return 1; }
-            if (ev->btn == BP_BTN_R2) { step_ctrl_choice(g_eq.ctrl_sel, +1); return 1; }
+            if (ev->btn == BP_BTN_A)  { run_ctrl_item(k_ctrl_order[g_eq.ctrl_sel]); return 1; }
+            if (ev->btn == BP_BTN_L2) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], -1); return 1; }
+            if (ev->btn == BP_BTN_R2) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], +1); return 1; }
             if (ev->btn == BP_BTN_X) {
                 audio_ctrl_poll(&g_eq.snap);
                 (void)audio_ctrl_get_dac_detail(&g_eq.snap, &g_eq.dac);
@@ -874,6 +930,9 @@ static void render_dac_sub(const BuTheme *th) {
     bu_draw_text(BU_FONT_XS, h3, SU_CONTENT_X + 16, hy + 90, SU_CONTENT_W - 32,
                  BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_MUTED]);
 
+    char atten_txt[24], bal_txt[32];
+    hp_text(9, atten_txt, sizeof(atten_txt));
+    hp_text(10, bal_txt, sizeof(bal_txt));
     const char *labels[EQ_CTRL_ROWS] = {
         g_eq.snap.daemon_running ? bu_tr("停止音量同步守护", "Stop usbaudio_daemon")
                                  : bu_tr("启动音量同步守护", "Start usbaudio_daemon"),
@@ -885,7 +944,9 @@ static void render_dac_sub(const BuTheme *th) {
         bu_tr("USB 音量映射曲线", "USB Volume Curve"),
         all_hooked ? bu_tr("卸载 ALSA 全局 EQ 插件", "Uninstall ALSA EQ Plugin")
                    : bu_tr("安装 / 更新 ALSA EQ 插件", "Install / Update ALSA EQ Plugin"),
-        bu_tr("复位当前目标 EQ 为平直", "Reset Current EQ to Flat")
+        bu_tr("复位当前目标 EQ 为平直", "Reset Current EQ to Flat"),
+        bu_tr("耳机衰减 (高灵敏耳机)", "Headphone Attenuation"),
+        bu_tr("左右平衡 (按 A 居中)", "L/R Balance (A: centre)")
     };
     const char *vals[EQ_CTRL_ROWS] = {
         g_eq.snap.daemon_running ? bu_tr("运行中", "Running") : bu_tr("已停止", "Stopped"),
@@ -896,9 +957,11 @@ static void render_dac_sub(const BuTheme *th) {
         cfg->bt_eq.eq_enabled ? bu_tr("开启", "ON") : bu_tr("直通", "Bypass"),
         vol_curve_label(cfg->vol_curve),
         all_hooked ? bu_tr("已挂载", "Hooked") : bu_tr("待更新", "Needs Hook"),
-        bu_tr("按 A 复位", "Press A")
+        bu_tr("按 A 复位", "Press A"),
+        atten_txt,
+        bal_txt
     };
-    static const int IS_CHOICE[EQ_CTRL_ROWS] = { 0, 1, 1, 1, 1, 1, 1, 0, 0 };
+    static const int IS_CHOICE[EQ_CTRL_ROWS] = { 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1 };
 
     int ly = hy + hh + 12;
     int lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
@@ -910,12 +973,13 @@ static void render_dac_sub(const BuTheme *th) {
     int row_h = (lh - 24 - (vis - 1) * 8) / vis;
     if (row_h > 62) row_h = 62;
     for (int k = 0; k < vis; k++) {
-        int i = g_eq.ctrl_scroll + k;
-        if (i >= EQ_CTRL_ROWS) break;
+        int pos = g_eq.ctrl_scroll + k;
+        if (pos >= EQ_CTRL_ROWS) break;
+        int i = k_ctrl_order[pos];
         int ry = ly + 12 + k * (row_h + 8);
         int rx = SU_CONTENT_X + 14;
         int rw = SU_CONTENT_W - 40;
-        int is_sel = (i == g_eq.ctrl_sel);
+        int is_sel = (pos == g_eq.ctrl_sel);
 
         bu_fill_round_rect(rx, ry, rw, row_h, 10,
                            is_sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);

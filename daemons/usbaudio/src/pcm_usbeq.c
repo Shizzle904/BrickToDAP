@@ -2,6 +2,7 @@
 
 #include <eq_common.h>
 #include "eq_override.h"
+#include <hp_balance.h>
 
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
@@ -58,6 +59,12 @@ typedef struct {
     int               ramp_left;
     int               gain_inited;
     uint32_t          dither_rng;
+
+    /* system-wide headphone attenuation and balance */
+    int               hp_builtin;
+    snd_pcm_uframes_t hp_due;          /* frames until the choice is read again */
+    int               hp_primed;
+    double            hp_target[2], hp_cur[2];
 
     int               num_bands;
     BandState         bands[USBEQ_MAX_BANDS];
@@ -206,6 +213,8 @@ static int usbeq_init(snd_pcm_extplug_t *ext) {
     priv->channels = ext->channels;
     priv->format = ext->format;
     priv->gain_inited = 0;
+    priv->hp_due = 0;
+    priv->hp_primed = 0;
     priv->ramp_left = 0;
     priv->cur_gain = 1.0;
     priv->target_gain = 1.0;
@@ -740,8 +749,57 @@ static int usbeq_close(snd_pcm_extplug_t *ext) {
     return 0;
 }
 
+/* Attenuation and balance work on what the EQ stage wrote, so they cover its bypass paths too. */
+static void apply_hp(UsbEqPriv *priv, const snd_pcm_channel_area_t *dst, snd_pcm_uframes_t dst_off,
+                     const snd_pcm_channel_area_t *src, snd_pcm_uframes_t src_off, snd_pcm_uframes_t size) {
+    snd_pcm_extplug_t *ext = &priv->ext;
+    if (!priv->shm_path || ext->channels > 2) return;          /* passthrough instance */
+    if (priv->hp_due <= size) {          /* five times a second of audio */
+        priv->hp_due = priv->rate / 5;
+        hp_read(HP_BAL_FILE, priv->hp_builtin, priv->hp_target);
+        if (!priv->hp_primed) memcpy(priv->hp_cur, priv->hp_target, sizeof(priv->hp_cur));
+        priv->hp_primed = 1;
+    } else {
+        priv->hp_due -= size;
+    }
+    if (priv->hp_target[0] == 1.0 && priv->hp_target[1] == 1.0 &&
+        priv->hp_cur[0] == 1.0 && priv->hp_cur[1] == 1.0) return;
+
+    HpFmt fmt, in;
+    switch (ext->slave_format) {
+    case SND_PCM_FORMAT_S16_LE:   fmt = HP_S16; break;
+    case SND_PCM_FORMAT_S24_3LE:  fmt = HP_S24_3; break;
+    case SND_PCM_FORMAT_S24_LE:   fmt = HP_S24; break;
+    case SND_PCM_FORMAT_S32_LE:   fmt = HP_S32; break;
+    case SND_PCM_FORMAT_FLOAT_LE: fmt = HP_FLOAT; break;
+    default: return;                                          /* native DSD stays bit-exact */
+    }
+    in = ext->format == SND_PCM_FORMAT_S32_LE ? HP_S32 : ext->format == SND_PCM_FORMAT_S24_LE ? HP_S24
+       : ext->format == SND_PCM_FORMAT_S24_3LE ? HP_S24_3 : HP_S16;
+    if (hp_is_dop((const uint8_t *)src[0].addr + (src[0].first + src_off * src[0].step) / 8,
+                  src[0].step / 8, in, size)) return;
+
+    double mono = priv->hp_target[0] > priv->hp_target[1] ? priv->hp_target[0] : priv->hp_target[1];
+    for (unsigned int ch = 0; ch < ext->channels; ch++) {
+        hp_scale((uint8_t *)dst[ch].addr + (dst[ch].first + dst_off * dst[ch].step) / 8, dst[ch].step / 8,
+                 fmt, priv->sunxi_s24_msb_fix, size, &priv->hp_cur[ch],
+                 ext->channels == 1 ? mono : priv->hp_target[ch], hp_ramp(priv->rate), &priv->dither_rng);
+    }
+}
+
+static snd_pcm_sframes_t usbeq_transfer_hp(snd_pcm_extplug_t *ext,
+                                           const snd_pcm_channel_area_t *dst_areas,
+                                           snd_pcm_uframes_t dst_offset,
+                                           const snd_pcm_channel_area_t *src_areas,
+                                           snd_pcm_uframes_t src_offset,
+                                           snd_pcm_uframes_t size) {
+    snd_pcm_sframes_t n = usbeq_transfer(ext, dst_areas, dst_offset, src_areas, src_offset, size);
+    if (n > 0) apply_hp((UsbEqPriv *)ext, dst_areas, dst_offset, src_areas, src_offset, (snd_pcm_uframes_t)n);
+    return n;
+}
+
 static const snd_pcm_extplug_callback_t usbeq_callback = {
-    .transfer = usbeq_transfer,
+    .transfer = usbeq_transfer_hp,
     .close    = usbeq_close,
     .init     = usbeq_init,
 };
@@ -874,6 +932,7 @@ SND_PCM_PLUGIN_DEFINE_FUNC(usbeq) {
     if (!priv) return -ENOMEM;
 
     priv->is_usb_card = is_usb;
+    priv->hp_builtin = is_builtin;
     priv->sunxi_s24_msb_fix = (is_builtin && is_hw_slave) ? 1 : 0;
     priv->shm_path = is_usb ? USBEQ_SHM_PATH : (is_bt ? USBEQ_BT_SHM_PATH : USBEQ_BUILTIN_SHM_PATH);
     const char *ovr = getenv("BRICK_EQ_OVERRIDE");
