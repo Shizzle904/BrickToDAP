@@ -613,29 +613,48 @@ static int l2cap_listen_psm(uint16_t psm) {
     return fd;
 }
 
+/* The kernel times a connecting channel with SO_SNDTIMEO. Closing the socket at the moment
+ * that timer fires crashes Linux 4.9 (use-after-free in l2cap_chan_timeout), so connect
+ * without blocking, outwait the timer and only then close. */
+#define L2CAP_CHAN_MS 8000 /* longer than the 5 s page timeout */
+
 static int l2cap_connect_psm(const char *mac, uint16_t psm) {
     BrickBdAddr ba;
     if (str_to_bdaddr(mac, &ba) != 0) return -1;
     int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_CLOEXEC, BTPROTO_L2CAP);
     if (fd < 0) return -1;
-    struct timeval tv = { .tv_sec = 4, .tv_usec = 0 };
+    struct timeval tv = { .tv_sec = L2CAP_CHAN_MS / 1000, .tv_usec = 0 };
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+        close(fd);
+        return -1;
+    }
 
     struct brick_sockaddr_l2 addr;
     memset(&addr, 0, sizeof(addr));
     addr.l2_family = AF_BLUETOOTH;
     addr.l2_psm    = htobs16(psm);
     addr.l2_bdaddr = ba;
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 && errno != EINPROGRESS) {
         close(fd);
         return -1;
     }
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-    return fd;
+    struct pollfd p = { .fd = fd, .events = POLLOUT };
+    int n;
+    do {
+        n = poll(&p, 1, L2CAP_CHAN_MS + 2000);
+    } while (n < 0 && errno == EINTR);
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (n == 1 && p.revents == POLLOUT &&
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+        return fd;
+    }
+    usleep(200000); /* let the kernel finish tearing the channel down */
+    close(fd);
+    return -1;
 }
-
 static void close_client(int *ctrl_fd, int *intr_fd) {
     pthread_mutex_lock(&s_srv.mu);
     s_srv.tx_fd = -1; /* unpublish before close so no sender touches a recycled fd */
