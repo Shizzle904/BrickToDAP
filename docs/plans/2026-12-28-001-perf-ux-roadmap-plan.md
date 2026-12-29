@@ -76,116 +76,115 @@
 
 ## 三、P1：核心引擎（`brick_ui` / `brick_audio`）与跨应用一致性升级
 
-### P1.1 `libs/brick_ui` 渲染提速与画质抛光
+> 实施分支 `claude/p1-core`（2026-12-29，已推送 Gitea，待合并）。标记含义：[已完成] 按计划或按用户确认的调整做完；[部分完成] / [未做] 写明缺什么；[原已具备] 核实后发现原代码已有，本次未改。
 
-- **字体缓存与换行算法**（`libs/brick_ui/src/bu_font_cache.c` L299-308、L630-645）
-  - **问题**：
-    - `bu_draw_text_wrap` 逐码点测量存在 $O(N^2)$ 复杂度，长文本列表帧率骤降；
-    - 文本缓存键绑定 RGB/Alpha 颜色，导致淡入淡出动画、选中高亮色变化每帧都重新执行 `TTF_RenderUTF8_Blended` 生成新表面。
-  - **优化**：
-    - 将颜色从缓存键中剥离（统一渲染白色字形贴图），绘制时使用 `SDL_SetTextureColorMod` / `SDL_SetTextureAlphaMod` 零成本着色与透明度动画；
-    - 对换行布局按 `(slot, text_hash, maxw, maxh)` 建立结果缓存，并使用二分或增量累计宽度替代 $O(N^2)$ 循环测量。
-- **离屏渲染与画质细节**（`libs/brick_ui/src/bu_gfx.c` L30、L188、L213、L229）
-  - **问题**：毛玻璃离屏纹理 `g_frame_tex` 在无模态框时仍常驻重定向全屏帧，平白多一次全屏渲染目标切换与拷贝；高分封面整数降采样易出现摩尔纹；主色提取简单均值容易变成浑浊灰褐色。
-  - **优化**：
-    - 仅在毛玻璃模态框/弹窗激活期间启用 `g_frame_tex` 离屏捕获，常规浏览直绘主缓冲；
-    - 缩略图缩小引入高质量双线性/多级降采样与抗锯齿圆角遮罩；
-    - 主色提取改为饱和度加权聚类，避免深浅背景配色发灰。
-- **通用组件手感**（`libs/brick_ui/src/bu_widgets.c`）
-  - 为超出屏幕高度的 `BuMenu` 补齐平滑滚动与可视窗口裁剪，防止底部菜单项被截断；
-  - 修复网格布局最后一行项数不足时的隐形列偏移，避免十字键按下去焦点消失；
-  - 统一软键盘（OSK）方向键长按连发，并增加常用快捷操作（`X` 退格、`Y` 清空/大小写、`L1/R1` 移动光标）。
+### [部分完成] P1.1 `libs/brick_ui` 渲染提速与画质抛光
 
-### P1.2 `libs/brick_audio` 听感与播放品质抛光
+- **[已完成] 字体缓存与换行算法**（`libs/brick_ui/src/bu_font_cache.c`，`e4db6e5`）
+  - 文字按白字缓存，绘制时用 `SDL_SetTextureColorMod` 着色；换行改为先按单字宽度估算，接近行宽才整行测量。有主机对照测试。
+  - 与原计划不同：透明度仍在缓存键里；没有另建换行布局缓存（换行结果随贴图一起缓存）。
+- **[未做] 离屏渲染与画质细节**：`g_frame_tex` 仍在启用毛玻璃时每帧使用；缩略图多级降采样、抗锯齿圆角遮罩、主色提取加权聚类均未改。
+- **[部分完成] 通用组件手感**（`libs/brick_ui/src/bu_widgets.c`，`9557016`）
+  - 已做：`BuMenu` 与子菜单超高时跟随光标滚动并带细滚动条；软键盘底部功能行左右键按按键跳转（即原“隐形列偏移”）；方向键长按连发统一。
+  - [原已具备] 软键盘 `X`/`Y` 快捷操作。[未做] `L1/R1` 移动光标。
 
-- **De-pop 无爆音淡入淡出**：在播放/暂停、切歌、Seek 跳转与采样率切换瞬间，在音频管线出口注入 5–15 ms 余弦淡出/淡入斜坡，彻底消除咔哒声与直流偏置冲击。
-- **高敏 IEM 精细感知音量曲线**：在现有线性/匹配扬声器曲线基础上，补充针对高灵敏度耳塞优化的 **40/60 级细分对数 dB 曲线** 与可选最大音量护耳上限（防误触炸耳）。
-- **声道平衡（L/R Balance）与相位选项**：在系统音频设置与播放器快捷面板增加轻量 L/R 平衡调节（±10 档），照顾偏音耳机与单耳听音需求。
-- **ReplayGain 响度均衡**：优先读取标签内 `REPLAYGAIN_TRACK_GAIN` / `ALBUM_GAIN`（附防削波 Limiter），解决随机播放不同专辑时忽大忽小的问题。
+### [部分完成] P1.2 `libs/brick_audio` 听感与播放品质抛光
 
-### P1.3 全系应用手感与外设界面统一
+- **[已完成] 淡入淡出**（`libs/brick_audio/include/ba_fade.h`，`7248be8`、`817d196`、`d8bef43`、`5423984`）
+  - Sonata / Kikoeru / Jellyfin 的暂停、切歌、Seek、换设备加 10 ms 线性淡变；DSD/DoP 保持位直通。
+  - 与原计划不同：线性而非余弦；按用户要求蓝牙输出不淡变（蓝牙延迟盖过效果，且拖慢反应）；验证为主机单测加用户听感，未做硬件波形采样。
+- **[已完成，方案已改] 高敏耳机音量**（`hp_balance.h`、`pcm_usbeq.c`、系统设置“均衡器 → 设备与控制”，`8d059c8`、`602dca2`）
+  - 按用户决定改为**耳机衰减（0 / -6 / -12 dB）+ 左右平衡（±10 档）**，不接管原厂音量键，不做 40/60 级曲线和护耳上限。
+  - 内置、小尾巴、蓝牙都经过 `usbeq` 插件生效；内置声卡仅插耳机时生效；DSD/DoP 原样通过。
+  - 实机发现的调节后爆音已修复并经用户确认。
+- **[部分完成] 声道平衡与相位**：左右平衡已做（见上）；相位选项和播放器快捷面板入口未做（用户决定只做平衡）。
+- **[原已具备，本次未改] ReplayGain**：Sonata 已读取标签增益并带软削波保护；Kikoeru 没有。
 
-- **按键与长按连发一致性**
-  - 统一 8 个应用的导航规范（`A` 确认 / `B` 返回 / `L1/R1` 翻页或切标签 / `Select` 或 `Menu` 呼出上下文菜单），并统一启用 `260 ms` 首延 + `65 ms` 周期的方向键长按连发。
-- **USB DAC 接收器应用**（`apps/dac/src/main.c`、`panel.c`）
-  - 将无条件 33 ms（30 FPS）重绘循环（L612）改为事件驱动：仅表头电平变化/按键/弹窗时重绘；
-  - 为 `apps/dac/src/main.c` L118 的 `TTF_RenderUTF8_Blended` 增加文本贴图缓存，降低常驻 CPU/GPU 负载；
-  - 补齐底层引擎已支持但界面未暴露的 **IR 卷积 / 风格音效（Style FX）** 控制入口；
-  - 增加 **自动息屏防烧屏**（保持 DAC 数据流稳定不休眠，仅关背光/微弱浮动指示），并确保主机重连或采样率变化时自动重建捕获流不失步。
-- **蓝牙手柄应用**（`apps/gamepad/src/main.c`、`bt_hid.c`、`ui_view.c`）
-  - 增加 **Switch（Nintendo）/ Xbox / DirectInput** 一键键位映射预设（解决 A/B、X/Y 跨平台错位）；
-  - 解除界面仅显示 5 台已配对设备的硬限制；
-  - 在界面展示信号强度（RSSI）与低电量告警，并协调 `Menu` 键归属避免与覆盖层守护进程双重触发。
+### [部分完成] P1.3 全系应用手感与外设界面统一
+
+- **[已完成，范围已缩小] 长按连发一致性**（`9557016`）：方向键统一 260 ms 首延 + 65 ms 周期。按用户决定不改各应用按键功能（保留 `Select` 暗屏开关）。
+- **[部分完成] USB DAC 接收器应用**
+  - 已做：IR 卷积和风格音效入口（超过 192 kHz 旁路，`46dbd02`）；开关文字区分胆味与均衡器（`43a1d00`）。
+  - [原已具备] 主循环已按事件与表头节奏刷新、大号数字贴图已缓存。
+  - [不做] 自动息屏防烧屏（用户决定 LCD 不需要）。
+  - **未验证：IR 实际试听**（用户暂无 IR 文件，放到 `System/bricktodap/ir/` 后再试）。
+- **[部分完成] 蓝牙手柄应用**
+  - 已做：DirectInput 预设（任天堂、Xbox 原已有）；已配对列表可滚动（上限仍为 8 台）；电量 15% 以下提示一次（`9557016`、`46dbd02`）。
+  - [已撤销] 信号强度显示：本机经典蓝牙的 RSSI 和链路质量从走远到断连都不变化，按实测结果去掉（`f4fb4b1`）。
+  - [未做] `Menu` 键归属与覆盖层守护进程的协调。
+
+### [已完成] P1.4 实施中新增（原计划之外）
+
+- 原生 DSD 播放中拔出小尾巴能检测到（`5f348b7`）。
+- “全部应用”固定提供 USB 传歌入口（`00db46b`）。
+- `keymon` 卡在外部命令或被遗留暂停时自动恢复（`be8d26f`）。**未验证：真机上 `keymon` 真实卡住的场景。**
+- Sonata 启动和插拔设备的扫描信息不再写日志（`f4a5edd`）。
+- 手柄意外断连后自动回连，约十分钟内重试（`2e8241d`）。
+- 修复回连超时触发的内核崩溃重启（Linux 4.9 `l2cap_chan_timeout` 释放后使用，`e33ec3f`）。实机走远测试和 60 次超时/关闭测试未重启，但未做旧写法对照。**长期稳定性待日常使用观察。**
+- 遗忘主机前确认，默认选中“取消”（`c8c1556`、`67a4d2e`）。
 
 ---
-
 ## 四、P2：大曲库（Sonata）与弱网流媒体（Kikoeru / Jellyfin）深度加速
 
-### P2.1 Sonata 万级曲库丝滑化
+> 已完成只读代码核实与用户范围确认（2026-12-29），待 P1 合并至主线后按下方三批顺序开工。
 
-- **秒开启动与增量扫描**（`apps/sonata/src/library/library_scan.c`、`cue_parser.c`）
-  - **现状**：启动期单线程同步遍历目录，且每首歌重复解析 CUE 文件、无断点存档、扫描过程冻结 UI；使用纯文本 TSV 全量载入内存（大曲库峰值可达数十 MB）。
-  - **优化**：
-    1. 启动时优先读取已有索引**立即进入 UI**，扫描放到后台线程执行，顶部仅显示非阻塞进度条；
-    2. 对 CUE 文件按 `(path, mtime, size)` 缓存解析结果，消除同专辑多轨重复解析；
-    3. 按目录/文件增量 `mtime` 比对并定期写 Checkpoint，中断重启不丢进度；
-    4. 中期评估将大索引迁移至紧凑二进制或只读索引分片，降低常驻内存与解析耗时。
-- **封面解码与皮肤渲染去卡顿**（`apps/sonata/src/library/artwork.c`、`ui/art_loader.c`、`screens/scr_now.c` L309-335、`screens/skin_now.c` L757）
-  - 按封面图像内容哈希去重写入磁盘缩略图缓存（同一专辑多首歌共享一份缩略图，大幅减少 FAT32 小文件与重复提取）；
-  - 同专辑切歌不清空复用已加载封面纹理；
-  - 将 `SDL_RenderReadPixels` 动态模糊回读与逐像素圆角计算移出主渲染线程（放到 worker 线程预计算并缓存为小纹理），消除切歌瞬间掉帧；
-  - 消除渲染热路径里的同步 `stat()`、`glob()` 与 UI 线程内解析 IR FFT 分区元数据（改为缓存探针）。
-- **检索、队列与大列表可用性**（`apps/sonata/src/browse/browse_index.c` L449、`screens/scr_browse.c` L546、`screens/scr_search.c`、`app/app_actions.c`）
-  - 引入轻量级 **拼音首字母 + 假名折叠映射表**，解决中文/日文曲目全部塌缩进同一杂项桶导致字母跳转失效的问题；
-  - 搜索结果支持按“曲目 / 专辑 / 歌手”分组，并支持 **“插播下一首” / “追加到队列”** 而不暴力覆盖当前播放队列；
-  - 解除队列视图 2000 项硬截断（虚拟列表渲染）；修复队列含重复曲目时总定位到第一处的问题（改用索引而非仅路径匹配）；
-  - 持久化自定义队列顺序，支持队列内上下重排与另存为歌单；
-  - 移除在实时音频互斥锁内执行线性播放列表扫描的代码路径，避免音频欠载与 UI 互卡。
-- **长句歌词滚动与双语排版**（落实 `docs/TODO.md` 待办）
-  - 为超宽歌词引入平滑横向滚动（Marquee）或自适应折行高度，避免被强制截断为省略号；
-  - 优化磁带、花信等紧凑皮肤在“原文 + 译文”双语模式下的垂直分配，保障当前句完整可读；
-  - 将歌词加载改为异步并补齐 GBK / Shift-JIS / Big5 / UTF-8 自动编码探测（复用 `cue_enc_tables.h` 经验）。
+### P2.1 Sonata 本地播放器
 
-### P2.2 Kikoeru 与 Jellyfin 传输层及弱网抗抖重构
+- **启动与增量扫描**（`apps/sonata/src/main.c`、`library/library_scan.c`、`cue_parser.c`）
+  - **现状核实**：`library_scan.c` 已具备 `cache/library2.tsv` 增量缓存（按 `mtime+size` 命中跳过读标签）和 `scan_cb` 进度回调；真实瓶颈在于 `main.c:307` 启动期仍在主线程同步跑完 `lib_scan()`（大曲库数千次 FAT32 `stat()` 阻塞进界面），且每个 `.cue` 都会重新 `cue_parse_file()`。
+  - **待改项**：先加载已有索引**立即进入 UI**，`lib_scan()` 迁至后台线程并仅展示非阻塞进度；对 `.cue` 文件按 `(path, mtime, size)` 缓存跳过无变动重解析。
+- **封面渲染与 SD 卡写寿命保护**（`apps/sonata/src/ui/art_loader.c`、`screens/scr_sound.c`）
+  - **现状核实**：`art_loader.c` 已有 `cache/thumbs/`（40 MB LRU 磁盘缓存）且 `make_blur()` 已在后台线程计算；`scr_now.c` 仅做 `SDL_RenderCopy`（无主线程 `SDL_RenderReadPixels`）；`scr_sound.c` 按文件名缓存了 IR 元数据，仅首次选中时在 UI 线程调用完整 `irfx_open()` 建 FFT 分区。
+  - **待改项**：将 `round_tex_from_px()`（L604）移入 worker 线程；`update_now_art()`（L699）同专辑切歌复用已加载 `now_tex`/`blur_tex`；缩略图磁盘缓存改为按专辑/封面内容哈希去重（降低 FAT32 小文件写放大，并加高低水位滞回清理与写盘防抖保护 SD 卡寿命）；`scr_sound.c` 改为只读 WAV 文件头获取时长与声道数（<1 ms，零 FFT）。
+- **检索、队列与大列表**（`apps/sonata/src/browse/browse_index.c`、`screens/scr_search.c`、`screens/ui_menu.c`）
+  - 引入轻量 **拼音首字母 + 假名折叠映射表**，解决中文/日文曲目全部塌缩进 `*` 桶的问题；
+  - `scr_search.c` 支持按“曲目 / 专辑 / 歌手”分组，并支持 **“插播下一首” / “追加到队列”** 而不暴力覆盖当前播放队列；
+  - `ui_menu.c:908` 解除队列 `cap = 2000` 硬截断，补齐队列内重排、持久化与另存为歌单。
+- **歌词体验升级（落实 `docs/TODO.md`）**（`apps/sonata/src/lyrics.c`、`ui/lyric_layout.c`、`screens/skin_now.c`）
+  - `lyrics.c` 改为异步加载（消除切歌/渲染时同步开文件与 `avformat_open_input` 阻塞），并补齐 GBK / Shift-JIS / Big5 / UTF-8 自动编码探测；
+  - `lyric_layout.c` + `skin_now.c` 为超宽长句补齐平滑横向滚动（Marquee），并优化磁带、花信等紧凑皮肤的双语当前句垂直空间分配。
 
-- **共享问题**（`apps/kikoeru/src/http.c` L857、`apps/jellyfin/src/http.c` L1007）：
-  - 均硬编码 `Connection: close`，每个 API/封面请求都重新建连并销毁 fd；
-  - 响应缓冲按收到 chunk 精确 `realloc()`，大 JSON/封面下载退化为 $O(N^2)$ 拷贝；
-  - 均缺少 `Accept-Encoding: gzip` 压缩与 HTTPS 支持；
-  - 缺少全局取消/中止标志，页面切换后后台线程仍被 10–15 s 超时死锁阻塞；
-  - 文件下载采用小块高频写盘，放大 FAT32 写入延迟。
-- **统一重构方案**：
-  1. 实现轻量级 **同源 HTTP/1.1 Keep-Alive 单连接/双连接池**（自动处理服务端关闭与重发）；
-  2. 响应与读取缓冲改用 **2× 指数扩容**（初始 8–16 KB），彻底消除二次方拷贝；
-  3. 增加 `Accept-Encoding: gzip` 请求与流式解压，显著降低 2.4 GHz 弱网下列表 JSON 体积；
-  4. 为 DNS、连接、读写全阶段串联 `abort` 标志与总截止时间（Deadline），切页/退出即刻打断阻塞请求；
-  5. 下载落盘增加 128–256 KB 内存写缓冲合并写入，并在断点续传前校验服务端 `Content-Range` 与本地 `.part` 大小一致性；
-  6. 中期评估引入精简 mbedTLS/系统 OpenSSL 动态加载以支持反向代理 HTTPS。
+### P2.2 Kikoeru & Jellyfin 传输层重构（`http.c`）
 
-### P2.3 Kikoeru 音频流、下载与专属体验完善
+- **现状核实**：`apps/jellyfin/src/http.c` 已具备 `g_http_abort`（L48）、2× 指数扩容（L493）与 206 `Content-Range` 校验（L1815）；`apps/kikoeru/src/http.c` 缺少这三项，且 `sr_fill()`（L391）仍是精确 `realloc(sr->buf, sr->len + n)`。双端均硬编码 `Connection: close`，均未启用 `gzip`，下载 `fopen` 默认 4 KB 缓冲直写 FAT32。
+- **待改项**：
+  1. 双端实现轻量 **同源 HTTP/1.1 Keep-Alive 连接复用池**（含失效自动重连）；
+  2. 将 `g_http_abort`、2× 指数扩容与 206 `Content-Range` 校验同步补齐至 `kikoeru/src/http.c`；
+  3. 双端接入系统已链接的 `zlib` 支持 `Accept-Encoding: gzip` 解压；
+  4. 下载落盘使用 `setvbuf` 设 256 KB 缓冲合并写 FAT32，降低小块写放大。
+- **已搁置（用户确认）**：`https://`（TLS）支持暂缓（当前双端均未配置 HTTPS）。
 
-- **流媒体抗弱网**（`apps/kikoeru/src/engine.c`）
-  - 补齐 ffmpeg `-rw_timeout` 参数，防止 Wi-Fi 掉包时读阻塞无限挂死；
-  - 精确区分“正常到达曲尾”与“弱网提前 EOF”，提前断开时自动触发同曲断点续播重试而非误判切下一首；
-  - 预取缓存池保留当前播放曲目索引，避免回退或重放时重复请求与重启 ffmpeg；
-  - 取消预取线程时先置位中止网络 socket 再 `pthread_join`，避免卡死解码主线程。
-- **下载队列与启动速度**（`apps/kikoeru/src/download.c`）
-  - 持久化队列启动前等待网络与认证 Token 就绪，消除开机冷启动瞬时全失败；
-  - 瞬时网络失败增加指数退避自动重试（如 2s / 5s / 15s）；
-  - 批量操作时合并元数据落盘，消除 $O(N^2)$ 反复全量序列化写 FAT32；
-  - 将启动期的目录清理与大量 `stat()` 移入后台工作线程，并为主封面补充磁盘缓存（消除重复下载与主线程 prune）。
-- **核心发现与 ASMR/有声书功能补全**（`apps/kikoeru/src/main.c`）
-  - 补齐 **关键词 / RJ 号 / 社团 / 声优多标签搜索筛选**；
-  - 支持直接读取本地工作目录树下的外挂 `.lrc` / `.vtt` 字幕文件；
-  - 新增 **±10 s / ±30 s 快捷跳转**、**A-B 区间复读**、**0.75×–2.0× 倍速播放**（保持音调）；
-  - 补齐长列表加速与 `L1/R1` 整页跳转。
+### P2.3 Kikoeru 流媒体、下载与专属体验
 
-### P2.4 Jellyfin 诊断透明化与多网络切换
+- **弱网流媒体修复**（`apps/kikoeru/src/engine.c`）
+  - **修复半路断流假 EOF 真 Bug**：`engine.c:2122` 在已出声后非零退出仍返回 `1`（误判正常播完直接跳下一首）；改为未接近曲尾且非零退出时返回可恢复断流码，带**当前已播精确时间戳**自动退避续播（最多重试 2–3 次）；
+  - ffmpeg 拉流补齐 `-rw_timeout 10000000`（10 s）；
+  - 结合 `http.c` 的 `abort` 标志让取消预取线程 `pthread_join`（L1179）快速退出，不再卡死解码线程。
+- **下载队列优化**（`apps/kikoeru/src/download.c`）
+  - 将 `dl_init()` 内的同步 `scan_all_works_internal(1)` 迁入后台线程；
+  - worker 等待登录 Token / 网络就绪后再启动持久化队列（离线态暂停队列）；
+  - 网络瞬断增加指数退避自动重试（如 2 s / 5 s / 15 s），并合并批量元数据落盘减少 FAT32 写入。
+- **交互增强与主封面缓存（含 SD 卡寿命保护）**（`apps/kikoeru/src/main.c`）
+  - 新增 **关键词 / RJ 号 / 社团 / 声优标签搜索**、**本地工作目录外挂 `.lrc/.vtt` 字幕自动识别**、**±10 s / ±30 s 快捷跳转**；
+  - 主封面增加磁盘缓存时**必须加入 SD 卡读写与寿命保护限制**：写入前缩放/压缩并限制单文件体积上限；列表快速翻页做防抖（仅稳定停留或进入详情页后落盘，避免滑过即写）；命中缓存零重写/不频繁刷 mtime；淘汰采用高低水位滞回清理并严格节流 `prune` 频率，减少 FAT32 擦写与目录扫描。
+- **不做项（用户确认）**：跳过 **A-B 复读** 与 **倍速播放**。
 
-- **报错可读化与一键直连兜底**（`apps/jellyfin/src/http.c`、`vplayer.c` L157、`main.c` L3378）
-  - 解析 HTTP 4xx/5xx 响应体与 ffmpeg 错误日志尾部：当服务端转码失败（例如显卡显存不足导致 HTTP 500）时，不再只显示笼统的 `"Error opening input files"` 或状态码，而是给出清晰中文诊断并提供 **“一键切换原画直连（DirectPlay）重试”** 按钮。
-- **多服务器/网络档案一键切换**：支持预置“局域网地址 / Tailscale 远程地址”双通道，探测不可达时自动提示切换，免去在无触控小屏用软键盘反复改 IP。
-- **观影与离线体验**：增加倍速播放、跳过片头/快捷 ±10 s/±30 s 跳转，以及可视化的离线缓存列表与空间清理。
+### P2.4 Jellyfin 诊断透明化与多服务器切换
+
+- **报错可读化与一键原画直连兜底**（`apps/jellyfin/src/vplayer.c`、`main.c`）
+  - 改进 `read_last_ffmpeg_err()`（`vplayer.c:157`）提取 HTTP 4xx/5xx 与关键错误行（避免只取最后一行 `"Error opening input files"` 掩盖真实原因如显存不足 HTTP 500），并转清晰中文提示；
+  - 转码模式失败时在错误页提供 **“A 键一键切换原画直连（DirectPlay）重试”**。
+- **通用多服务器 IP 快切**（`apps/jellyfin/src/jellyfin.c`、`main.c`）
+  - 扩展配置支持多组服务器地址（以独立服务器 IP/URL 接入，**向下兼容局域网地址与 Tailscale 开启 Subnet Router 后的子网直通源地址**）；
+  - 登录/设置页支持一键切换，连接当前地址失败时自动提示切换备用地址。
+- **离线缓存清理**：新增海报/离线缓存占用统计可视化与一键清理入口。
+- **不做项（用户确认）**：跳过 **倍速播放** 与 **跳过片头**。
+
+### P2 分批实施顺序（待 P1 合并后执行）
+
+1. **第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器）**：双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 + Kikoeru 补齐 `abort`/2×扩容/206 校验；Kikoeru `engine.c` 断流续播/`-rw_timeout`/异步取消预取 + `download.c` 后台扫盘/等登录/退避重试；Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切。
+2. **第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按内容哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测 + 长句跑马灯与紧凑皮肤双语排版（清掉 `docs/TODO.md`）。
+3. **第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
 
 ---
 
@@ -242,8 +241,8 @@
 | 阶段 | 聚焦内容 | 预计体量 | 关键涉及路径 | 核心量化验收指标与验证手段 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1 (P0)** | 轮询风暴消除、盲操修复、桌面/OSD 加速、脚本去阻塞、字体去重与配置保护 | 3–5 天 | `daemons/{usbaudio,btaudio,powertuner}`、`apps/{bricktodap,gamepad,sonata,dac}`、`shared/scripts/`、`build/build_bundle.sh` | `brickdbg cpu` 空载与接 USB DAC 闲置唤醒率下降 **≥ 60%**；退出应用回桌面耗时 **≤ 300 ms**；熄屏态 `F1/F2` 切歌 100% 响应且不误亮屏；分发包体积减少 **~17 MB**；USB 传歌触发无 UI 冻结 |
-| **Phase 2 (P1)** | `brick_ui` 渲染/组件抛光、`brick_audio` 淡入淡出与音量曲线、全应用手感统一 | 5–7 天 | `libs/{brick_ui,brick_audio}`、`apps/{dac,gamepad,settings_ui}` | 长文本列表渲染无 $O(N^2)$ 卡顿，动画帧零多余 `TTF_RenderUTF8`；切歌/暂停/Seek 零爆音（PCM 采样波形验证）；8 应用长按连发一致；DAC 闲置 CPU 显著下降且支持自动息屏 |
-| **Phase 3 (P2)** | Sonata 万级曲库/长歌词滚动、Kikoeru/Jellyfin 传输层 Keep-Alive/gzip/抗弱网 | 7–10 天 | `apps/sonata/`、`apps/kikoeru/`、`apps/jellyfin/` | 模拟 5,000+ 曲库 Sonata **1 s 内可交互启动**、中文首字母跳转可用、长句双语歌词完整滚动；HTTP 连续请求复用 TCP 连接（延迟显著下降），弱网断流自动续播，Jellyfin 转码 500 提示清晰并可一键直连重试；相关主机单测全绿 |
+| **Phase 2 (P1)** [部分完成，见第三节] | `brick_ui` 渲染/组件抛光、`brick_audio` 淡入淡出与音量曲线、全应用手感统一 | 5–7 天 | `libs/{brick_ui,brick_audio}`、`apps/{dac,gamepad,settings_ui}` | 原目标：长文本列表无 $O(N^2)$ 卡顿、动画帧零多余渲染、零爆音、长按连发一致、DAC 闲置 CPU 下降并自动息屏。实际验收：换行与缓存主机单测通过；淡变主机单测加用户听感（未做波形采样）；长按连发已统一；DAC 闲置 CPU 未做改前改后对比，自动息屏不做 |
+| **Phase 3 (P2)** | Sonata 后台扫描/长歌词滚动/检索队列，Kikoeru/Jellyfin Keep-Alive/gzip/断流续播/诊断与多服务器 IP（不含 A-B/倍速/HTTPS/跳过片头） | 7–10 天 | `apps/sonata/`、`apps/kikoeru/`、`apps/jellyfin/` | Sonata 先读索引 **1 s 内可交互启动**、中文首字母跳转可用、长句双语歌词完整滚动；HTTP 连续请求复用 TCP 连接，Kikoeru 断流按精确时间戳续播且主封面缓存具备防抖与滞回淘汰（护 SD 卡寿命）；Jellyfin 转码 500 提示清晰并可一键直连重试、支持多服务器 IP（兼容 Tailscale 子网直通地址）切换；主机单测全绿 |
 | **Phase 4 (P3)** | 开机即听、悬浮快捷面板、LED/Fn 场景、手机伴侣、蓝牙电量与运维管家 | 按需迭代 | `brick_osd`、`bricktodap`、`settings_ui`、`btaudio`、`sonata` | 每一项独立成小 PR，实机真机验证（`brickdbg shot` 截图 + 功耗对比 + `<= GLIBC_2.27` 与零 `libasound` 校验） |
 
 ---
@@ -255,3 +254,5 @@
 3. **脚本格式**：Windows 下所有 `.sh`、配置与源码保存为 **无 BOM UTF-8 + Unix `LF`**。
 4. **隐私安全**：任何新增诊断导出、示例配置与文档中不得写入明文密码、令牌或私有内网地址。
 5. **度量先行**：P0/P1/P2 每完成一项均先用 `brickdbg cpu`、时间戳日志或主机基准测试记录优化前后对比数据，再进入下一项。
+6. **部署提醒（P1 合并后 / P2 完成人工验收时必须提醒）**：因关机/重启优雅停进程与干净卸载 `/mnt/SDCARD` 改动（本地提交 `5667801`）同时涉及内置 eMMC 上的 `/usr/trimui/bin/MainUI` 包装脚本（`/tmp/bricktodap_shutting_down` 防重启守卫）和静态链接 `libbrick_platform.a` 的各应用二进制（`bricktodap`、`sonata`、`kikoeru`、`jellyfin`、`settings_ui`、`gamepad`、`dac`、`bootboost`），在合并 `claude/p1-core` 以及完成 P2 部署人工验收时，须提醒用户**重新执行一次 `/mnt/SDCARD/System/bricktodap/scripts/install_bricktodap.sh`**（或原子更新 `/usr/trimui/bin/MainUI`）并同步推送上述重建二进制；验收时检查下次开机无 `Volume was not properly unmounted` 警告，并用 `brickdbg cpu` 复测 `gamepad` 待连接状态唤醒率。
+   - 补充（2026-12-29）：掌机当前安装的 P1 程序由 `claude/p1-core` 构建，**不含 `5667801`**，合并后需重新构建并部署。
