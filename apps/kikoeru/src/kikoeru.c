@@ -482,6 +482,99 @@ int kikoeru_fetch_works(KikoeruClient *cli, KikoeruTab tab, int page, WorkPage *
     return kikoeru_fetch_works_seed(cli, tab, page, 0, out);
 }
 
+int kikoeru_build_search_query(const char *raw, char *out_query, size_t out_sz, int *out_rj_id)
+{
+    if (out_rj_id) *out_rj_id = 0;
+    if (!out_query || out_sz == 0) return -1;
+    out_query[0] = '\0';
+    if (!raw) return -1;
+
+    while (*raw == ' ' || *raw == '\t' || *raw == '\r' || *raw == '\n') raw++;
+    size_t len = strlen(raw);
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t' || raw[len - 1] == '\r' || raw[len - 1] == '\n')) {
+        len--;
+    }
+    if (len == 0) return -1;
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out_query, raw, len);
+    out_query[len] = '\0';
+
+    /* Detect RJxxxxxx / rjxxxxxx or bare numeric ID (>= 5 digits) */
+    const char *p = out_query;
+    int has_rj = 0;
+    if ((p[0] == 'R' || p[0] == 'r') && (p[1] == 'J' || p[1] == 'j')) {
+        p += 2;
+        has_rj = 1;
+    }
+    int digits = 0;
+    int all_digits = (*p != '\0');
+    for (const char *q = p; *q; q++) {
+        if (*q >= '0' && *q <= '9') digits++;
+        else { all_digits = 0; break; }
+    }
+    if (all_digits && ((has_rj && digits >= 1 && digits <= 10) || (!has_rj && digits >= 5 && digits <= 10))) {
+        int id = atoi(p);
+        if (id > 0 && out_rj_id) *out_rj_id = id;
+    }
+    return 0;
+}
+
+static int fetch_single_work_as_page(KikoeruClient *cli, int work_id, WorkPage *out)
+{
+    char url[512];
+    HttpResponse resp;
+    memset(out, 0, sizeof(*out));
+    if (!cli || work_id <= 0) return -1;
+    snprintf(url, sizeof(url), "%s/api/work/%d", cli->cfg.server, work_id);
+    int rc = http_request("GET", url, cli->token, NULL, NULL, &resp);
+    if (rc != 0 || resp.status != 200) {
+        http_response_free(&resp);
+        return -1;
+    }
+    cJSON *root = cJSON_Parse((const char *)resp.body);
+    http_response_free(&resp);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    WorkItem *item = (WorkItem *)calloc(1, sizeof(WorkItem));
+    if (!item) { cJSON_Delete(root); return -1; }
+    parse_work_item(root, item);
+    cJSON_Delete(root);
+    if (item->id <= 0) { free(item); return -1; }
+    out->items = item;
+    out->count = 1;
+    out->current_page = 1;
+    out->page_size = 1;
+    out->total_count = 1;
+    return 0;
+}
+
+int kikoeru_fetch_works_search(KikoeruClient *cli, const char *keyword, int page, WorkPage *out)
+{
+    char clean[256];
+    char enc_kw[768];
+    char url[1280];
+    int rj_id = 0;
+
+    if (!cli || !out) return -1;
+    if (page < 1) page = 1;
+    if (kikoeru_build_search_query(keyword, clean, sizeof(clean), &rj_id) != 0) {
+        set_cli_error(cli, "Empty search query");
+        return -1;
+    }
+
+    http_url_encode(clean, enc_kw, sizeof(enc_kw));
+    snprintf(url, sizeof(url), "%s/api/search/%s?page=%d&order=release&sort=desc",
+             cli->cfg.server, enc_kw, page);
+    int rc = fetch_works_from_url(cli, url, page, out);
+    if ((rc != 0 || out->count == 0) && rj_id > 0 && page == 1) {
+        kikoeru_work_page_free(out);
+        if (fetch_single_work_as_page(cli, rj_id, out) == 0) return 0;
+    }
+    return rc;
+}
+
 int kikoeru_fetch_works_filtered(KikoeruClient *cli, WorkFilterKind fkind,
                                  const char *filter_id, int page, WorkPage *out)
 {
@@ -490,6 +583,10 @@ int kikoeru_fetch_works_filtered(KikoeruClient *cli, WorkFilterKind fkind,
 
     if (!cli || !out || !filter_id || !filter_id[0]) return -1;
     if (page < 1) page = 1;
+
+    if (fkind == WORK_FILTER_SEARCH) {
+        return kikoeru_fetch_works_search(cli, filter_id, page, out);
+    }
 
     http_url_encode(filter_id, enc_id, sizeof(enc_id));
     if (fkind == WORK_FILTER_CIRCLE) {
@@ -853,6 +950,247 @@ int kikoeru_fetch_lrc(KikoeruClient *cli, int work_id, int track_index, LyricLis
         out->lines[j + 1] = key;
     }
 
+    return 0;
+}
+
+static void sub_trim_ws(char *s)
+{
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) {
+        s[--n] = '\0';
+    }
+    char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+}
+
+static void strip_subtitle_tags(const char *src, char *dst, size_t dst_sz)
+{
+    size_t di = 0;
+    for (const char *p = src; *p && di + 1 < dst_sz; ) {
+        if (*p == '<') {
+            const char *gt = strchr(p + 1, '>');
+            if (gt && (gt - p) <= 48) { p = gt + 1; continue; }
+        }
+        dst[di++] = *p++;
+    }
+    dst[di] = '\0';
+    sub_trim_ws(dst);
+}
+
+static int parse_lrc_ts_ms(const char *p, int *out_ms)
+{
+    if (!p || *p != '[' || p[1] < '0' || p[1] > '9') return 0;
+    char *end = NULL;
+    long mins = strtol(p + 1, &end, 10);
+    if (!end || *end != ':' || mins < 0 || mins > 9999) return 0;
+    const char *q = end + 1;
+    if (*q < '0' || *q > '9') return 0;
+    long secs = strtol(q, &end, 10);
+    if (!end || secs < 0 || secs > 59) return 0;
+    q = end;
+    double frac = 0.0;
+    if (*q == '.' || *q == ':') {
+        q++;
+        if (*q < '0' || *q > '9') return 0;
+        long f = 0;
+        double div = 1.0;
+        while (*q >= '0' && *q <= '9') {
+            if (div < 1000000.0) { f = f * 10 + (*q - '0'); div *= 10.0; }
+            q++;
+        }
+        frac = (double)f / div;
+    }
+    if (*q != ']') return 0;
+    *out_ms = (int)((mins * 60L + secs) * 1000L + (long)(frac * 1000.0 + 0.5));
+    return (int)((q + 1) - p);
+}
+
+static int parse_vtt_ts_ms(const char *s, int *out_ms)
+{
+    long a = 0, b = 0, c = 0, ms = 0;
+    if (sscanf(s, "%ld:%ld:%ld.%ld", &a, &b, &c, &ms) == 4) {
+        if (b < 0 || b > 59 || c < 0 || c > 59 || ms < 0) return -1;
+        *out_ms = (int)((a * 3600L + b * 60L + c) * 1000L + ms);
+        return 0;
+    }
+    if (sscanf(s, "%ld:%ld.%ld", &b, &c, &ms) == 3) {
+        if (b < 0 || c < 0 || c > 59 || ms < 0) return -1;
+        *out_ms = (int)((b * 60L + c) * 1000L + ms);
+        return 0;
+    }
+    if (sscanf(s, "%ld:%ld:%ld,%ld", &a, &b, &c, &ms) == 4) {
+        if (b < 0 || b > 59 || c < 0 || c > 59 || ms < 0) return -1;
+        *out_ms = (int)((a * 3600L + b * 60L + c) * 1000L + ms);
+        return 0;
+    }
+    return -1;
+}
+
+static int push_lyric_line(LyricList *out, int *cap, int time_ms, const char *text, const char *trans)
+{
+    if (out->count >= 4096) return 0;
+    if (out->count == *cap) {
+        int nc = (*cap > 0) ? (*cap * 2) : 64;
+        LyricLine *nl = (LyricLine *)realloc(out->lines, (size_t)nc * sizeof(LyricLine));
+        if (!nl) return -1;
+        out->lines = nl;
+        *cap = nc;
+    }
+    LyricLine *ln = &out->lines[out->count];
+    ln->time_ms = time_ms;
+    ln->text = xstrdup(text ? text : "");
+    ln->trans = (trans && trans[0]) ? xstrdup(trans) : NULL;
+    if (!ln->text) return -1;
+    out->count++;
+    return 0;
+}
+
+int kikoeru_parse_subtitle_text(const char *text, size_t len, int is_vtt, LyricList *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!text || len == 0) return -1;
+
+    char *buf = (char *)malloc(len + 1);
+    if (!buf) return -1;
+    memcpy(buf, text, len);
+    buf[len] = '\0';
+
+    const char *p = buf;
+    if (len >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) {
+        p += 3;
+    }
+
+    int cap = 0;
+    if (is_vtt) {
+        int in_cue = 0;
+        int cue_ms = 0;
+        char line1[1024] = "";
+        char line2[1024] = "";
+        while (*p) {
+            const char *eol = p;
+            while (*eol && *eol != '\n' && *eol != '\r') eol++;
+            size_t llen = (size_t)(eol - p);
+            char line[1024];
+            if (llen >= sizeof(line)) llen = sizeof(line) - 1;
+            memcpy(line, p, llen);
+            line[llen] = '\0';
+            p = eol;
+            if (*p == '\r') p++;
+            if (*p == '\n') p++;
+            sub_trim_ws(line);
+
+            if (!line[0]) {
+                if (in_cue && line1[0]) {
+                    (void)push_lyric_line(out, &cap, cue_ms, line1, line2[0] ? line2 : NULL);
+                }
+                in_cue = 0;
+                line1[0] = line2[0] = '\0';
+                continue;
+            }
+            if (strstr(line, "-->") != NULL) {
+                int ms = 0;
+                if (parse_vtt_ts_ms(line, &ms) == 0) {
+                    if (in_cue && line1[0]) {
+                        (void)push_lyric_line(out, &cap, cue_ms, line1, line2[0] ? line2 : NULL);
+                    }
+                    in_cue = 1;
+                    cue_ms = ms;
+                    line1[0] = line2[0] = '\0';
+                }
+                continue;
+            }
+            if (!in_cue) continue;
+            char clean[1024];
+            strip_subtitle_tags(line, clean, sizeof(clean));
+            if (!clean[0]) continue;
+            if (!line1[0]) safe_copy(line1, sizeof(line1), clean);
+            else if (!line2[0]) safe_copy(line2, sizeof(line2), clean);
+            else {
+                safe_append(line2, sizeof(line2), " ");
+                safe_append(line2, sizeof(line2), clean);
+            }
+        }
+        if (in_cue && line1[0]) {
+            (void)push_lyric_line(out, &cap, cue_ms, line1, line2[0] ? line2 : NULL);
+        }
+    } else {
+        int offset_ms = 0;
+        while (*p) {
+            const char *eol = p;
+            while (*eol && *eol != '\n' && *eol != '\r') eol++;
+            size_t llen = (size_t)(eol - p);
+            char line[1024];
+            if (llen >= sizeof(line)) llen = sizeof(line) - 1;
+            memcpy(line, p, llen);
+            line[llen] = '\0';
+            p = eol;
+            if (*p == '\r') p++;
+            if (*p == '\n') p++;
+            sub_trim_ws(line);
+            if (!line[0]) continue;
+            if (strncasecmp(line, "[offset:", 8) == 0) {
+                offset_ms = (int)strtol(line + 8, NULL, 10);
+                continue;
+            }
+            int ts[16];
+            int nts = 0;
+            const char *q = line;
+            while (*q == '[' && nts < 16) {
+                int ms = 0;
+                int used = parse_lrc_ts_ms(q, &ms);
+                if (used <= 0) break;
+                ts[nts++] = ms;
+                q += used;
+                while (*q == ' ' || *q == '\t') q++;
+            }
+            if (nts <= 0) continue;
+            char clean[1024];
+            strip_subtitle_tags(q, clean, sizeof(clean));
+            for (int i = 0; i < nts; i++) {
+                int tms = ts[i] - offset_ms;
+                if (tms < 0) tms = 0;
+                (void)push_lyric_line(out, &cap, tms, clean, NULL);
+            }
+        }
+    }
+
+    free(buf);
+    if (out->count <= 0) {
+        kikoeru_lyric_list_free(out);
+        return -1;
+    }
+
+    /* Stable insertion sort by time_ms */
+    for (int i = 1; i < out->count; i++) {
+        LyricLine key = out->lines[i];
+        int j = i - 1;
+        while (j >= 0 && out->lines[j].time_ms > key.time_ms) {
+            out->lines[j + 1] = out->lines[j];
+            j--;
+        }
+        out->lines[j + 1] = key;
+    }
+
+    /* Merge adjacent bilingual lines sharing the same timestamp in LRC */
+    if (!is_vtt && out->count > 1) {
+        int w = 0;
+        for (int i = 0; i < out->count; i++) {
+            if (w > 0 && !out->lines[w - 1].trans &&
+                out->lines[w - 1].text && out->lines[w - 1].text[0] &&
+                out->lines[i].text && out->lines[i].text[0] &&
+                abs(out->lines[i].time_ms - out->lines[w - 1].time_ms) <= 60 &&
+                strcmp(out->lines[i].text, out->lines[w - 1].text) != 0) {
+                out->lines[w - 1].trans = out->lines[i].text;
+                out->lines[i].text = NULL;
+                free(out->lines[i].trans);
+            } else {
+                out->lines[w++] = out->lines[i];
+            }
+        }
+        out->count = w;
+    }
     return 0;
 }
 

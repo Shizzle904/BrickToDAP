@@ -137,10 +137,10 @@
   - 已将圆形遮罩 `make_round_px()` 移入 worker 线程（在圆角裁切前生成）；`update_now_art()` 同专辑同目录切歌直接复用 `now_tex` / `now_round_tex` / `blur_tex`；
   - 缩略图磁盘缓存按 `(父目录, 专辑, 尺寸)` 去重，叠加零冗余重写、64 项像素采样哈希去重、快速翻页跳过落盘（`queue_depth > 6`）、单次启动最多新增 200 文件、≥150 ms 写间隔及高低水位滞回清理节流（≥64 次写入且 ≥300 s）；
   - 新增 `irfx_probe_wav()` 仅解析 WAV `fmt ` / `data` 头，`scr_sound.c` 的 `ir_status()` 改为零 FFT 快探。
-- **检索、队列与大列表**（`apps/sonata/src/browse/browse_index.c`、`screens/scr_search.c`、`screens/ui_menu.c`）
-  - 引入轻量 **拼音首字母 + 假名折叠映射表**，解决中文/日文曲目全部塌缩进 `*` 桶的问题；
-  - `scr_search.c` 支持按“曲目 / 专辑 / 歌手”分组，并支持 **“插播下一首” / “追加到队列”** 而不暴力覆盖当前播放队列；
-  - `ui_menu.c:908` 解除队列 `cap = 2000` 硬截断，补齐队列内重排、持久化与另存为歌单。
+- **[已完成] 检索、队列与大列表**（`apps/sonata/src/browse/browse_index.c`、`cjk_initial.h`、`screens/scr_search.c`、`screens/ui_menu.c`、`engine/engine.c`）
+  - 引入轻量 **拼音首字母 + 假名折叠映射表**（`cjk_initial.h`，含简/繁/日文假名/全角字符折叠），解决中文/日文曲目全部塌缩进 `*` 桶的问题；
+  - `scr_search.c` 支持按“曲目 / 专辑 / 歌手”分组（`L1`/`R1` 切换标签），并支持 **“插播下一首”（`X`）/ “追加到队列”（`Y`）** 而不暴力覆盖当前播放队列；
+  - `ui_menu.c` 解除队列 `cap = 2000` 硬截断（改用 `engine_get_queue_all()`），补齐队列内重排（`X`）、移除（`L2`/`SELECT`）、持久化（`queue.cfg`）与另存为歌单（`Y`）。
 - **[已完成] 歌词体验升级（已清掉 `docs/TODO.md`）**（`apps/sonata/src/lyrics.c`、`library/big5_enc_table.h`、`ui/lyric_layout.c`、`ui/ui_gfx.c`、`screens/skin_now.c`、`screens/scr_now.c`）
   - 已实现单线程异步歌词加载（`lyrics_async_*`，支持代际取消与 wake 回调），消除切歌同步阻塞；补齐 UTF-8 / UTF-8 BOM / UTF-16 LE+BE / GBK / Shift-JIS / Big5 零依赖自动编码探测；
   - 新增 `lyric_overflows()` / `lyric_compact_plan()` 与 `draw_text_marquee_box()` / `draw_text_lines_marquee()`（`MARQUEE_SLOTS` 增至 8），为经典及全部皮肤超宽当前句/译文补齐平滑横向滚动，并微调磁带（VFD `92 px`）与花信双语垂直空间。
@@ -168,9 +168,9 @@
   - worker 按服务器地址与用户名 Token 门控就绪态，并通过 `dl_set_token()` 广播唤醒（离线态暂停队列，`#31` S05）；
   - 可重试 HTTP 错误（`0/408/429/5xx`）按 `{2, 5, 15} s` 指数退避重试（`#31` S06），元数据落盘按 ≥8 曲 / ≥5000 ms / 任务结束合并节流（`#31` S07）；
   - **已修复下载队列压缩后运行中任务下标失效（`#25`）**：`run_single_job(int job_id)` 与 `ProgressCtx.job_id` 改为经 `find_job_idx_by_id_locked()` 按稳定 `job_id` 查找槽位，防止数组前移后写错槽位。
-- **交互增强与主封面缓存（含 SD 卡寿命保护）**（`apps/kikoeru/src/main.c`）
-  - 新增 **关键词 / RJ 号 / 社团 / 声优标签搜索**、**本地工作目录外挂 `.lrc/.vtt` 字幕自动识别**、**±10 s / ±30 s 快捷跳转**；
-  - 主封面增加磁盘缓存时**必须加入 SD 卡读写与寿命保护限制**：写入前缩放/压缩并限制单文件体积上限；列表快速翻页做防抖（仅稳定停留或进入详情页后落盘，避免滑过即写）；命中缓存零重写/不频繁刷 mtime；淘汰采用高低水位滞回清理并严格节流 `prune` 频率，减少 FAT32 擦写与目录扫描。
+- **[已完成] 交互增强与主封面缓存（含 SD 卡寿命保护）**（`apps/kikoeru/src/main.c`、`kikoeru.{h,c}`、`download.{h,c}`、`kik_skin.inc`）
+  - 新增 **关键词 / RJ 号 / 社团 / 声优标签搜索**（支持 `/api/work/<id>` 回退与独立软键盘 `draw_search_kbd()`）、**本地工作目录外挂 `.lrc/.vtt` 字幕自动识别**、**±10 s / ±30 s 快捷跳转**；
+  - 主封面启用 `KCM1` zlib 压缩磁盘缓存并加入 SD 卡读写与寿命保护限制（`<= 400x300`、单文件上限 384 KB、零重写、`q_depth <= 2`、单次启动最多 120 写、≥250 ms 间隔、双水位滞回清理与 `≥24 写 && ≥300 s` 节流）。
 - **不做项（用户确认）**：跳过 **A-B 复读** 与 **倍速播放**。
 
 ### P2.4 Jellyfin 诊断透明化与多服务器切换
@@ -181,7 +181,7 @@
 - **[已完成] 通用多服务器 IP 快切**（`apps/jellyfin/src/jellyfin.{h,c}`、`main.c`）
   - 扩展 `JfConfig` 支持最多 `6` 组服务器地址（`server=` + `server2=`..`server6=`/`alt_server=` 去重兼容，向下兼容局域网与 Tailscale Subnet Router 子网直通源地址）；
   - 登录页展示 `[i/N]` 并支持 `LEFT`/`RIGHT` 切换、失败时 `L1`/`R1` 切换重试；全局菜单在多服务器时提供 `MI_SERVER` 快切。
-- **离线缓存清理**：新增海报/离线缓存占用统计可视化与一键清理入口。
+- **[已完成] 离线缓存清理**（`apps/jellyfin/src/cache_mgr.h`、`main.c`）：系统菜单新增「缓存与存储管理」子菜单，实时统计海报缓存、离线视频、临时/残留文件与存储卡剩余空间，支持一键清空海报缓存及清理临时残留文件（下载进行中自动禁用防误删）。
 - **不做项（用户确认）**：跳过 **倍速播放** 与 **跳过片头**。
 - **备忘**：`#29` 附带发现的直连音轨/字幕选择与 720p 档非标准尺寸已记入待办备忘；Cedar 硬解方案（`#29`/`#30`）归入 P3.7 独立专项。
 
@@ -199,7 +199,7 @@
 
 1. **[已完成] 第一批（传输层 & 弱网止血 + Jellyfin 诊断与多服务器 + 蓝牙音量/回连止血）**：Batch 1A（`8a4cd88`）完成双端 `http.c` Keep-Alive / `gzip` / 256 KB 缓冲 / 跨域认证头恢复（`#28`）+ Kikoeru 补齐 `abort` 与总 Deadline（`#31` T04）/ 2× 扩容 / 206 `Content-Range` 校验（`#24`）/ `303` 与 interim `1xx` 处理（`#26`）+ `daemons/btaudio/src/daemon.c` 音量控制与启动回连止血（`#23`）；Batch 1B 完成 Kikoeru `engine.c` 断流续播 / `-rw_timeout` / 异步取消预取 / 预取池保留当前曲目（`#31` S01–S04）+ `download.c` 后台扫盘 / 等登录 / 退避重试 / 合并落盘 / 按 `job_id` 修复压缩下标失效（`#25`、`#31` S05–S08）+ Jellyfin 关键错误解析、一键直连重试与多服务器 IP 快切。
 2. **[已完成] 第二批（Sonata 大曲库与歌词体验）**：先读索引秒开 UI + 后台增量扫描 + CUE `mtime+size` 缓存；圆角移入 worker、同专辑复用纹理、按专辑/像素哈希去重缩略图（含 SD 卡寿命保护）、WAV 头快探；歌词异步加载 + 多编码探测（UTF-8/UTF-16/GBK/Shift-JIS/Big5）+ 长句跑马灯与磁带/花信紧凑皮肤双语排版（已清掉 `docs/TODO.md`）。
-3. **第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
+3. **[已完成] 第三批（Sonata 检索/队列 + Kikoeru 增强 + Jellyfin 缓存清理）**：Sonata 拼音首字母/假名跳转、分组搜索与插播/追加、解除 2000 队列截断与重排持久化；Kikoeru 关键词/RJ 号搜索、外挂字幕、±10/30 s 跳转与带 SD 卡寿命保护的主封面缓存；Jellyfin 缓存清理入口。
 
 ---
 

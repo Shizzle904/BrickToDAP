@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "browse.h"
 #include "browse_internal.h"
+#include "cjk_initial.h"
 #include "library.h"
 #include "i18n.h"
 #include <stdlib.h>
@@ -58,19 +59,32 @@ static int cmp_ll(long long a, long long b) { return (a > b) - (a < b); }
  * tracks of an album stay 1, 2, 3 in both directions. */
 static int directed(SortList list, int r) { return g_sort[list].reversed ? -r : r; }
 
+static int bucket_rank(char b) {
+    if (b == '#') return 0;
+    if (b >= 'A' && b <= 'Z') return 1 + (b - 'A');
+    return 27;
+}
+
+static int name_cmp(const char *a, const char *b) {
+    int ra = bucket_rank(browse_letter_bucket(a));
+    int rb = bucket_rank(browse_letter_bucket(b));
+    if (ra != rb) return ra - rb;
+    return strcasecmp(a ? a : "", b ? b : "");
+}
+
 static int cmp_song_sort(const void *a, const void *b) {
     int x = *(const int *)a, y = *(const int *)b, r = 0;
     const Song *s = &g_songs[x], *t = &g_songs[y];
     SortKey key = g_sort[SORT_LIST_SONGS].key;
     switch (key) {
-    case SORT_ARTIST: r = strcasecmp(s->artist, t->artist); break;
-    case SORT_ALBUM:  r = strcasecmp(s->album, t->album); break;
+    case SORT_ARTIST: r = name_cmp(s->artist, t->artist); break;
+    case SORT_ALBUM:  r = name_cmp(s->album, t->album); break;
     case SORT_ADDED:  r = cmp_ll(t->added, s->added); break;
     case SORT_PATH:   r = x - y; break;             /* g_songs is in natural path order */
-    default:          r = strcasecmp(s->title, t->title); break;
+    default:          r = name_cmp(s->title, t->title); break;
     }
     if (r) return directed(SORT_LIST_SONGS, r);
-    if (key == SORT_ARTIST && (r = strcasecmp(s->title, t->title)) != 0) return r;
+    if (key == SORT_ARTIST && (r = name_cmp(s->title, t->title)) != 0) return r;
     return x - y;
 }
 
@@ -78,14 +92,14 @@ static int cmp_album_sort(const void *a, const void *b) {
     const Album *x = (const Album *)a, *y = (const Album *)b;
     int r = 0;
     switch (g_sort[SORT_LIST_ALBUMS].key) {
-    case SORT_ARTIST: r = strcasecmp(x->artist, y->artist); break;
+    case SORT_ARTIST: r = name_cmp(x->artist, y->artist); break;
     case SORT_ADDED:  r = cmp_ll(y->added, x->added); break;
     case SORT_AMOUNT: r = y->n - x->n; break;
-    default:          r = strcasecmp(x->name, y->name); break;
+    default:          r = name_cmp(x->name, y->name); break;
     }
     if (r) return directed(SORT_LIST_ALBUMS, r);
-    r = strcasecmp(x->name, y->name);
-    return r ? r : strcasecmp(x->artist, y->artist);
+    r = name_cmp(x->name, y->name);
+    return r ? r : name_cmp(x->artist, y->artist);
 }
 
 static int cmp_artist_sort(const void *a, const void *b) {
@@ -94,10 +108,10 @@ static int cmp_artist_sort(const void *a, const void *b) {
     switch (g_sort[SORT_LIST_ARTISTS].key) {
     case SORT_ADDED:  r = cmp_ll(y->added, x->added); break;
     case SORT_AMOUNT: r = y->nalb - x->nalb; break;
-    default:          r = strcasecmp(x->name, y->name); break;
+    default:          r = name_cmp(x->name, y->name); break;
     }
     if (r) return directed(SORT_LIST_ARTISTS, r);
-    r = strcasecmp(x->name, y->name);
+    r = name_cmp(x->name, y->name);
     return r ? r : strcmp(x->name, y->name);
 }
 
@@ -446,14 +460,54 @@ int browse_collect_dir_songs(const char *music_root, const char *rel_dir, int **
     return n;
 }
 
+static uint32_t utf8_next_cp(const char **p) {
+    const unsigned char *s = (const unsigned char *)(*p);
+    if (!s || !*s) return 0;
+    if (s[0] < 0x80u) { (*p) += 1; return s[0]; }
+    if ((s[0] & 0xE0u) == 0xC0u && (s[1] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x1Fu) << 6) | (uint32_t)(s[1] & 0x3Fu);
+        (*p) += 2;
+        return cp;
+    }
+    if ((s[0] & 0xF0u) == 0xE0u && (s[1] & 0xC0u) == 0x80u && (s[2] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x0Fu) << 12) |
+                      ((uint32_t)(s[1] & 0x3Fu) << 6) |
+                      (uint32_t)(s[2] & 0x3Fu);
+        (*p) += 3;
+        return cp;
+    }
+    if ((s[0] & 0xF8u) == 0xF0u && (s[1] & 0xC0u) == 0x80u &&
+        (s[2] & 0xC0u) == 0x80u && (s[3] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x07u) << 18) |
+                      ((uint32_t)(s[1] & 0x3Fu) << 12) |
+                      ((uint32_t)(s[2] & 0x3Fu) << 6) |
+                      (uint32_t)(s[3] & 0x3Fu);
+        (*p) += 4;
+        return cp;
+    }
+    (*p) += 1;
+    return s[0];
+}
+
+static int is_leading_punct(uint32_t cp) {
+    return cp == ' ' || cp == '\t' || cp == '[' || cp == '(' || cp == '"' || cp == '\'' ||
+           cp == 0x3000u || cp == 0x300Cu || cp == 0x300Eu || cp == 0x300Au ||
+           cp == 0x3010u || cp == 0xFF08u || cp == 0xFF3Bu || cp == 0x201Cu || cp == 0x2018u;
+}
+
 char browse_letter_bucket(const char *s) {
     if (!s || !s[0]) return '#';
-    while (*s == ' ' || *s == '\t' || *s == '[' || *s == '(' || *s == '"') s++;
-    unsigned char c = (unsigned char)*s;
-    if (c == 0) return '#';
-    if (c >= 'a' && c <= 'z') return (char)(c - 'a' + 'A');
-    if (c >= 'A' && c <= 'Z') return (char)c;
-    if (c >= 0x80) return '*'; /* CJK / non-ASCII bucket */
+    const char *p = s;
+    uint32_t cp = 0;
+    while (*p) {
+        cp = utf8_next_cp(&p);
+        if (!is_leading_punct(cp)) break;
+        cp = 0;
+    }
+    if (cp == 0) return '#';
+    char init = cjk_codepoint_initial(cp);
+    if (init >= 'A' && init <= 'Z') return init;
+    if (cp >= 0x80u) return '*'; /* unmapped CJK / symbol */
     return '#';
 }
 

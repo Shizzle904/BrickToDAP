@@ -406,6 +406,8 @@ void settings_load(void);
 void resume_save(void);
 void resume_load(void);
 void resume_tick(void);
+void queue_save(void);
+int  queue_load(int **out_songs);
 
 /* app/sys_status.c */
 void bat_update(void);
@@ -453,6 +455,9 @@ int         sonata_shuffle_queue(const int *songs, int n);
 void        sonata_next(void);
 void        sonata_prev(void);
 void        sonata_jump_queue(int idx);
+void        sonata_queue_play_next(int song);
+void        sonata_queue_append(int song);
+void        sonata_queue_append_many(const int *songs, int n, int insert_next);
 void        sonata_set_pause(int paused);
 void        sonata_toggle_pause(void);
 void        open_album_of(int song);

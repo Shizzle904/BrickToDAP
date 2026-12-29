@@ -650,6 +650,158 @@ int engine_get_queue(int *out_songs, int max, int *out_cur_idx) {
     return n;
 }
 
+int engine_get_queue_all(int **out_songs, int *out_cur_idx) {
+    if (!out_songs) return 0;
+    *out_songs = NULL;
+    if (out_cur_idx) *out_cur_idx = -1;
+    pthread_mutex_lock(&g_eng.mu);
+    int n = g_eng.norder;
+    int cur_idx = -1;
+    if (n > 0) {
+        if (g_eng.req_pending && g_eng.req_pos >= 0 && g_eng.req_pos < n) cur_idx = g_eng.req_pos;
+        else if (g_eng.cur_valid) cur_idx = engine_find_pos_locked(g_eng.cur.song);
+        else if (g_eng.dec_pos >= 0 && g_eng.dec_pos < n) cur_idx = g_eng.dec_pos;
+        int *buf = malloc((size_t)n * sizeof(int));
+        if (buf) {
+            memcpy(buf, g_eng.order, (size_t)n * sizeof(int));
+            *out_songs = buf;
+        } else {
+            n = 0;
+            cur_idx = -1;
+        }
+    }
+    if (out_cur_idx) *out_cur_idx = cur_idx;
+    pthread_mutex_unlock(&g_eng.mu);
+    return n;
+}
+
+static int engine_cur_order_pos_locked(void) {
+    if (g_eng.norder <= 0) return -1;
+    if (g_eng.req_pending && g_eng.req_pos >= 0 && g_eng.req_pos < g_eng.norder) return g_eng.req_pos;
+    if (g_eng.cur_valid) return engine_find_pos_locked(g_eng.cur.song);
+    if (g_eng.dec_pos >= 0 && g_eng.dec_pos < g_eng.norder) return g_eng.dec_pos;
+    return 0;
+}
+
+int engine_queue_insert_next(int song_idx) {
+    pthread_mutex_lock(&g_eng.mu);
+    if (song_idx < 0 || song_idx >= g_nsongs || g_eng.norder <= 0) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int need = (g_eng.norder > g_eng.nbase ? g_eng.norder : g_eng.nbase) + 1;
+    if (!ensure_queue_cap_locked(need)) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int cur = engine_cur_order_pos_locked();
+    int ins = cur + 1;
+    if (ins < 0) ins = 0;
+    if (ins > g_eng.norder) ins = g_eng.norder;
+    if (ins < g_eng.norder) {
+        memmove(&g_eng.order[ins + 1], &g_eng.order[ins], (size_t)(g_eng.norder - ins) * sizeof(int));
+    }
+    g_eng.order[ins] = song_idx;
+    g_eng.norder++;
+    if (g_eng.req_pending && g_eng.req_pos >= ins) g_eng.req_pos++;
+    if (g_eng.dec_pos >= ins) g_eng.dec_pos++;
+    g_eng.base[g_eng.nbase++] = song_idx;
+    pthread_mutex_unlock(&g_eng.mu);
+    return ins;
+}
+
+int engine_queue_append(int song_idx) {
+    pthread_mutex_lock(&g_eng.mu);
+    if (song_idx < 0 || song_idx >= g_nsongs || g_eng.norder <= 0) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int need = (g_eng.norder > g_eng.nbase ? g_eng.norder : g_eng.nbase) + 1;
+    if (!ensure_queue_cap_locked(need)) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int pos = g_eng.norder;
+    g_eng.order[g_eng.norder++] = song_idx;
+    g_eng.base[g_eng.nbase++] = song_idx;
+    pthread_mutex_unlock(&g_eng.mu);
+    return pos;
+}
+
+int engine_queue_move(int from_idx, int to_idx) {
+    pthread_mutex_lock(&g_eng.mu);
+    if (from_idx < 0 || from_idx >= g_eng.norder || to_idx < 0 || to_idx >= g_eng.norder || from_idx == to_idx) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int val = g_eng.order[from_idx];
+    if (from_idx < to_idx) {
+        memmove(&g_eng.order[from_idx], &g_eng.order[from_idx + 1], (size_t)(to_idx - from_idx) * sizeof(int));
+        if (g_eng.dec_pos == from_idx) g_eng.dec_pos = to_idx;
+        else if (g_eng.dec_pos > from_idx && g_eng.dec_pos <= to_idx) g_eng.dec_pos--;
+        if (g_eng.req_pending) {
+            if (g_eng.req_pos == from_idx) g_eng.req_pos = to_idx;
+            else if (g_eng.req_pos > from_idx && g_eng.req_pos <= to_idx) g_eng.req_pos--;
+        }
+    } else {
+        memmove(&g_eng.order[to_idx + 1], &g_eng.order[to_idx], (size_t)(from_idx - to_idx) * sizeof(int));
+        if (g_eng.dec_pos == from_idx) g_eng.dec_pos = to_idx;
+        else if (g_eng.dec_pos >= to_idx && g_eng.dec_pos < from_idx) g_eng.dec_pos++;
+        if (g_eng.req_pending) {
+            if (g_eng.req_pos == from_idx) g_eng.req_pos = to_idx;
+            else if (g_eng.req_pos >= to_idx && g_eng.req_pos < from_idx) g_eng.req_pos++;
+        }
+    }
+    g_eng.order[to_idx] = val;
+    /* Keep unshuffled base in sync with manual order when shuffle is off */
+    if (!g_eng.shuffle_on && g_eng.nbase == g_eng.norder) {
+        memcpy(g_eng.base, g_eng.order, (size_t)g_eng.norder * sizeof(int));
+    }
+    pthread_mutex_unlock(&g_eng.mu);
+    return 0;
+}
+
+int engine_queue_remove(int order_idx) {
+    pthread_mutex_lock(&g_eng.mu);
+    if (order_idx < 0 || order_idx >= g_eng.norder) {
+        pthread_mutex_unlock(&g_eng.mu);
+        return -1;
+    }
+    int cur = engine_cur_order_pos_locked();
+    int removed_cur = (order_idx == cur);
+    int removed_song = g_eng.order[order_idx];
+    if (order_idx + 1 < g_eng.norder) {
+        memmove(&g_eng.order[order_idx], &g_eng.order[order_idx + 1],
+                (size_t)(g_eng.norder - order_idx - 1) * sizeof(int));
+    }
+    g_eng.norder--;
+    /* Remove one matching entry from base if present */
+    for (int i = 0; i < g_eng.nbase; i++) {
+        if (g_eng.base[i] == removed_song) {
+            if (i + 1 < g_eng.nbase) {
+                memmove(&g_eng.base[i], &g_eng.base[i + 1], (size_t)(g_eng.nbase - i - 1) * sizeof(int));
+            }
+            g_eng.nbase--;
+            break;
+        }
+    }
+    if (g_eng.norder <= 0) {
+        g_eng.dec_pos = 0;
+        g_eng.req_pending = 0;
+        g_eng.ended = 1;
+        g_eng.paused = 1;
+    } else if (removed_cur) {
+        int next_pos = (order_idx < g_eng.norder) ? order_idx : 0;
+        engine_play_locked(next_pos, 0.0, g_eng.paused);
+    } else {
+        if (g_eng.dec_pos > order_idx) g_eng.dec_pos--;
+        if (g_eng.req_pending && g_eng.req_pos > order_idx) g_eng.req_pos--;
+    }
+    pthread_mutex_unlock(&g_eng.mu);
+    if (removed_cur) engine_apply_pause();
+    return 0;
+}
+
 void engine_jump_queue(int order_idx) {
     pthread_mutex_lock(&g_eng.mu);
     if (order_idx >= 0 && order_idx < g_eng.norder) {

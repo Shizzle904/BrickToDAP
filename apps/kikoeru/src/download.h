@@ -82,6 +82,7 @@ int  dl_get_work_status(int work_id, int *out_dl_tracks, int *out_total_tracks);
 int  dl_get_local_track_path(int work_id, int track_index, char *path_out, size_t path_sz);
 int  dl_load_local_tree(int work_id, TrackTree *out);
 int  dl_load_local_lrc(int work_id, int track_index, LyricList *out);
+int  dl_load_sidecar_subtitle(int work_id, int track_index, const char *track_title, LyricList *out);
 int  dl_read_local_cover(int work_id, int is_main, uint8_t **data, size_t *len);
 void dl_count_subtree_audio(const TrackTree *tree, int node_idx, int *out_total, int *out_local);
 void dl_annotate_tree_local_status(TrackTree *tree);

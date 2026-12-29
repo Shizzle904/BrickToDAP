@@ -94,7 +94,8 @@ typedef struct {
 typedef enum {
     WORK_FILTER_NONE = 0,
     WORK_FILTER_CIRCLE,
-    WORK_FILTER_VA
+    WORK_FILTER_VA,
+    WORK_FILTER_SEARCH
 } WorkFilterKind;
 
 int  kikoeru_load_config(const char *path, KikoeruConfig *cfg);
@@ -104,6 +105,11 @@ int  kikoeru_fetch_works(KikoeruClient *cli, KikoeruTab tab, int page, WorkPage 
 int  kikoeru_fetch_works_seed(KikoeruClient *cli, KikoeruTab tab, int page, int seed, WorkPage *out);
 int  kikoeru_fetch_works_filtered(KikoeruClient *cli, WorkFilterKind fkind,
                                   const char *filter_id, int page, WorkPage *out);
+/* Normalizes user search input: recognizes RJ123456 / numeric ID >= 5 digits, supports $circle:/$va:/$tag:. */
+int  kikoeru_build_search_query(const char *raw, char *out_query, size_t out_sz, int *out_rj_id);
+int  kikoeru_fetch_works_search(KikoeruClient *cli, const char *keyword, int page, WorkPage *out);
+/* Parses .lrc (is_vtt=0) or WebVTT .vtt (is_vtt=1) text into sorted LyricList (supports UTF-8 BOM, bilingual). */
+int  kikoeru_parse_subtitle_text(const char *text, size_t len, int is_vtt, LyricList *out);
 void kikoeru_work_page_free(WorkPage *p);
 int  kikoeru_fetch_tracks(KikoeruClient *cli, int work_id, TrackTree *out);
 void kikoeru_track_tree_free(TrackTree *t);

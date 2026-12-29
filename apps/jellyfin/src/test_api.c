@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "http.h"
 #include "jellyfin.h"
+#include "cache_mgr.h"
 #include "vplayer_err.h"
 
 #include <arpa/inet.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -200,6 +202,52 @@ static void test_unit(void) {
         assert(jf_config_cycle_server(&mc2, 1) == 1);
         assert(strcmp(mc2.server, "http://srv-a.local:8096") == 0);
         remove(tmp_ms);
+    }
+
+    /* Cache manager stats & cleanup */
+    {
+        char root[] = "/tmp/test_jf_cache_XXXXXX";
+        assert(mkdtemp(root) != NULL);
+        char pdir[256], ddir[256], sdir[256], p1[320], pt[320], v1[320], meta[320], dp[320];
+        snprintf(pdir, sizeof(pdir), "%s/posters", root);
+        snprintf(ddir, sizeof(ddir), "%s/downloads", root);
+        snprintf(sdir, sizeof(sdir), "%s/downloads/JF_item1", root);
+        assert(mkdir(pdir, 0755) == 0 && mkdir(ddir, 0755) == 0 && mkdir(sdir, 0755) == 0);
+        snprintf(p1, sizeof(p1), "%s/a.img", pdir);
+        snprintf(pt, sizeof(pt), "%s/b.img.tmp.1", pdir);
+        snprintf(v1, sizeof(v1), "%s/video.mp4", sdir);
+        snprintf(meta, sizeof(meta), "%s/meta.json", sdir);
+        snprintf(dp, sizeof(dp), "%s/video.mp4.part", sdir);
+
+        FILE *f;
+        f = fopen(p1, "wb"); assert(f); fwrite("1234567890", 1, 10, f); fclose(f);
+        f = fopen(pt, "wb"); assert(f); fwrite("12345", 1, 5, f); fclose(f);
+        f = fopen(v1, "wb"); assert(f); fwrite("0123456789abcdef", 1, 16, f); fclose(f);
+        f = fopen(meta, "wb"); assert(f); fwrite("{}", 1, 2, f); fclose(f);
+        f = fopen(dp, "wb"); assert(f); fwrite("partdata", 1, 8, f); fclose(f);
+
+        JfCacheStats st;
+        jf_cache_scan_stats(pdir, ddir, &st);
+        assert(st.poster_files == 1 && st.poster_bytes == 10);
+        assert(st.offline_files == 2 && st.offline_bytes == 18);
+        assert(st.temp_files == 2 && st.temp_bytes == 13);
+
+        uint64_t freed = 0;
+        assert(jf_cache_clear_temps(ddir, &freed) == 1 && freed == 8);
+        assert(access(dp, F_OK) != 0);
+        assert(access(v1, F_OK) == 0 && access(meta, F_OK) == 0);
+        assert(access(sdir, F_OK) == 0);
+
+        freed = 0;
+        assert(jf_cache_clear_posters(pdir, &freed) == 2 && freed == 15);
+        assert(access(p1, F_OK) != 0 && access(pt, F_OK) != 0 && access(pdir, F_OK) == 0);
+
+        char fsz[32];
+        jf_cache_fmt_size(0, fsz, sizeof(fsz)); assert(strcmp(fsz, "0 B") == 0);
+        jf_cache_fmt_size(1536, fsz, sizeof(fsz)); assert(strcmp(fsz, "1.5 KB") == 0);
+        jf_cache_fmt_size(2ULL * 1024ULL * 1024ULL, fsz, sizeof(fsz)); assert(strcmp(fsz, "2.0 MB") == 0);
+
+        unlink(v1); unlink(meta); rmdir(sdir); rmdir(ddir); rmdir(pdir); rmdir(root);
     }
 
     printf("[PASS] unit tests\n");

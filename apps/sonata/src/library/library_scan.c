@@ -149,15 +149,7 @@ static const char *rel_for_sort(const char *path, size_t rootlen) {
     return plen > rootlen ? path + rootlen : path;
 }
 
-static size_t s_sort_rootlen = 0;
-static int cmp_nat_global(const void *a, const void *b) {
-    const Rec *x = (const Rec *)a, *y = (const Rec *)b;
-    int c = natcmp(rel_for_sort(x->s.path, s_sort_rootlen),
-                   rel_for_sort(y->s.path, s_sort_rootlen));
-    if (c) return c;
-    return (int)x->s.cue_track - (int)y->s.cue_track;
-}
-
+#if defined(__GLIBC__) && defined(_GNU_SOURCE)
 static int cmp_nat_r(const void *a, const void *b, void *arg) {
     size_t rlen = *(const size_t *)arg;
     const Rec *x = (const Rec *)a, *y = (const Rec *)b;
@@ -169,13 +161,24 @@ static int cmp_nat_r(const void *a, const void *b, void *arg) {
 
 static void sort_recs_nat(Rec *arr, int n, size_t rootlen) {
     if (n <= 1) return;
-#if defined(__GLIBC__) && defined(_GNU_SOURCE)
     qsort_r(arr, (size_t)n, sizeof(Rec), cmp_nat_r, &rootlen);
+}
 #else
+static size_t s_sort_rootlen = 0;
+static int cmp_nat_global(const void *a, const void *b) {
+    const Rec *x = (const Rec *)a, *y = (const Rec *)b;
+    int c = natcmp(rel_for_sort(x->s.path, s_sort_rootlen),
+                   rel_for_sort(y->s.path, s_sort_rootlen));
+    if (c) return c;
+    return (int)x->s.cue_track - (int)y->s.cue_track;
+}
+
+static void sort_recs_nat(Rec *arr, int n, size_t rootlen) {
+    if (n <= 1) return;
     s_sort_rootlen = rootlen;
     qsort(arr, (size_t)n, sizeof(Rec), cmp_nat_global);
-#endif
 }
+#endif
 
 static int cmp_path(const void *a, const void *b) {
     const Rec *x = (const Rec *)a, *y = (const Rec *)b;

@@ -490,6 +490,52 @@ void sonata_jump_queue(int idx) {
     engine_jump_queue(idx);
 }
 
+void sonata_queue_append_many(const int *songs, int n, int insert_next) {
+    if (!songs || n <= 0) return;
+    int cur = -1;
+    int qn = engine_get_queue(NULL, 0, &cur);
+    if (!sn.valid || sn.ended || qn <= 0) {
+        pending_song = songs[0];
+        sonata_start_queue_seek(songs, n, 0, 0.0);
+        q_kind = 6;
+        rs_valid = 0;
+        queue_save();
+        char msg[96];
+        snprintf(msg, sizeof(msg), TR("已开始播放 (%d 首)", "Started queue (%d tracks)"), n);
+        ui_toast(msg);
+        return;
+    }
+    int added = 0;
+    if (insert_next) {
+        for (int i = n - 1; i >= 0; i--) {
+            if (engine_queue_insert_next(songs[i]) >= 0) added++;
+        }
+    } else {
+        for (int i = 0; i < n; i++) {
+            if (engine_queue_append(songs[i]) >= 0) added++;
+        }
+    }
+    if (added > 0) {
+        q_kind = 6;
+        queue_save();
+        char msg[96];
+        if (insert_next) snprintf(msg, sizeof(msg), TR("已插播 %d 首到下一首", "Queued %d next"), added);
+        else snprintf(msg, sizeof(msg), TR("已追加 %d 首到队列末尾", "Appended %d to queue"), added);
+        ui_toast(msg);
+        dirty = 1;
+    }
+}
+
+void sonata_queue_play_next(int song) {
+    if (song < 0 || song >= g_nsongs) return;
+    sonata_queue_append_many(&song, 1, 1);
+}
+
+void sonata_queue_append(int song) {
+    if (song < 0 || song >= g_nsongs) return;
+    sonata_queue_append_many(&song, 1, 0);
+}
+
 void sonata_set_pause(int p) {
     if (!p) sonata_preempt_bg_streams();
     engine_set_pause(p);
@@ -537,6 +583,20 @@ void resume_playback(void) {
     if (song < 0) return;
     engine_set_modes(rs_shuffle, rs_repeat);
     pending_song = song;
+    if (rs_kind == 6) {
+        int *qs = NULL;
+        int qn = queue_load(&qs);
+        if (qn > 0 && qs) {
+            int p = 0;
+            for (int j = 0; j < qn; j++) if (qs[j] == song) { p = j; break; }
+            sonata_start_queue_seek(qs, qn, p, rs_pos);
+            free(qs);
+            q_kind = 6;
+            scr = SCR_NOW;
+            return;
+        }
+        free(qs);
+    }
     if (rs_kind == 4 && rs_pl_name[0]) {
         for (int pi = 0; pi < npl; pi++) {
             if (!strcmp(pls[pi].name, rs_pl_name)) {

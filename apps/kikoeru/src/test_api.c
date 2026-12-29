@@ -676,6 +676,176 @@ static int test_dl_p2_enhancements(void)
     return rc;
 }
 
+static void *kiko_b3_srv(void *arg)
+{
+    int lfd = (int)(intptr_t)arg;
+    for (;;) {
+        int fd = accept(lfd, NULL, NULL);
+        if (fd < 0) break;
+        char req[2048];
+        if (kiko_read_hdr_req(fd, req, sizeof(req)) > 0) {
+            const char *body = NULL;
+            if (strncmp(req, "GET /api/search/RJ123456", 24) == 0) {
+                body = "{\"works\":[],\"pagination\":{\"currentPage\":1,\"pageSize\":20,\"totalCount\":0}}";
+            } else if (strncmp(req, "GET /api/work/123456 ", 21) == 0) {
+                body = "{\"id\":123456,\"title\":\"Fallback Work\",\"circle\":{\"id\":1,\"name\":\"DemoCircle\"}}";
+            } else if (strncmp(req, "GET /api/search/hello", 21) == 0) {
+                body = "{\"works\":[{\"id\":777,\"title\":\"Hello Work\",\"circle\":{\"id\":2,\"name\":\"C2\"}}],"
+                       "\"pagination\":{\"currentPage\":1,\"pageSize\":20,\"totalCount\":1}}";
+            }
+            if (body) {
+                char resp[1024];
+                int rn = snprintf(resp, sizeof(resp),
+                                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                  "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                                  strlen(body), body);
+                (void)send(fd, resp, (size_t)rn, MSG_NOSIGNAL);
+            } else {
+                const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                (void)send(fd, nf, strlen(nf), MSG_NOSIGNAL);
+            }
+        }
+        close(fd);
+    }
+    return NULL;
+}
+
+static int test_kiko_p2b3_search_and_subtitles(void)
+{
+    char q[128];
+    int rj = 0;
+    if (kikoeru_build_search_query("  RJ123456  ", q, sizeof(q), &rj) != 0 ||
+        rj != 123456 || strcmp(q, "RJ123456") != 0) {
+        fprintf(stderr, "[FAIL] search query RJ123456 got q='%s' rj=%d\n", q, rj);
+        return 1;
+    }
+    rj = 0;
+    if (kikoeru_build_search_query("987654", q, sizeof(q), &rj) != 0 || rj != 987654) {
+        fprintf(stderr, "[FAIL] search query 987654 got q='%s' rj=%d\n", q, rj);
+        return 1;
+    }
+    rj = 0;
+    if (kikoeru_build_search_query("  $circle:Demo$  ", q, sizeof(q), &rj) != 0 ||
+        rj != 0 || strcmp(q, "$circle:Demo$") != 0) {
+        fprintf(stderr, "[FAIL] search query circle got q='%s' rj=%d\n", q, rj);
+        return 1;
+    }
+    if (kikoeru_build_search_query("   ", q, sizeof(q), &rj) == 0) {
+        fprintf(stderr, "[FAIL] empty search query should fail\n");
+        return 1;
+    }
+
+    /* Loopback search + RJ fallback */
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in sa;
+    socklen_t slen = sizeof(sa);
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (lfd < 0 || bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(lfd, 8) != 0 ||
+        getsockname(lfd, (struct sockaddr *)&sa, &slen) != 0) {
+        if (lfd >= 0) close(lfd);
+        return 1;
+    }
+    pthread_t srv;
+    pthread_create(&srv, NULL, kiko_b3_srv, (void *)(intptr_t)lfd);
+
+    KikoeruConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.server, sizeof(cfg.server), "http://127.0.0.1:%d", (int)ntohs(sa.sin_port));
+    KikoeruClient cli;
+    kikoeru_init(&cli, &cfg);
+
+    WorkPage wp;
+    int rc = 0;
+    if (kikoeru_fetch_works_search(&cli, "RJ123456", 1, &wp) != 0 ||
+        wp.count != 1 || wp.items[0].id != 123456) {
+        fprintf(stderr, "[FAIL] RJ fallback search failed count=%d\n", wp.count);
+        rc = 1;
+    }
+    kikoeru_work_page_free(&wp);
+
+    if (kikoeru_fetch_works_search(&cli, "hello", 1, &wp) != 0 ||
+        wp.count != 1 || wp.items[0].id != 777) {
+        fprintf(stderr, "[FAIL] keyword search failed count=%d\n", wp.count);
+        rc = 1;
+    }
+    kikoeru_work_page_free(&wp);
+
+    shutdown(lfd, SHUT_RDWR);
+    close(lfd);
+    pthread_join(srv, NULL);
+    if (rc != 0) return 1;
+
+    /* LRC parsing: UTF-8 BOM + [offset:] + inline tag strip + bilingual merge */
+    const char *lrc_txt = "\xEF\xBB\xBF[offset:500]\n[00:01.00]<00:01.00>Hello\n[00:01.00]你好\n[00:03.25]World\n";
+    LyricList ll;
+    if (kikoeru_parse_subtitle_text(lrc_txt, strlen(lrc_txt), 0, &ll) != 0 || ll.count != 2 ||
+        ll.lines[0].time_ms != 500 || !ll.lines[0].text || strcmp(ll.lines[0].text, "Hello") != 0 ||
+        !ll.lines[0].trans || strcmp(ll.lines[0].trans, "你好") != 0 ||
+        ll.lines[1].time_ms != 2750) {
+        fprintf(stderr, "[FAIL] LRC parse mismatch count=%d t0=%d txt0='%s' tr0='%s' t1=%d\n",
+                ll.count, ll.count > 0 ? ll.lines[0].time_ms : -1,
+                (ll.count > 0 && ll.lines[0].text) ? ll.lines[0].text : "",
+                (ll.count > 0 && ll.lines[0].trans) ? ll.lines[0].trans : "",
+                ll.count > 1 ? ll.lines[1].time_ms : -1);
+        kikoeru_lyric_list_free(&ll);
+        return 1;
+    }
+    kikoeru_lyric_list_free(&ll);
+
+    /* WebVTT parsing: HH:MM:SS.mmm + tag strip + 2-line bilingual */
+    const char *vtt_txt = "\xEF\xBB\xBFWEBVTT\n\n00:00:02.500 --> 00:00:05.000 align:start\n<i>Line1</i>\n第一行\n\n"
+                          "01:02.000 --> 01:04.000\n<b>Second</b>\n";
+    if (kikoeru_parse_subtitle_text(vtt_txt, strlen(vtt_txt), 1, &ll) != 0 || ll.count != 2 ||
+        ll.lines[0].time_ms != 2500 || !ll.lines[0].text || strcmp(ll.lines[0].text, "Line1") != 0 ||
+        !ll.lines[0].trans || strcmp(ll.lines[0].trans, "第一行") != 0 ||
+        ll.lines[1].time_ms != 62000 || strcmp(ll.lines[1].text, "Second") != 0) {
+        fprintf(stderr, "[FAIL] VTT parse mismatch count=%d t0=%d txt0='%s' tr0='%s' t1=%d\n",
+                ll.count, ll.count > 0 ? ll.lines[0].time_ms : -1,
+                (ll.count > 0 && ll.lines[0].text) ? ll.lines[0].text : "",
+                (ll.count > 0 && ll.lines[0].trans) ? ll.lines[0].trans : "",
+                ll.count > 1 ? ll.lines[1].time_ms : -1);
+        kikoeru_lyric_list_free(&ll);
+        return 1;
+    }
+    kikoeru_lyric_list_free(&ll);
+
+    /* Sidecar subtitle discovery */
+    char dir[] = "/tmp/test_kiko_sub_XXXXXX";
+    if (!mkdtemp(dir)) return 1;
+    char wdir[256], tdir[256], ldir[256], vpath[320], lpath[320];
+    snprintf(wdir, sizeof(wdir), "%s/RJ55555", dir);
+    snprintf(tdir, sizeof(tdir), "%s/tracks", wdir);
+    snprintf(ldir, sizeof(ldir), "%s/lrc", wdir);
+    mkdir(wdir, 0755); mkdir(tdir, 0755); mkdir(ldir, 0755);
+    snprintf(vpath, sizeof(vpath), "%s/track1.mp3.vtt", tdir);
+    snprintf(lpath, sizeof(lpath), "%s/track2.lrc", ldir);
+    FILE *vf = fopen(vpath, "wb"); if (vf) { fputs("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nSubOne\n", vf); fclose(vf); }
+    FILE *lf = fopen(lpath, "wb"); if (lf) { fputs("[00:02.00]SubTwo\n", lf); fclose(lf); }
+
+    KikoeruConfig dcfg;
+    memset(&dcfg, 0, sizeof(dcfg));
+    snprintf(dcfg.download_dir, sizeof(dcfg.download_dir), "%s", dir);
+    if (dl_init(&dcfg, dir) == 0) {
+        int ok1 = (dl_load_sidecar_subtitle(55555, 1, "track1.mp3", &ll) == 0 &&
+                   ll.count == 1 && ll.lines[0].text && strcmp(ll.lines[0].text, "SubOne") == 0);
+        kikoeru_lyric_list_free(&ll);
+        int ok2 = (dl_load_sidecar_subtitle(55555, 2, "track2.flac", &ll) == 0 &&
+                   ll.count == 1 && ll.lines[0].text && strcmp(ll.lines[0].text, "SubTwo") == 0);
+        kikoeru_lyric_list_free(&ll);
+        dl_shutdown();
+        if (!ok1 || !ok2) {
+            fprintf(stderr, "[FAIL] dl_load_sidecar_subtitle ok1=%d ok2=%d\n", ok1, ok2);
+            rc = 1;
+        }
+    } else {
+        rc = 1;
+    }
+    unlink(vpath); unlink(lpath); rmdir(tdir); rmdir(ldir); rmdir(wdir); rmdir(dir);
+    return rc;
+}
+
 static int run_offline_unit_tests(void)
 {
     char enc[64];
@@ -798,8 +968,9 @@ static int run_offline_unit_tests(void)
         return 1;
     }
     if (test_dl_p2_enhancements() != 0) return 1;
+    if (test_kiko_p2b3_search_and_subtitles() != 0) return 1;
 
-    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue, p2 policy/http/dl)\n");
+    printf("[PASS] kikoeru offline unit tests (url_encode, config roundtrip, client init, dl queue, p2 policy/http/dl/search/sub)\n");
     return 0;
 }
 

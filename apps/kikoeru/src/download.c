@@ -2132,6 +2132,104 @@ int dl_load_local_tree(int work_id, TrackTree *out)
     return 0;
 }
 
+static int has_sub_ext(const char *name, int *out_is_vtt)
+{
+    const char *d = strrchr(name, '.');
+    if (!d) return 0;
+    if (strcasecmp(d + 1, "lrc") == 0) { if (out_is_vtt) *out_is_vtt = 0; return 1; }
+    if (strcasecmp(d + 1, "vtt") == 0) { if (out_is_vtt) *out_is_vtt = 1; return 1; }
+    return 0;
+}
+
+static void stem_copy(const char *name, char *out, size_t out_sz)
+{
+    const char *d = strrchr(name, '.');
+    size_t len = d ? (size_t)(d - name) : strlen(name);
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out, name, len);
+    out[len] = '\0';
+}
+
+static int try_match_subtitle_dir(const char *dir, const char *audio_stem, const char *track_title, LyricList *out)
+{
+    DIR *dp = opendir(dir);
+    if (!dp) return -1;
+    struct dirent *de;
+    char match_path[DL_MAX_PATH] = "";
+    int match_vtt = 0;
+    int best_rank = 99;
+
+    while ((de = readdir(dp)) != NULL) {
+        const char *nm = de->d_name;
+        if (nm[0] == '.') continue;
+        int is_vtt = 0;
+        if (!has_sub_ext(nm, &is_vtt)) continue;
+
+        char sub_stem[256];
+        stem_copy(nm, sub_stem, sizeof(sub_stem));
+        char sub_stem2[256];
+        stem_copy(sub_stem, sub_stem2, sizeof(sub_stem2)); /* handles foo.mp3.vtt */
+
+        int rank = 99;
+        if (audio_stem && audio_stem[0] &&
+            (strcasecmp(sub_stem, audio_stem) == 0 || strcasecmp(sub_stem2, audio_stem) == 0)) {
+            rank = is_vtt ? 1 : 0;
+        } else if (track_title && track_title[0] &&
+                   (strcasecmp(sub_stem, track_title) == 0 || strcasecmp(sub_stem2, track_title) == 0)) {
+            rank = is_vtt ? 3 : 2;
+        }
+        if (rank < best_rank) {
+            best_rank = rank;
+            match_vtt = is_vtt;
+            snprintf(match_path, sizeof(match_path), "%s/%s", dir, nm);
+            if (rank == 0) break;
+        }
+    }
+    closedir(dp);
+
+    if (!match_path[0]) return -1;
+    struct stat st;
+    if (stat(match_path, &st) != 0 || st.st_size <= 0 || st.st_size > 512 * 1024) return -1;
+    size_t len = 0;
+    uint8_t *raw = read_entire_file(match_path, &len);
+    if (!raw) return -1;
+    int rc = kikoeru_parse_subtitle_text((const char *)raw, len, match_vtt, out);
+    free(raw);
+    return rc;
+}
+
+int dl_load_sidecar_subtitle(int work_id, int track_index, const char *track_title, LyricList *out)
+{
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (work_id <= 0) return -1;
+
+    char audio_path[DL_MAX_PATH] = "";
+    char audio_stem[256] = "";
+    char title_buf[256] = "";
+    if (track_title && track_title[0]) {
+        snprintf(title_buf, sizeof(title_buf), "%s", track_title);
+    }
+    if (track_index >= 0 && dl_get_local_track_path(work_id, track_index, audio_path, sizeof(audio_path)) == 0) {
+        const char *sl = strrchr(audio_path, '/');
+        stem_copy(sl ? sl + 1 : audio_path, audio_stem, sizeof(audio_stem));
+    }
+
+    char wdir[DL_MAX_PATH], tdir[DL_MAX_PATH], ldir[DL_MAX_PATH];
+    snprintf(wdir, sizeof(wdir), "%s/RJ%d", g_dl_root, work_id);
+    snprintf(tdir, sizeof(tdir), "%s/tracks", wdir);
+    snprintf(ldir, sizeof(ldir), "%s/lrc", wdir);
+
+    char t_stem[256] = "";
+    if (title_buf[0]) stem_copy(title_buf, t_stem, sizeof(t_stem));
+    const char *match_t = t_stem[0] ? t_stem : (title_buf[0] ? title_buf : NULL);
+
+    if (try_match_subtitle_dir(tdir, audio_stem, match_t, out) == 0) return 0;
+    if (try_match_subtitle_dir(ldir, audio_stem, match_t, out) == 0) return 0;
+    if (try_match_subtitle_dir(wdir, audio_stem, match_t, out) == 0) return 0;
+    return -1;
+}
+
 int dl_load_local_lrc(int work_id, int track_index, LyricList *out)
 {
     char lpath[DL_MAX_PATH];
@@ -2146,7 +2244,7 @@ int dl_load_local_lrc(int work_id, int track_index, LyricList *out)
 
     lrc_json_path(work_id, track_index, lpath, sizeof(lpath));
     raw = read_entire_file(lpath, &len);
-    if (!raw) return -1;
+    if (!raw) return dl_load_sidecar_subtitle(work_id, track_index, NULL, out);
 
     arr = cJSON_Parse((const char *)raw);
     free(raw);

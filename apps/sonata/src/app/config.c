@@ -338,9 +338,56 @@ void settings_load(void) {
     sound_publish();
 }
 
+/* ============================ queue.cfg (custom queue persistence) ============================ */
+void queue_save(void) {
+    int *q = NULL;
+    int cur = -1;
+    int n = engine_get_queue_all(&q, &cur);
+    if (n <= 0 || !q) { free(q); return; }
+    FILE *f = fopen("queue.cfg.tmp", "w");
+    if (!f) { free(q); return; }
+    for (int i = 0; i < n; i++) {
+        int s = q[i];
+        if (s < 0 || s >= g_nsongs) continue;
+        char key[560];
+        song_stable_key(&g_songs[s], key, sizeof(key));
+        fprintf(f, "%s\n", key);
+    }
+    free(q);
+    bi_file_commit(f, "queue.cfg.tmp", "queue.cfg");
+}
+
+int queue_load(int **out_songs) {
+    if (!out_songs) return 0;
+    *out_songs = NULL;
+    FILE *f = fopen("queue.cfg", "r");
+    if (!f) return 0;
+    int *arr = NULL, n = 0, cap = 0;
+    char line[600];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0]) continue;
+        int idx = browse_find_song_by_path(line);
+        if (idx < 0) continue;
+        if (n == cap) {
+            int ncap = cap ? cap * 2 : 64;
+            int *na = realloc(arr, (size_t)ncap * sizeof(int));
+            if (!na) break;
+            arr = na;
+            cap = ncap;
+        }
+        arr[n++] = idx;
+    }
+    fclose(f);
+    if (n <= 0) { free(arr); return 0; }
+    *out_songs = arr;
+    return n;
+}
+
 /* ============================ resume.cfg ============================ */
 void resume_save(void) {
     if (!sn.valid || sn.ended || sn.song < 0 || sn.song >= g_nsongs) return;
+    if (q_kind == 6) queue_save();
     FILE *f = fopen("resume.cfg.tmp", "w");
     if (!f) return;
     double pos = sn.dur > 0 && sn.elapsed > sn.dur - 3.0 ? 0.0 : sn.elapsed;      /* nearly finished: start that song over */

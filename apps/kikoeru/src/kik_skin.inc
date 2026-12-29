@@ -1699,8 +1699,8 @@ static int kk_draw_now(const PlatformStatus *st, const EngineSnap *sn) {
         draw_now_overlays(sn, g_st.accent, by, 36 + fw);
     }
     draw_now_topbar(st, sn);
-    draw_footer(sn->paused ? "A 播放  左右 ±10s  L1/R1 切轨  上 字幕模式  下 字幕语言  X 快捷  Y 循环  B 返回"
-                           : "A 暂停  左右 ±10s  L1/R1 切轨  上 字幕模式  下 字幕语言  X 快捷  Y 循环  B 返回");
+    draw_footer(sn->paused ? "A 播放  左右 ±10s  L2/R2 ±30s  L1/R1 切轨  上 字幕模式  下 字幕语言  X 快捷  Y 循环  B 返回"
+                           : "A 暂停  左右 ±10s  L2/R2 ±30s  L1/R1 切轨  上 字幕模式  下 字幕语言  X 快捷  Y 循环  B 返回");
     return 1;
 }
 

@@ -7,6 +7,7 @@
 #include "vplayer.h"
 #include "shader.h"
 #include "download.h"
+#include "cache_mgr.h"
 #include "http.h"
 
 #include <ctype.h>
@@ -836,7 +837,8 @@ typedef enum {
     MENU_SUB_EQ,
     MENU_SUB_BT,
     MENU_SUB_ROUTE,
-    MENU_SUB_POWER
+    MENU_SUB_POWER,
+    MENU_SUB_CACHE
 } MenuKind;
 
 typedef enum {
@@ -855,6 +857,7 @@ typedef enum {
     MI_POWER_SUB,
     MI_REFRESH,
     MI_SYNC_PROG,
+    MI_CACHE_SUB,
     MI_SERVER,
     MI_SWITCH_ACCT,
     MI_EXIT_APP,
@@ -879,7 +882,10 @@ typedef enum {
     MI_PWR_TUNE,
     MI_PWR_ECO,
     MI_PWR_DIM,
-    MI_PWR_SETTINGS_UI
+    MI_PWR_SETTINGS_UI,
+    /* Cache submenu */
+    MI_CACHE_CLEAR_POSTERS,
+    MI_CACHE_CLEAR_TEMPS
 } MenuItemId;
 
 typedef enum {
@@ -2225,6 +2231,44 @@ static void open_sub_menu(MenuKind kind, MenuKind parent) {
                            dim_opts, 2, bp_dim_is_active() ? 1 : 0);
         bu_menu_add_item(&g_menu, MI_PWR_SETTINGS_UI, 1,
                          bu_tr("打开 SettingsUI 电源", "Open SettingsUI Power"), ">");
+    } else if (kind == MENU_SUB_CACHE) {
+        bu_menu_init(&g_menu, bu_tr("缓存与存储管理", "Cache & Storage"));
+        JfConfig cfg;
+        auth_snapshot(&cfg, NULL, NULL);
+        JfCacheStats cs;
+        jf_cache_scan_stats("cache/posters", cfg.download_dir, &cs);
+        DlStats ds;
+        dl_get_stats(&ds);
+        int dl_busy = (ds.active_jobs > 0 || ds.queued_jobs > 0);
+
+        static char s_pbuf[64], s_obuf[64], s_tbuf[64], s_free[64];
+        char sz1[32], sz2[32], sz3[32], szf[32];
+        jf_cache_fmt_size(cs.poster_bytes, sz1, sizeof(sz1));
+        jf_cache_fmt_size(cs.offline_bytes, sz2, sizeof(sz2));
+        jf_cache_fmt_size(cs.temp_bytes, sz3, sizeof(sz3));
+        jf_cache_fmt_size(ds.free_bytes, szf, sizeof(szf));
+        snprintf(s_pbuf, sizeof(s_pbuf), "%s (%d)", sz1, cs.poster_files);
+        snprintf(s_obuf, sizeof(s_obuf), "%s (%d)", sz2, cs.offline_files);
+        snprintf(s_tbuf, sizeof(s_tbuf), "%s (%d)", sz3, cs.temp_files);
+        snprintf(s_free, sizeof(s_free), "%s", szf);
+
+        if (bu_menu_add_item(&g_menu, 0, 0, bu_tr("海报缓存", "Poster Cache"), s_pbuf) == 0 && g_menu.count > 0)
+            g_menu.items[g_menu.count - 1].disabled = 1;
+        if (bu_menu_add_item(&g_menu, 0, 0, bu_tr("离线视频", "Offline Videos"), s_obuf) == 0 && g_menu.count > 0)
+            g_menu.items[g_menu.count - 1].disabled = 1;
+        if (bu_menu_add_item(&g_menu, 0, 0, bu_tr("临时/残留文件", "Temp Files"), s_tbuf) == 0 && g_menu.count > 0)
+            g_menu.items[g_menu.count - 1].disabled = 1;
+        if (bu_menu_add_item(&g_menu, 0, 0, bu_tr("存储卡剩余", "Free Space"), s_free) == 0 && g_menu.count > 0)
+            g_menu.items[g_menu.count - 1].disabled = 1;
+
+        bu_menu_add_item(&g_menu, MI_CACHE_CLEAR_POSTERS, 1,
+                         bu_tr("清空海报缓存", "Clear Poster Cache"), sz1);
+        bu_menu_add_item(&g_menu, MI_CACHE_CLEAR_TEMPS, 1,
+                         bu_tr("清理临时/残留文件", "Clear Temp Files"),
+                         dl_busy ? bu_tr("下载中", "Busy") : sz3);
+        if (dl_busy && g_menu.count > 0)
+            g_menu.items[g_menu.count - 1].disabled = 1;
+        if (g_menu.count > 4) g_menu.selected = 4;
     }
     g_menu.open = 1;
 }
@@ -2292,6 +2336,7 @@ static void open_global_menu(void) {
                        lang_opts, 2, bu_lang_get() == BU_LANG_EN ? 1 : 0);
     bu_menu_add_item(&g_menu, MI_REFRESH, 1, bu_tr("刷新当前页面", "Refresh Page"), "");
     bu_menu_add_item(&g_menu, MI_SYNC_PROG, 1, bu_tr("同步离线进度", "Sync Progress"), "");
+    bu_menu_add_item(&g_menu, MI_CACHE_SUB, 1, bu_tr("缓存与存储管理", "Cache & Storage"), ">");
     if (g_cfg.server_count > 1) {
         char slbl[64];
         snprintf(slbl, sizeof(slbl), "%d/%d", g_cfg.active_server + 1, g_cfg.server_count);
@@ -2418,6 +2463,42 @@ static void handle_menu_activated(int id) {
         case MI_POWER_SUB:
             open_sub_menu(MENU_SUB_POWER, g_menu_kind);
             break;
+        case MI_CACHE_SUB:
+            open_sub_menu(MENU_SUB_CACHE, g_menu_kind);
+            break;
+        case MI_CACHE_CLEAR_POSTERS: {
+            uint64_t freed = 0;
+            poster_clear_all();
+            int n = jf_cache_clear_posters("cache/posters", &freed);
+            char sz[32], msg[96];
+            jf_cache_fmt_size(freed, sz, sizeof(sz));
+            snprintf(msg, sizeof(msg), bu_tr("已清理 %d 个海报缓存 (%s)", "Cleared %d posters (%s)"), n, sz);
+            show_toast_tone(msg, BU_TOAST_OK);
+            open_sub_menu(MENU_SUB_CACHE, g_menu_parent);
+            break;
+        }
+        case MI_CACHE_CLEAR_TEMPS: {
+            DlStats ds;
+            dl_get_stats(&ds);
+            if (ds.active_jobs > 0 || ds.queued_jobs > 0) {
+                show_toast_tone(bu_tr("下载任务进行中，暂不可清理临时文件", "Cannot clear temps while downloading"),
+                                BU_TOAST_WARN);
+                break;
+            }
+            JfConfig cfg;
+            auth_snapshot(&cfg, NULL, NULL);
+            uint64_t freed = 0;
+            int n = jf_cache_clear_temps(cfg.download_dir, &freed);
+            uint64_t pfreed = 0;
+            n += jf_cache_clear_temps("cache/posters", &pfreed);
+            freed += pfreed;
+            char sz[32], msg[96];
+            jf_cache_fmt_size(freed, sz, sizeof(sz));
+            snprintf(msg, sizeof(msg), bu_tr("已清理 %d 个临时文件 (%s)", "Cleared %d temp files (%s)"), n, sz);
+            show_toast_tone(msg, BU_TOAST_OK);
+            open_sub_menu(MENU_SUB_CACHE, g_menu_parent);
+            break;
+        }
         case MI_REFRESH:
             if (g_scr == SCR_FOLDER) {
                 load_current_folder();

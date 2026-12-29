@@ -116,8 +116,13 @@ void  engine_set_master_gain(float gain);     /* 0.0 .. 4.0 (soft-clipped > 1.0)
 void  engine_set_stop_after(int mode, const char *album_name); /* 0=off, 1=after track, 2=after album */
 int   engine_consume_sleep_stop(void);        /* returns 1 once when boundary sleep stop fired */
 
-/* U3: Queue inspection & direct jump */
+/* U3: Queue inspection, editing & direct jump */
 int   engine_get_queue(int *out_songs, int max, int *out_cur_idx);
+int   engine_get_queue_all(int **out_songs, int *out_cur_idx);
+int   engine_queue_insert_next(int song_idx);
+int   engine_queue_append(int song_idx);
+int   engine_queue_move(int from_idx, int to_idx);
+int   engine_queue_remove(int order_idx);
 void  engine_jump_queue(int order_idx);
 
 /* U7: ReplayGain loudness normalization */

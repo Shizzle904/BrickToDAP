@@ -32,6 +32,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 static inline const char *bt_codec_label(const BiBtCodecPreset *p) {
     if (!p) return "";
@@ -593,19 +594,33 @@ static int cmp_cover_disk_entry(const void *a, const void *b) {
     return 0;
 }
 
+static uint64_t cover_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
 static void cover_disk_cache_prune(int force) {
     static uint32_t s_prune_cnt = 0;
-    if (!force && (__atomic_add_fetch(&s_prune_cnt, 1, __ATOMIC_RELAXED) % 24u) != 0u) return;
+    static uint64_t s_last_prune_ms = 0;
+    uint64_t now_ms = cover_mono_ms();
+    if (!force) {
+        if ((__atomic_add_fetch(&s_prune_cnt, 1, __ATOMIC_RELAXED) % 24u) != 0u) return;
+        if (s_last_prune_ms != 0 && now_ms >= s_last_prune_ms && (now_ms - s_last_prune_ms) < 300000ULL) return;
+    }
+    s_last_prune_ms = now_ms;
 
     DIR *d = opendir("./cache/covers");
     if (!d) return;
-    CoverDiskEntry *ents = malloc(512 * sizeof(CoverDiskEntry));
-    int n = 0;
-    off_t total_sz = 0;
+    CoverDiskEntry *th_ents = malloc(512 * sizeof(CoverDiskEntry));
+    CoverDiskEntry *mn_ents = malloc(256 * sizeof(CoverDiskEntry));
+    int tn = 0, mn = 0;
+    off_t th_sz = 0, mn_sz = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] == '.') continue;
-        if (strstr(de->d_name, ".tmp.") != NULL || strcmp(de->d_name + strlen(de->d_name) - (strlen(de->d_name) >= 4 ? 4 : 0), ".tmp") == 0) {
+        size_t nlen = strlen(de->d_name);
+        if (strstr(de->d_name, ".tmp.") != NULL || (nlen >= 4 && strcmp(de->d_name + nlen - 4, ".tmp") == 0)) {
             if (force) {
                 char tp[192];
                 snprintf(tp, sizeof(tp), "./cache/covers/%.128s", de->d_name);
@@ -613,36 +628,172 @@ static void cover_disk_cache_prune(int force) {
             }
             continue;
         }
-        if (strstr(de->d_name, "_thumb.img") == NULL) continue;
+        int is_thumb = (strstr(de->d_name, "_thumb.img") != NULL);
+        int is_main  = (strstr(de->d_name, "_main.img") != NULL);
+        if (!is_thumb && !is_main) continue;
         char p[192];
         snprintf(p, sizeof(p), "./cache/covers/%.128s", de->d_name);
         struct stat st;
         if (stat(p, &st) == 0) {
-            total_sz += st.st_size;
-            if (ents && n < 512) {
-                snprintf(ents[n].name, sizeof(ents[n].name), "%.63s", de->d_name);
-                ents[n].mt = st.st_mtime;
-                ents[n].sz = st.st_size;
-                n++;
+            if (is_thumb) {
+                th_sz += st.st_size;
+                if (th_ents && tn < 512) {
+                    snprintf(th_ents[tn].name, sizeof(th_ents[tn].name), "%.63s", de->d_name);
+                    th_ents[tn].mt = st.st_mtime;
+                    th_ents[tn].sz = st.st_size;
+                    tn++;
+                }
+            } else {
+                mn_sz += st.st_size;
+                if (mn_ents && mn < 256) {
+                    snprintf(mn_ents[mn].name, sizeof(mn_ents[mn].name), "%.63s", de->d_name);
+                    mn_ents[mn].mt = st.st_mtime;
+                    mn_ents[mn].sz = st.st_size;
+                    mn++;
+                }
             }
         }
     }
     closedir(d);
 
-    const off_t max_bytes = 24LL * 1024LL * 1024LL;
-    if (ents && (n > 200 || total_sz > max_bytes)) {
-        qsort(ents, (size_t)n, sizeof(CoverDiskEntry), cmp_cover_disk_entry);
-        int i = 0;
-        while (i < n && ((n - i) > 160 || total_sz > (20LL * 1024LL * 1024LL))) {
+    const off_t th_max = 24LL * 1024LL * 1024LL, th_trim = 20LL * 1024LL * 1024LL;
+    if (th_ents && (tn > 200 || th_sz > th_max)) {
+        qsort(th_ents, (size_t)tn, sizeof(CoverDiskEntry), cmp_cover_disk_entry);
+        for (int i = 0; i < tn && ((tn - i) > 160 || th_sz > th_trim); i++) {
             char dp[192];
-            snprintf(dp, sizeof(dp), "./cache/covers/%.63s", ents[i].name);
-            if (unlink(dp) == 0) {
-                total_sz -= ents[i].sz;
-            }
-            i++;
+            snprintf(dp, sizeof(dp), "./cache/covers/%.63s", th_ents[i].name);
+            if (unlink(dp) == 0) th_sz -= th_ents[i].sz;
         }
     }
-    free(ents);
+    /* Main cover hysteresis: 16 MB / 80 files -> 12 MB / 60 files */
+    const off_t mn_max = 16LL * 1024LL * 1024LL, mn_trim = 12LL * 1024LL * 1024LL;
+    if (mn_ents && (mn > 80 || mn_sz > mn_max)) {
+        qsort(mn_ents, (size_t)mn, sizeof(CoverDiskEntry), cmp_cover_disk_entry);
+        for (int i = 0; i < mn && ((mn - i) > 60 || mn_sz > mn_trim); i++) {
+            char dp[192];
+            snprintf(dp, sizeof(dp), "./cache/covers/%.63s", mn_ents[i].name);
+            if (unlink(dp) == 0) mn_sz -= mn_ents[i].sz;
+        }
+    }
+    free(th_ents);
+    free(mn_ents);
+}
+
+#define KCM_MAGIC 0x314D434Bu /* "KCM1" compressed main cover */
+#define KCM_MAX_FILE_BYTES (384u * 1024u)
+
+static int cover_main_disk_read(int work_id, uint8_t **out_rgba, int *out_w, int *out_h, SDL_Color *out_accent) {
+    char p[128];
+    snprintf(p, sizeof(p), "./cache/covers/%d_main.img", work_id);
+    struct stat st;
+    if (stat(p, &st) != 0 || st.st_size <= 0 || (unsigned long)st.st_size > KCM_MAX_FILE_BYTES) return -1;
+    FILE *f = fopen(p, "rb");
+    if (!f) return -1;
+    uint8_t *buf = malloc((size_t)st.st_size);
+    if (!buf) { fclose(f); return -1; }
+    size_t nr = fread(buf, 1, (size_t)st.st_size, f);
+    fclose(f);
+    if (nr != (size_t)st.st_size) { free(buf); return -1; }
+
+    if (nr >= 20 && memcmp(buf, "KCM1", 4) == 0) {
+        uint32_t hdr[4]; /* w, h, zlen, accent_rgba */
+        memcpy(hdr, buf + 4, 16);
+        uint32_t iw = hdr[0], ih = hdr[1], zlen = hdr[2], acc = hdr[3];
+        if (iw == 0 || ih == 0 || iw > 400 || ih > 300 || 20u + zlen > nr) {
+            free(buf);
+            return -1;
+        }
+        size_t raw_bytes = (size_t)iw * (size_t)ih * 4u;
+        uint8_t *rgba = malloc(raw_bytes);
+        if (!rgba) { free(buf); return -1; }
+        uLongf dlen = (uLongf)raw_bytes;
+        if (uncompress(rgba, &dlen, buf + 20, (uLong)zlen) == Z_OK && dlen == (uLongf)raw_bytes) {
+            free(buf);
+            *out_rgba = rgba;
+            *out_w = (int)iw;
+            *out_h = (int)ih;
+            if (out_accent) {
+                out_accent->r = (uint8_t)(acc & 0xFFu);
+                out_accent->g = (uint8_t)((acc >> 8) & 0xFFu);
+                out_accent->b = (uint8_t)((acc >> 16) & 0xFFu);
+                out_accent->a = 255;
+            }
+            return 0;
+        }
+        free(rgba);
+        free(buf);
+        return -1;
+    }
+
+    /* Fallback: decode compact raw image bytes */
+    int iw = 0, ih = 0;
+    uint8_t *rgba = ui_decode_image_fit(buf, nr, 400, 300, &iw, &ih, out_accent);
+    free(buf);
+    if (!rgba) return -1;
+    *out_rgba = rgba;
+    *out_w = iw;
+    *out_h = ih;
+    return 0;
+}
+
+static void cover_main_disk_write(int work_id, const uint8_t *rgba, int w, int h,
+                                  SDL_Color accent, int queue_depth) {
+    static pthread_mutex_t s_mw_mu = PTHREAD_MUTEX_INITIALIZER;
+    static unsigned s_mw_session = 0;
+    static uint64_t s_mw_last_ms = 0;
+    static uint32_t s_mw_seq = 0;
+
+    if (!rgba || w <= 0 || h <= 0 || w > 400 || h > 300 || queue_depth > 2) return;
+    char dst[128];
+    snprintf(dst, sizeof(dst), "./cache/covers/%d_main.img", work_id);
+    /* Zero redundant rewrites: never overwrite or touch mtime if already cached */
+    if (access(dst, F_OK) == 0) return;
+
+    uint64_t now_ms = cover_mono_ms();
+    pthread_mutex_lock(&s_mw_mu);
+    if (s_mw_session >= 120u ||
+        (s_mw_last_ms != 0 && now_ms >= s_mw_last_ms && (now_ms - s_mw_last_ms) < 250ULL)) {
+        pthread_mutex_unlock(&s_mw_mu);
+        return;
+    }
+    s_mw_last_ms = now_ms;
+    pthread_mutex_unlock(&s_mw_mu);
+
+    size_t raw_bytes = (size_t)w * (size_t)h * 4u;
+    uLongf zbound = compressBound((uLong)raw_bytes);
+    uint8_t *zbuf = malloc((size_t)zbound);
+    if (!zbuf) return;
+    uLongf zlen = zbound;
+    int zrc = compress2(zbuf, &zlen, rgba, (uLong)raw_bytes, Z_BEST_SPEED);
+    if (zrc != Z_OK || 20u + (size_t)zlen > KCM_MAX_FILE_BYTES) {
+        free(zbuf);
+        return;
+    }
+
+    mkdir("./cache", 0755);
+    mkdir("./cache/covers", 0755);
+    uint32_t seq = __atomic_add_fetch(&s_mw_seq, 1, __ATOMIC_RELAXED);
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "./cache/covers/%d_main.tmp.%u", work_id, (unsigned)seq);
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        uint32_t acc = (uint32_t)accent.r | ((uint32_t)accent.g << 8) | ((uint32_t)accent.b << 16) | 0xFF000000u;
+        uint32_t hdr[4] = { (uint32_t)w, (uint32_t)h, (uint32_t)zlen, acc };
+        int ok = (fwrite("KCM1", 1, 4, f) == 4 &&
+                  fwrite(hdr, sizeof(uint32_t), 4, f) == 4 &&
+                  fwrite(zbuf, 1, (size_t)zlen, f) == (size_t)zlen &&
+                  fflush(f) == 0);
+        if (fclose(f) != 0) ok = 0;
+        if (ok && rename(tmp, dst) == 0) {
+            pthread_mutex_lock(&s_mw_mu);
+            s_mw_session++;
+            pthread_mutex_unlock(&s_mw_mu);
+            cover_disk_cache_prune(0);
+        } else {
+            unlink(tmp);
+        }
+    }
+    free(zbuf);
 }
 
 static void cover_disk_cache_write(int work_id, const uint8_t *data, size_t len) {
@@ -818,6 +969,7 @@ static void *cover_thread_fn(void *arg) {
         CoverReq req = g_cqueue[0];
         memmove(&g_cqueue[0], &g_cqueue[1], (size_t)(g_cq_count - 1) * sizeof(CoverReq));
         g_cq_count--;
+        int q_depth = g_cq_count;
         int already = cover_find_slot_locked(req.work_id, req.is_main);
         KikoeruClient local_cli = g_cover_cli;
         pthread_mutex_unlock(&g_cmu);
@@ -833,7 +985,18 @@ static void *cover_thread_fn(void *arg) {
         size_t raw_len = 0;
         const char *type = req.is_main ? "main" : "240x240";
         int from_net = 0;
+        uint8_t *rgba = NULL;
+        uint8_t *blur_rgba = NULL;
+        int iw = 0, ih = 0;
+        SDL_Color accent = COL_ACCENT;
+
         int rc = dl_read_local_cover(req.work_id, req.is_main, &raw, &raw_len);
+        if (rc != 0 && req.is_main) {
+            if (cover_main_disk_read(req.work_id, &rgba, &iw, &ih, &accent) == 0 && rgba) {
+                blur_rgba = ui_make_blur_rgba(rgba, iw, ih, 40);
+                rc = 0;
+            }
+        }
         if (rc != 0 && !req.is_main) {
             rc = cover_disk_cache_read(req.work_id, &raw, &raw_len);
         }
@@ -844,16 +1007,13 @@ static void *cover_thread_fn(void *arg) {
         if (from_net && !req.is_main && raw && raw_len > 0) {
             cover_disk_cache_write(req.work_id, raw, raw_len);
         }
-        uint8_t *rgba = NULL;
-        uint8_t *blur_rgba = NULL;
-        int iw = 0, ih = 0;
-        SDL_Color accent = COL_ACCENT;
-        if (rc == 0 && raw && raw_len > 0) {
+        if (!rgba && rc == 0 && raw && raw_len > 0) {
             /* Covers keep their own aspect (DLsite mains are 560x420, 4:3); layouts crop or
              * letterbox at draw time, so nothing is cut away here */
             rgba = req.is_main ? ui_decode_image_fit(raw, raw_len, 400, 300, &iw, &ih, &accent)
                                : ui_decode_image_fit(raw, raw_len, 200, 150, &iw, &ih, &accent);
             if (rgba && req.is_main) {
+                if (from_net) cover_main_disk_write(req.work_id, rgba, iw, ih, accent, q_depth);
                 blur_rgba = ui_make_blur_rgba(rgba, iw, ih, 40);
             }
         }
@@ -1814,10 +1974,12 @@ static void queue_seek_delta(double delta) {
 
 /* Two-column categorized menu modal */
 #define MENU_LEFT_ITEMS  7
-#define MENU_RIGHT_ITEMS 6
+#define MENU_RIGHT_ITEMS 7
 static int g_menu_open = 0;
 static int g_menu_col = 0; /* 0 = Audio/Content (Left), 1 = System/Hardware (Right) */
 static int g_menu_sel = 0;
+static BuKeyboard g_search_kbd = {0};
+static char g_local_filter[128] = "";
 
 /* Action / Confirmation modal */
 typedef enum {
@@ -1850,7 +2012,8 @@ typedef enum {
     ACT_FILTER_VA,
     ACT_JUMP_PAGE,
     ACT_LOCAL_SORT,
-    ACT_REFRESH_RANDOM
+    ACT_REFRESH_RANDOM,
+    ACT_SEARCH_WORKS
 } ModalAction;
 
 #define MODAL_MAX_ITEMS 10
@@ -1928,6 +2091,22 @@ static void refresh_local_cache(void) {
                    ? g_dl_jobs[g_dl_sel].job_id : 0;
 
     g_local_count = dl_list_works(g_local_works, LOCAL_WORKS_MAX);
+    if (g_local_filter[0] && g_local_count > 0) {
+        char qclean[128];
+        int rj_id = 0;
+        if (kikoeru_build_search_query(g_local_filter, qclean, sizeof(qclean), &rj_id) == 0) {
+            int w = 0;
+            for (int i = 0; i < g_local_count; i++) {
+                const WorkItem *wi = &g_local_works[i].work;
+                int hit = (rj_id > 0 && wi->id == rj_id) ||
+                          strcasestr(wi->title, qclean) != NULL ||
+                          strcasestr(wi->circle, qclean) != NULL ||
+                          strcasestr(wi->vas, qclean) != NULL;
+                if (hit) g_local_works[w++] = g_local_works[i];
+            }
+            g_local_count = w;
+        }
+    }
     if (g_local_count > 1) {
         if (g_local_sort == 1) qsort(g_local_works, (size_t)g_local_count, sizeof(DlWorkEntry), cmp_local_size);
         else if (g_local_sort == 2) qsort(g_local_works, (size_t)g_local_count, sizeof(DlWorkEntry), cmp_local_id);
@@ -2098,10 +2277,115 @@ static void modal_add(const char *label, ModalAction act, int danger) {
     g_modal_count++;
 }
 
+static void open_search_kbd(void) {
+    const char *init = (g_tab == UI_TAB_LOCAL) ? g_local_filter
+                     : (g_filter_kind == WORK_FILTER_SEARCH ? g_filter_id : "");
+    bu_kbd_init(&g_search_kbd, TR("搜索作品 (关键词/RJ/社团/声优)", "Search (Keyword/RJ/Circle/VA)"),
+                init, 96, 0);
+}
+
+static int btn_to_bp(int bt) {
+    switch (bt) {
+    case BT_UP:     return BP_BTN_UP;
+    case BT_DOWN:   return BP_BTN_DOWN;
+    case BT_LEFT:   return BP_BTN_LEFT;
+    case BT_RIGHT:  return BP_BTN_RIGHT;
+    case BT_A:      return BP_BTN_A;
+    case BT_B:      return BP_BTN_B;
+    case BT_X:      return BP_BTN_X;
+    case BT_Y:      return BP_BTN_Y;
+    case BT_L1:     return BP_BTN_L1;
+    case BT_R1:     return BP_BTN_R1;
+    case BT_START:  return BP_BTN_START;
+    case BT_SELECT: return BP_BTN_SELECT;
+    case BT_MENU:   return BP_BTN_MENU;
+    default:        return -1;
+    }
+}
+
+static void draw_search_kbd(const BuKeyboard *kbd) {
+    if (!kbd || !kbd->open) return;
+    static const char *KIKO_KBD_ROWS[3][4] = {
+        { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/" },
+        { "1234567890", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:+@" },
+        { "!@#$%^&*()", "~`-_=+[]{}", "\\|;:'\",.<>", "/?        " }
+    };
+    int page = (int)kbd->page;
+    if (page < 0 || page > 2) page = 0;
+
+    ui_fill(0, 0, WIN_W, WIN_H, g_st.modal_scrim);
+    int px = 52, py = 72, pw = WIN_W - 104, ph = WIN_H - 144;
+    ui_fill_round(px, py, pw, ph, 16, g_st.modal_bg);
+    ui_round_outline(px, py, pw, ph, 16, 2, g_st.focus_ring);
+
+    ui_draw_text(F_L, kbd->title, px + 28, py + 22, pw - 56, ALIGN_LEFT, g_st.text);
+
+    /* Input preview box */
+    int bx = px + 28, by = py + 76, bw = pw - 56, bh = 58;
+    ui_fill_round(bx, by, bw, bh, 10, g_st.bg);
+    ui_round_outline(bx, by, bw, bh, 10, 2, g_st.accent);
+    char disp[260];
+    if (kbd->mask_input) {
+        int n = kbd->len < 250 ? kbd->len : 250;
+        memset(disp, '*', (size_t)n);
+        disp[n] = '\0';
+    } else {
+        const char *src = kbd->buf;
+        while (*src && ui_text_width(F_M, src) + 24 > bw - 32) {
+            src++;
+            while (*src && (((unsigned char)*src) & 0xC0) == 0x80) src++;
+        }
+        if (src != kbd->buf) snprintf(disp, sizeof(disp), "...%s_", src);
+        else snprintf(disp, sizeof(disp), "%s_", src);
+    }
+    int fh_m = ui_font_height(F_M);
+    int fh_s = ui_font_height(F_S);
+    ui_draw_text(F_M, disp, bx + 16, by + (bh - fh_m) / 2, bw - 32, ALIGN_LEFT, g_st.text);
+
+    int key_w = (bw - 9 * 8) / 10;
+    int key_h = 68;
+    int gy = by + bh + 22;
+
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 10; c++) {
+            int kx = bx + c * (key_w + 8);
+            int ky = gy + r * (key_h + 10);
+            int sel = (kbd->cursor_row == r && kbd->cursor_col == c);
+            ui_fill_round(kx, ky, key_w, key_h, 8, sel ? g_st.accent : g_st.card);
+            if (!sel) ui_round_outline(kx, ky, key_w, key_h, 8, 1, g_st.card_border);
+            char ch_s[2] = { KIKO_KBD_ROWS[page][r][c], '\0' };
+            ui_draw_text(F_M, ch_s, kx + key_w / 2, ky + (key_h - fh_m) / 2, key_w,
+                         ALIGN_CENTER, sel ? g_st.bg : g_st.text);
+        }
+    }
+
+    const char *act_lbl[4] = {
+        TR("大小/符", "abc/ABC/#"),
+        TR("空格", "SPACE"),
+        TR("删除", "DEL"),
+        TR("确定(START)", "OK (START)")
+    };
+    static const int ACT_C0[4] = { 0, 3, 6, 8 };
+    static const int ACT_C1[4] = { 2, 5, 7, 9 };
+    int ry = gy + 4 * (key_h + 10);
+    for (int a = 0; a < 4; a++) {
+        int c0 = ACT_C0[a], c1 = ACT_C1[a];
+        int ax = bx + c0 * (key_w + 8);
+        int aw = (c1 - c0 + 1) * key_w + (c1 - c0) * 8;
+        int sel = (kbd->cursor_row == 4 && kbd->cursor_col >= c0 && kbd->cursor_col <= c1);
+        SDL_Color bg = sel ? g_st.accent : (a == 3 ? g_st.ok : g_st.card_sel);
+        SDL_Color fg = (sel || a == 3) ? g_st.bg : g_st.text;
+        ui_fill_round(ax, ry, aw, key_h, 8, bg);
+        ui_draw_text(F_S, act_lbl[a], ax + aw / 2, ry + (key_h - fh_s) / 2, aw,
+                     ALIGN_CENTER, fg);
+    }
+}
+
 static void open_online_work_modal(const WorkItem *w) {
     char sub[256], lbl[128];
     snprintf(sub, sizeof(sub), "RJ%d  ·  %.180s", w->id, w->title);
     modal_begin("作品操作", sub, w, -1, 0);
+    modal_add(TR("搜索作品 (关键词/RJ/社团/声优)", "Search Works (Keyword/RJ/Circle/VA)"), ACT_SEARCH_WORKS, 0);
     if (g_tab == UI_TAB_RANDOM && g_filter_kind == WORK_FILTER_NONE) {
         modal_add("换一批随机作品", ACT_REFRESH_RANDOM, 0);
     }
@@ -2135,6 +2419,7 @@ static void open_local_work_modal(const DlWorkEntry *e) {
     dl_fmt_bytes(e->total_bytes, sz, sizeof(sz));
     snprintf(sub, sizeof(sub), "RJ%d  ·  %d 轨  ·  %s", e->work.id, e->downloaded_tracks, sz);
     modal_begin("本地作品管理", sub, &e->work, -1, 0);
+    modal_add(TR("搜索本地作品", "Search Local Works"), ACT_SEARCH_WORKS, 0);
     modal_add("离线浏览 / 播放", ACT_OPEN_LOCAL_WORK, 0);
     snprintf(sort_lbl, sizeof(sort_lbl), "排序方式: %s  ›", local_sort_label(g_local_sort));
     modal_add(sort_lbl, ACT_LOCAL_SORT, 0);
@@ -2544,6 +2829,9 @@ static void execute_modal_action(ModalAction act) {
         next_random_seed();
         post_current_works();
         show_toast("正在换一批随机作品...");
+        break;
+    case ACT_SEARCH_WORKS:
+        open_search_kbd();
         break;
     }
 }
@@ -3556,6 +3844,10 @@ static void handle_press(int bt) {
                         show_toast(TR("重新连接服务器...", "Reconnecting..."));
                         api_post_login_works(target, g_page);
                     }
+                } else if (g_menu_sel == 6) {
+                    g_menu_open = 0;
+                    g_scr = SCR_WORKS;
+                    open_search_kbd();
                 }
             }
         }
@@ -3564,7 +3856,11 @@ static void handle_press(int bt) {
 
     if (g_scr == SCR_WORKS) {
         if (bt == BT_B) {
-            if (g_tab < UI_TAB_LOCAL && g_filter_kind != WORK_FILTER_NONE) {
+            if (g_tab == UI_TAB_LOCAL && g_local_filter[0]) {
+                g_local_filter[0] = '\0';
+                refresh_local_cache();
+                show_toast(TR("已清除本地搜索", "Local filter cleared"));
+            } else if (g_tab < UI_TAB_LOCAL && g_filter_kind != WORK_FILTER_NONE) {
                 g_filter_kind = WORK_FILTER_NONE;
                 g_filter_id[0] = '\0';
                 g_filter_label[0] = '\0';
@@ -3638,17 +3934,14 @@ static void handle_press(int bt) {
                 if (g_local_sel >= 0 && g_local_sel < g_local_count) {
                     open_local_work_modal(&g_local_works[g_local_sel]);
                 } else {
-                    dl_rescan();
-                    refresh_local_cache();
-                    show_toast("已重新扫描本地目录");
+                    open_search_kbd();
                 }
             } else {
                 if (g_works_sel >= 0 && g_works_sel < g_works.count) {
                     g_jump_page = g_page;
                     open_online_work_modal(&g_works.items[g_works_sel]);
                 } else {
-                    post_current_works();
-                    show_toast("正在刷新...");
+                    open_search_kbd();
                 }
             }
         } else if (bt == BT_Y) {
@@ -3878,10 +4171,10 @@ static void handle_press(int bt) {
             engine_next();
         } else if (bt == BT_L2) {
             g_resume_prompt_active = 0;
-            queue_seek_delta(-60.0);
+            queue_seek_delta(-30.0);
         } else if (bt == BT_R2) {
             g_resume_prompt_active = 0;
-            queue_seek_delta(60.0);
+            queue_seek_delta(30.0);
         }
     }
 }
@@ -5163,7 +5456,7 @@ static void draw_now(const PlatformStatus *st, const EngineSnap *sn) {
 
     draw_now_overlays(sn, accent, bar_y, thumb_x);
 
-    draw_footer("A 暂停  左右 ±10s  L1/R1 切轨  X 快捷设置  Y 循环模式  SELECT 暗屏  B 返回");
+    draw_footer("A 暂停  左右 ±10s  L2/R2 ±30s  L1/R1 切轨  X 快捷  Y 循环  SELECT 暗屏  B 返回");
 }
 
 static void fmt_rate_khz(int rate, char *buf, size_t sz) {
@@ -5530,10 +5823,11 @@ static void draw_menu_overlay(void) {
         hw_item,
         theme_item,
         lang_item,
-        g_scr == SCR_NOW ? TR("返回作品列表", "Back to Works") : TR("重新登录服务器", "Reconnect Server")
+        g_scr == SCR_NOW ? TR("返回作品列表", "Back to Works") : TR("重新登录服务器", "Reconnect Server"),
+        TR("搜索作品 (关键词/RJ)", "Search Works")
     };
-    int r_accent[MENU_RIGHT_ITEMS] = { sound_ovr()->mask != 0, ust.bt_connected, 0, 0, 0, 0 };
-    int r_danger[MENU_RIGHT_ITEMS] = { 0, 0, 0, 0, 0, 0 };
+    int r_accent[MENU_RIGHT_ITEMS] = { sound_ovr()->mask != 0, ust.bt_connected, 0, 0, 0, 0, g_filter_kind == WORK_FILTER_SEARCH || g_local_filter[0] != '\0' };
+    int r_danger[MENU_RIGHT_ITEMS] = { 0, 0, 0, 0, 0, 0, 0 };
 
     for (int i = 0; i < MENU_RIGHT_ITEMS; i++) {
         int iy = list_y + i * 54;
@@ -6118,6 +6412,37 @@ int main(int argc, char **argv) {
             Button b = btns[bi];
             if (b == BT_QUIT) {
                 g_want_quit = 1;
+            } else if (g_search_kbd.open) {
+                int bp = btn_to_bp(b);
+                if (bp >= 0) {
+                    int is_dir = (b == BT_UP || b == BT_DOWN || b == BT_LEFT || b == BT_RIGHT);
+                    BpInputEvent kev = { .kind = is_dir ? BP_EV_DIR_PRESS : BP_EV_PRESS, .btn = (BpButton)bp, .value = 1 };
+                    BuKbdResult kr = bu_kbd_handle_input(&g_search_kbd, &kev);
+                    if (kr == BU_KBD_RES_SUBMITTED) {
+                        char qclean[128];
+                        int rj_id = 0;
+                        if (g_tab == UI_TAB_LOCAL) {
+                            snprintf(g_local_filter, sizeof(g_local_filter), "%s", g_search_kbd.buf);
+                            refresh_local_cache();
+                            show_toast(g_local_filter[0] ? TR("已过滤本地作品", "Local filter applied")
+                                                         : TR("已清除本地搜索", "Local filter cleared"));
+                        } else if (kikoeru_build_search_query(g_search_kbd.buf, qclean, sizeof(qclean), &rj_id) == 0) {
+                            g_filter_kind = WORK_FILTER_SEARCH;
+                            snprintf(g_filter_id, sizeof(g_filter_id), "%s", qclean);
+                            snprintf(g_filter_label, sizeof(g_filter_label), "搜索: %.96s", qclean);
+                            g_page = 1;
+                            g_works_nav_tail = 0;
+                            post_current_works();
+                        } else {
+                            g_filter_kind = WORK_FILTER_NONE;
+                            g_filter_id[0] = '\0';
+                            g_filter_label[0] = '\0';
+                            g_page = 1;
+                            post_current_works();
+                        }
+                    }
+                    g_ui_dirty = 1;
+                }
             } else if (b == BT_UP || b == BT_DOWN || b == BT_LEFT || b == BT_RIGHT) {
                 handle_dir(b);
                 g_ui_dirty = 1;
@@ -6300,6 +6625,21 @@ int main(int argc, char **argv) {
             } else {
                 g_ui_dirty = 1;
                 kikoeru_lyric_list_free(&g_now_lrc);
+                if (l_list.count == 0) {
+                    LyricList sc_ll = {0};
+                    const char *ttitle = NULL;
+                    EngineSnap sn_l;
+                    engine_snapshot(&sn_l);
+                    if (sn_l.valid && sn_l.track_idx >= 0 && sn_l.track_idx < g_queue_n && g_queue) {
+                        ttitle = g_queue[sn_l.track_idx].title;
+                    }
+                    if (dl_load_sidecar_subtitle(l_wid, l_tidx, ttitle, &sc_ll) == 0 && sc_ll.count > 0) {
+                        kikoeru_lyric_list_free(&l_list);
+                        l_list = sc_ll;
+                    } else {
+                        kikoeru_lyric_list_free(&sc_ll);
+                    }
+                }
                 g_now_lrc = l_list;
                 g_now_lrc_wid = l_wid;
                 g_now_lrc_tidx = l_tidx;
@@ -6452,7 +6792,10 @@ int main(int argc, char **argv) {
             if (sn.work_id != g_now_lrc_wid || sn.api_track_index != g_now_lrc_tidx) {
                 kikoeru_lyric_list_free(&g_now_lrc);
                 LyricList local_ll = {0};
-                if (dl_load_local_lrc(sn.work_id, sn.api_track_index, &local_ll) == 0) {
+                const char *ttitle = (sn.track_idx >= 0 && sn.track_idx < g_queue_n && g_queue)
+                                     ? g_queue[sn.track_idx].title : NULL;
+                if (dl_load_local_lrc(sn.work_id, sn.api_track_index, &local_ll) == 0 ||
+                    dl_load_sidecar_subtitle(sn.work_id, sn.api_track_index, ttitle, &local_ll) == 0) {
                     g_now_lrc = local_ll;
                     g_now_lrc_wid = sn.work_id;
                     g_now_lrc_tidx = sn.api_track_index;
@@ -6622,6 +6965,7 @@ int main(int argc, char **argv) {
             if (g_qpick_open) draw_qpick_overlay(&sn);
             scr_sound_draw();
             if (opt_popup_is_open()) opt_popup_draw();
+            if (g_search_kbd.open) draw_search_kbd(&g_search_kbd);
             if (g_scr != SCR_NOW && platform_is_dim_mode()) {
                 int alpha = platform_dim_overlay_alpha();
                 if (alpha > 0) ui_fill(0, 0, WIN_W, WIN_H, (SDL_Color){ 0, 0, 0, (uint8_t)alpha });

@@ -572,15 +572,18 @@ void draw_menu(void) {
     }
 
     if (queue_open) {
+        extern int g_queue_reorder;
         int vis = 9;
         int rows = g_qbuf_n > 0 ? (g_qbuf_n < vis ? g_qbuf_n : vis) : 1;
-        int bw = S(780), bh = S(116) + rows * S(52), bx = (W - bw) / 2, by = (H - bh) / 2;
+        int bw = S(820), bh = S(116) + rows * S(52), bx = (W - bw) / 2, by = (H - bh) / 2;
         fill_round(bx, by, bw, bh, S(st.panel_radius), st.modal_bg.r, st.modal_bg.g, st.modal_bg.b, 250);
         draw_round_outline(bx, by, bw, bh, S(st.panel_radius), S(2), st.focus_ring.r, st.focus_ring.g, st.focus_ring.b, 240);
-        char qhdr[96];
-        snprintf(qhdr, sizeof(qhdr), TR("当前播放队列 (%d / %d)", "Play Queue (%d / %d)"),
+        char qhdr[120];
+        snprintf(qhdr, sizeof(qhdr),
+                 g_queue_reorder ? TR("播放队列 (%d / %d) · 重排中", "Play Queue (%d / %d) · Reorder")
+                                 : TR("当前播放队列 (%d / %d)", "Play Queue (%d / %d)"),
                  g_qbuf_cur >= 0 ? g_qbuf_cur + 1 : 0, g_qbuf_n);
-        draw_text_vcenter(F_L, qhdr, bx + S(28), by + S(8), S(52), bw - S(56), 0, WHITE);
+        draw_text_vcenter(F_L, qhdr, bx + S(28), by + S(8), S(52), bw - S(56), 0, g_queue_reorder ? ACCENT : WHITE);
         if (g_qbuf_n <= 0) {
             draw_text_vcenter(F_M, TR("当前队列为空", "Queue is empty"), W / 2, by + S(66), S(52), bw - S(40), 1, GRAY);
         } else {
@@ -591,12 +594,16 @@ void draw_menu(void) {
                 int sg_idx = g_qbuf[i];
                 int is_cur = (i == g_qbuf_cur);
                 int sel = (i == queue_sel);
-                SDL_Color bgc = sel ? st.card_sel : st.card;
+                SDL_Color bgc = (sel && g_queue_reorder) ? st.pill_bg : (sel ? st.card_sel : st.card);
                 draw_card_box(bx + S(20), y + S(2), bw - S(46), S(46), S(9), sel,
-                              bgc.r, bgc.g, bgc.b, st.focus_ring.r, st.focus_ring.g, st.focus_ring.b);
-                char lb[220];
+                              bgc.r, bgc.g, bgc.b,
+                              (sel && g_queue_reorder) ? st.accent.r : st.focus_ring.r,
+                              (sel && g_queue_reorder) ? st.accent.g : st.focus_ring.g,
+                              (sel && g_queue_reorder) ? st.accent.b : st.focus_ring.b);
+                char lb[240];
                 if (sg_idx >= 0 && sg_idx < g_nsongs) {
-                    snprintf(lb, sizeof(lb), "%s%d. %s%s%s",
+                    snprintf(lb, sizeof(lb), "%s%s%d. %s%s%s",
+                             (sel && g_queue_reorder) ? "\xE2\x86\x95 " : "",
                              is_cur ? "\xE2\x96\xB6 " : "", i + 1, g_songs[sg_idx].title,
                              g_songs[sg_idx].artist[0] ? "  \xC2\xB7  " : "", g_songs[sg_idx].artist);
                 } else {
@@ -606,7 +613,11 @@ void draw_menu(void) {
             }
             draw_scrollbar(bx + bw - S(14), by + S(68), rows * S(52) - S(6), (float)queue_top, vis, g_qbuf_n);
         }
-        draw_text_vcenter(F_S, TR("上下/L1R1 浏览   A 立即跳播   B 关闭", "Up/Down/L1R1 Scroll   A Jump   B Close"),
+        draw_text_vcenter(F_S,
+                          g_queue_reorder
+                              ? TR("上下 移动曲目   X / A 完成重排   B 关闭", "Up/Down Move   X/A Done   B Close")
+                              : TR("A 跳播   X 重排   Y 存为歌单   L2 移除   L1/R1 翻页   B 关闭",
+                                   "A Jump   X Reorder   Y Save List   L2 Remove   L1/R1 Page   B Close"),
                           W / 2, by + bh - S(42), S(34), bw - S(40), 1, DIM);
         return;
     }
@@ -899,19 +910,54 @@ static void pick_press(int bt) {
     if (pick_sel >= pick_top + 8) pick_top = pick_sel - 7;
 }
 
-static void queue_open_modal(void) {
-    int total = engine_get_queue(NULL, 0, &g_qbuf_cur);
+int g_queue_reorder = 0;
+
+static void queue_reload_buf(void) {
     free(g_qbuf);
     g_qbuf = NULL;
-    g_qbuf_n = 0;
-    if (total > 0) {
-        int cap = total > 2000 ? 2000 : total;
-        g_qbuf = malloc((size_t)cap * sizeof(int));
-        if (g_qbuf) {
-            int got = engine_get_queue(g_qbuf, cap, &g_qbuf_cur);
-            g_qbuf_n = got < cap ? got : cap;
-        }
+    g_qbuf_n = engine_get_queue_all(&g_qbuf, &g_qbuf_cur);
+    if (g_qbuf_n <= 0) {
+        queue_sel = 0;
+        queue_top = 0;
+    } else if (queue_sel >= g_qbuf_n) {
+        queue_sel = g_qbuf_n - 1;
     }
+}
+
+static void queue_save_as_playlist(void) {
+    if (g_qbuf_n <= 0 || !g_qbuf) return;
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char base[48], name[64];
+    snprintf(base, sizeof(base), "%s %02d-%02d %02d:%02d",
+             TR("队列", "Queue"), tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
+    snprintf(name, sizeof(name), "%s", base);
+    for (int suf = 2; suf < 50; suf++) {
+        int dup = 0;
+        for (int i = 0; i < npl; i++) if (strcmp(pls[i].name, name) == 0) { dup = 1; break; }
+        if (!dup) break;
+        snprintf(name, sizeof(name), "%s (%d)", base, suf);
+    }
+    int pi = pl_new(name);
+    if (pi < 0) { ui_toast(TR("创建歌单失败", "Failed to create playlist")); return; }
+    int added = 0;
+    for (int i = 0; i < g_qbuf_n; i++) {
+        int s = g_qbuf[i];
+        if (s < 0 || s >= g_nsongs) continue;
+        char skey[560];
+        song_stable_key(&g_songs[s], skey, sizeof(skey));
+        if (pl_add_path(pi, skey) > 0) added++;
+    }
+    pl_save();
+    char msg[128];
+    snprintf(msg, sizeof(msg), TR("已存为「%s」(%d 首)", "Saved \"%s\" (%d tracks)"), name, added);
+    ui_toast(msg);
+}
+
+static void queue_open_modal(void) {
+    g_queue_reorder = 0;
+    queue_reload_buf();
     queue_sel = (g_qbuf_cur >= 0 && g_qbuf_cur < g_qbuf_n) ? g_qbuf_cur : 0;
     queue_top = queue_sel > 4 ? queue_sel - 4 : 0;
     if (g_qbuf_n > 9 && queue_top > g_qbuf_n - 9) queue_top = g_qbuf_n - 9;
@@ -922,13 +968,53 @@ static void queue_open_modal(void) {
 static void queue_press(int bt) {
     int vis = 9;
     switch (bt) {
-    case BT_UP:   if (g_qbuf_n > 0) queue_sel = queue_sel > 0 ? queue_sel - 1 : g_qbuf_n - 1; break;
-    case BT_DOWN: if (g_qbuf_n > 0) queue_sel = queue_sel < g_qbuf_n - 1 ? queue_sel + 1 : 0; break;
-    case BT_L1:   queue_sel -= vis; if (queue_sel < 0) queue_sel = 0; break;
-    case BT_R1:   queue_sel += vis; if (queue_sel >= g_qbuf_n) queue_sel = g_qbuf_n > 0 ? g_qbuf_n - 1 : 0; break;
-    case BT_B: case BT_MENU: queue_open = 0; break;
+    case BT_UP:
+        if (g_qbuf_n > 0) {
+            if (g_queue_reorder && queue_sel > 0) {
+                if (engine_queue_move(queue_sel, queue_sel - 1) == 0) {
+                    queue_sel--;
+                    q_kind = 6;
+                    queue_reload_buf();
+                    queue_save();
+                }
+            } else if (!g_queue_reorder) {
+                queue_sel = queue_sel > 0 ? queue_sel - 1 : g_qbuf_n - 1;
+            }
+        }
+        break;
+    case BT_DOWN:
+        if (g_qbuf_n > 0) {
+            if (g_queue_reorder && queue_sel + 1 < g_qbuf_n) {
+                if (engine_queue_move(queue_sel, queue_sel + 1) == 0) {
+                    queue_sel++;
+                    q_kind = 6;
+                    queue_reload_buf();
+                    queue_save();
+                }
+            } else if (!g_queue_reorder) {
+                queue_sel = queue_sel < g_qbuf_n - 1 ? queue_sel + 1 : 0;
+            }
+        }
+        break;
+    case BT_L1:   if (!g_queue_reorder) { queue_sel -= vis; if (queue_sel < 0) queue_sel = 0; } break;
+    case BT_R1:   if (!g_queue_reorder) { queue_sel += vis; if (queue_sel >= g_qbuf_n) queue_sel = g_qbuf_n > 0 ? g_qbuf_n - 1 : 0; } break;
+    case BT_X:    if (g_qbuf_n > 1) g_queue_reorder = !g_queue_reorder; break;
+    case BT_Y:    if (!g_queue_reorder) queue_save_as_playlist(); break;
+    case BT_L2:
+    case BT_SELECT:
+        if (!g_queue_reorder && g_qbuf_n > 0 && queue_sel >= 0 && queue_sel < g_qbuf_n) {
+            if (engine_queue_remove(queue_sel) == 0) {
+                q_kind = 6;
+                queue_reload_buf();
+                queue_save();
+            }
+        }
+        break;
+    case BT_B: case BT_MENU: g_queue_reorder = 0; queue_open = 0; break;
     case BT_A:
-        if (g_qbuf_n > 0 && queue_sel >= 0 && queue_sel < g_qbuf_n) {
+        if (g_queue_reorder) {
+            g_queue_reorder = 0;
+        } else if (g_qbuf_n > 0 && queue_sel >= 0 && queue_sel < g_qbuf_n) {
             pending_song = g_qbuf[queue_sel];
             sonata_jump_queue(queue_sel);
             queue_open = 0;

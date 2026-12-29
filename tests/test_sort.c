@@ -134,8 +134,39 @@ static void test_cache(void) {
     unlink(a); unlink(b); unlink(cache); rmdir(dir);
 }
 
+static void test_cjk_bucket(void) {
+    CHECK(browse_letter_bucket("hello") == 'H');
+    CHECK(browse_letter_bucket("  \"World\"") == 'W');
+    CHECK(browse_letter_bucket("123 Track") == '#');
+    CHECK(browse_letter_bucket("ＡＢＣ") == 'A');          /* full-width Latin */
+    CHECK(browse_letter_bucket("爱如潮水") == 'A');        /* Simplified Hanzi */
+    CHECK(browse_letter_bucket("《周杰伦》") == 'Z');      /* leading CJK punct + Hanzi */
+    CHECK(browse_letter_bucket("張學友") == 'Z');          /* Traditional Hanzi */
+    CHECK(browse_letter_bucket("陳奕迅") == 'C');          /* Traditional Hanzi */
+    CHECK(browse_letter_bucket("あいうえお") == 'A');      /* Hiragana */
+    CHECK(browse_letter_bucket("カタカナ") == 'K');        /* Katakana */
+    CHECK(browse_letter_bucket("ｻﾝﾌﾟﾙ") == 'S');           /* Half-width katakana */
+
+    g_nsongs = 4;
+    g_songs = malloc(4 * sizeof(Song));
+    song(0, "/m/1.mp3", "周杰伦", "Z", "A", 1);
+    song(1, "/m/2.mp3", "Alpha", "A", "A", 2);
+    song(2, "/m/3.mp3", "01 Intro", "0", "A", 3);
+    song(3, "/m/4.mp3", "爱", "A", "A", 4);
+    browse_build();
+    browse_set_sort(SORT_LIST_SONGS, SORT_NAME, 0);
+    browse_apply_sort(SORT_LIST_SONGS);
+    CHECK(browse_letter_bucket(g_songs[g_sorted[0]].title) == '#');
+    CHECK(browse_letter_bucket(g_songs[g_sorted[1]].title) == 'A');
+    CHECK(browse_letter_bucket(g_songs[g_sorted[2]].title) == 'A');
+    CHECK(browse_letter_bucket(g_songs[g_sorted[3]].title) == 'Z');
+    browse_free();
+    free(g_songs); g_songs = NULL; g_nsongs = 0;
+}
+
 int main(void) {
     test_browse();
+    test_cjk_bucket();
     test_cache();
     printf(fails ? "test_sort: %d FAILED\n" : "test_sort: OK\n", fails);
     return fails != 0;
