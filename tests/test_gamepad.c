@@ -1,7 +1,6 @@
 /* Host-side unit tests for BrickGamepad core modules (zero BT/SDL hardware required). */
 #define _GNU_SOURCE
 #include "bt_hid.h"
-#include "bt_rssi.h"
 #include "cfg.h"
 #include "hid_desc.h"
 #include "pad_input.h"
@@ -81,10 +80,6 @@ static void test_gamepad_mapper(void) {
             assert(pad_mapper_encode(&m, &cfg, &r, out) >= 1);
             assert(out[0].data[1] == (1u << i) && out[0].data[2] == 0);
         }
-        const uint8_t ev[10] = { 0x04, 0x0E, 7, 1, 0x05, 0x14, 0, 0x2A, 0x00, 0xF6 };
-        int db = 0;
-        assert(bt_rssi_parse(ev, sizeof(ev), 0x2A, &db) == 0 && db == -10);
-        assert(bt_rssi_parse(ev, sizeof(ev), 0x2B, &db) != 0 && bt_rssi_parse(ev, 9, 0x2A, &db) != 0);
     }
     cfg.layout = PAD_LAYOUT_NINTENDO;
     raw.fn_on = 0;

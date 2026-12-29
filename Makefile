@@ -153,7 +153,7 @@ host-tests:
 		-DBRICK_GAMEPAD_NO_HW_INPUT -DBRICK_GAMEPAD_MOCK_BT \
 		-Iapps/gamepad/src -Ilibs/brick_platform/include \
 		tests/test_gamepad.c apps/gamepad/src/hid_desc.c apps/gamepad/src/pad_mapper.c \
-		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/bt_rssi.c apps/gamepad/src/cfg.c \
+		apps/gamepad/src/pad_input.c apps/gamepad/src/bt_hid.c apps/gamepad/src/cfg.c \
 		-o $(OUT_DIR)/tests/test_gamepad
 	@$(OUT_DIR)/tests/test_gamepad
 	@echo "[HOST_CC] tests/test_gamepad_app.c -> $(OUT_DIR)/tests/test_gamepad_app"

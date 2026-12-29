@@ -17,16 +17,6 @@ static int draw_badge(int x, int y, const char *text, int active) {
     return x + w + 10;
 }
 
-static int s_sig_known, s_sig_db;
-
-int pad_ui_set_signal(int known, int db) {
-    if (!known) db = 0;
-    int changed = known != s_sig_known || db != s_sig_db;
-    s_sig_known = known;
-    s_sig_db = db;
-    return changed;
-}
-
 const char *pad_ui_mode_label(const PadCfg *cfg) {
     if (!cfg) return "HID";
     if (cfg->mode == PAD_MODE_MEDIA)    return bu_tr("媒体遥控", "Media");
@@ -289,14 +279,9 @@ void pad_ui_draw_connected(const BtHidStatus *st, const PadCfg *cfg,
              bu_lang_get() == BU_LANG_ZH ? "已连接 · %s" : "Connected: %s", hname);
     bu_draw_text(BU_FONT_L, head, 48, 86, 580, BU_ALIGN_LEFT, text);
 
-    char tx_txt[64];
-    int tl = snprintf(tx_txt, sizeof(tx_txt),
-                      bu_lang_get() == BU_LANG_ZH ? "报文 %u" : "TX %u", (unsigned)st->tx_reports);
-    /* 0 means "within the preferred range", which covers most distances: say nothing then */
-    if (s_sig_known && s_sig_db < 0) {
-        snprintf(tx_txt + tl, sizeof(tx_txt) - (size_t)tl,
-                 bu_lang_get() == BU_LANG_ZH ? "   信号偏弱 %d dB" : "   Weak signal %d dB", s_sig_db);
-    }
+    char tx_txt[48];
+    snprintf(tx_txt, sizeof(tx_txt),
+             bu_lang_get() == BU_LANG_ZH ? "报文 %u" : "TX %u", (unsigned)st->tx_reports);
     bu_draw_text(BU_FONT_XS, tx_txt, 640, 96, 336, BU_ALIGN_RIGHT, sub);
 
     /* Status pills */
