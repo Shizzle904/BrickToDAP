@@ -269,6 +269,9 @@ int main(int argc, char **argv) {
     signal(SIGBUS, on_crash_sig);  signal(SIGFPE, on_crash_sig);
 
     dbg = getenv("MP_DEBUG") != NULL || access("debug", F_OK) == 0;
+    /* The device's SDL prints every input node it sees to stdout, each line a synchronous SD write.
+     * Our own messages go to stderr. */
+    if (!dbg && !freopen("/dev/null", "w", stdout)) fprintf(stderr, "cannot silence stdout\n");
     startup_trace_begin();
     lib_init();
     load_buttons();
