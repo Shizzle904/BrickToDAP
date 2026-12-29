@@ -961,31 +961,34 @@ int main(int argc, char **argv) {
             }
 
             if (all_apps_open) {
+                const int all_n = app_count + 1; /* installed apps, then the built-in USB Music */
                 if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_Y) {
                     hc_editor_open(&card_ed);
                     dirty = 1;
                     continue;
                 }
-                if (ev->kind == BP_EV_DIR_PRESS && app_count > 0) {
+                if (ev->kind == BP_EV_DIR_PRESS) {
                     int cols = all_apps_cols();
                     if (cols == 1) {
-                        if (ev->btn == BP_BTN_UP)   all_apps_sel = (all_apps_sel - 1 + app_count) % app_count;
-                        if (ev->btn == BP_BTN_DOWN) all_apps_sel = (all_apps_sel + 1) % app_count;
+                        if (ev->btn == BP_BTN_UP)   all_apps_sel = (all_apps_sel - 1 + all_n) % all_n;
+                        if (ev->btn == BP_BTN_DOWN) all_apps_sel = (all_apps_sel + 1) % all_n;
                     } else {
                         /* Grid, row-major: up/down move a row, left/right a column */
                         if (ev->btn == BP_BTN_UP && all_apps_sel - 2 >= 0) all_apps_sel -= 2;
-                        else if (ev->btn == BP_BTN_DOWN && all_apps_sel + 2 < app_count) all_apps_sel += 2;
-                        else if (ev->btn == BP_BTN_DOWN && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count &&
-                                 all_apps_sel + 2 >= app_count) all_apps_sel += 1;
+                        else if (ev->btn == BP_BTN_DOWN && all_apps_sel + 2 < all_n) all_apps_sel += 2;
+                        else if (ev->btn == BP_BTN_DOWN && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < all_n &&
+                                 all_apps_sel + 2 >= all_n) all_apps_sel += 1;
                         else if (ev->btn == BP_BTN_LEFT && (all_apps_sel % 2) == 1) all_apps_sel -= 1;
-                        else if (ev->btn == BP_BTN_RIGHT && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count)
+                        else if (ev->btn == BP_BTN_RIGHT && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < all_n)
                             all_apps_sel += 1;
                     }
                     dirty = 1;
                 } else if (ev->kind == BP_EV_PRESS) {
                     if (ev->btn == BP_BTN_B || ev->btn == BP_BTN_MENU) {
                         all_apps_open = 0;
-                    } else if (ev->btn == BP_BTN_A && app_count > 0) {
+                    } else if (ev->btn == BP_BTN_A && all_apps_sel >= app_count) {
+                        toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
+                    } else if (ev->btn == BP_BTN_A) {
                         wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_app(&apps[all_apps_sel], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
@@ -1130,18 +1133,19 @@ int main(int argc, char **argv) {
                 if (hc_editor_input(&card_ed, &rep, apps, app_count)) {
                     hc_build(home_cards, apps, app_count);
                 }
-            } else if (all_apps_open && app_count > 0) {
+            } else if (all_apps_open) {
+                const int all_n = app_count + 1;
                 int cols = all_apps_cols();
                 if (cols == 1) {
-                    if (rep.btn == BP_BTN_UP)   all_apps_sel = (all_apps_sel - 1 + app_count) % app_count;
-                    if (rep.btn == BP_BTN_DOWN) all_apps_sel = (all_apps_sel + 1) % app_count;
+                    if (rep.btn == BP_BTN_UP)   all_apps_sel = (all_apps_sel - 1 + all_n) % all_n;
+                    if (rep.btn == BP_BTN_DOWN) all_apps_sel = (all_apps_sel + 1) % all_n;
                 } else {
                     if (rep.btn == BP_BTN_UP && all_apps_sel - 2 >= 0) all_apps_sel -= 2;
-                    else if (rep.btn == BP_BTN_DOWN && all_apps_sel + 2 < app_count) all_apps_sel += 2;
-                    else if (rep.btn == BP_BTN_DOWN && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count &&
-                             all_apps_sel + 2 >= app_count) all_apps_sel += 1;
+                    else if (rep.btn == BP_BTN_DOWN && all_apps_sel + 2 < all_n) all_apps_sel += 2;
+                    else if (rep.btn == BP_BTN_DOWN && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < all_n &&
+                             all_apps_sel + 2 >= all_n) all_apps_sel += 1;
                     else if (rep.btn == BP_BTN_LEFT && (all_apps_sel % 2) == 1) all_apps_sel -= 1;
-                    else if (rep.btn == BP_BTN_RIGHT && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < app_count)
+                    else if (rep.btn == BP_BTN_RIGHT && (all_apps_sel % 2) == 0 && all_apps_sel + 1 < all_n)
                         all_apps_sel += 1;
                 }
             } else {
@@ -1318,17 +1322,20 @@ int main(int argc, char **argv) {
 
             int cols = all_apps_cols();
             int first_row = all_apps_first_row(all_apps_sel);
-            for (int i = first_row * cols; i < app_count && (i / cols - first_row) < AA_ROWS; i++) {
+            for (int i = first_row * cols; i <= app_count && (i / cols - first_row) < AA_ROWS; i++) {
                 SDL_Rect cell = all_apps_cell(i, first_row);
                 int ax = cell.x, ay = cell.y, cell_w = cell.w;
                 int sel = (i == all_apps_sel);
                 bu_fill_round_rect(ax, ay, cell_w, 52, 10,
                                    sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
                 if (sel) bu_draw_round_outline(ax, ay, cell_w, 52, 10, 2, th->colors[BU_COL_FOCUS_RING]);
-                bu_draw_text_vcenter(BU_FONT_M, apps[i].label, ax + 16, ay, 52, cell_w - 100,
+                const int usb = (i == app_count);
+                bu_draw_text_vcenter(BU_FONT_M, usb ? bu_tr("USB 传歌", "USB Music") : apps[i].label,
+                                     ax + 16, ay, 52, cell_w - 100,
                                      BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
                 bu_draw_text_vcenter(BU_FONT_XS,
-                                     apps[i].cat == BT_CAT_MEDIA ? bu_tr("媒体", "MEDIA") : bu_tr("工具", "TOOL"),
+                                     usb ? (mtp_active ? "ON" : bu_tr("工具", "TOOL"))
+                                         : apps[i].cat == BT_CAT_MEDIA ? bu_tr("媒体", "MEDIA") : bu_tr("工具", "TOOL"),
                                      ax + cell_w - 84, ay, 52, 70, BU_ALIGN_RIGHT,
                                      th->colors[BU_COL_ACCENT_2]);
             }
