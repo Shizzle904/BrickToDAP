@@ -256,5 +256,26 @@ void led_tick(void) {
         255
     };
     int playing = sn.valid && !sn.paused && !sn.ended;
+    static Uint32 status_ms;
+    Uint32 now = SDL_GetTicks();
+    if (!status_ms || now - status_ms >= 500u) {       /* what the status colours talk about */
+        status_ms = now ? now : 1u;
+        EngineAudioInfo ai;
+        engine_get_audio_info(&ai);
+        char fmt[32];
+        if (ai.os_is_native_dsd || ai.os_is_dop) snprintf(fmt, sizeof fmt, "DSD");
+        else snprintf(fmt, sizeof fmt, "%.14s", ai.src_codec);
+        int timed = g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M &&
+                    (int32_t)(g_sleep_end_ms - now) > 0;
+        const BpLedStatus st = {
+            .format = fmt,
+            .output = ai.out_route == ENGINE_ROUTE_BT ? ai.bt_codec : "",
+            .sample_rate = ai.src_sample_rate,
+            .playing = playing,
+            .sleep_rem_ms = timed ? g_sleep_end_ms - now : 0u,
+            .charge_hold = access("/tmp/brick_charge_hold", F_OK) == 0
+        };
+        platform_led_set_status(&st);
+    }
     platform_led_update(accent, vl, vr, playing, platform_is_dim_mode(), bat_pct, bat_chg, bg);
 }

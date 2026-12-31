@@ -461,10 +461,27 @@ typedef enum {
 
 #define BP_LED_COLOR_COUNT 7
 
+/* The three lamp groups. Each may run its own effect instead of the whole-strip one. */
+typedef enum { BP_ZONE_TOP = 0, BP_ZONE_SHOULDER, BP_ZONE_F, BP_ZONE_COUNT } BpLedZone;
+
+typedef enum {
+    BP_ZFX_FOLLOW = 0,      /* same as the rest of the strip */
+    BP_ZFX_OFF,
+    BP_ZFX_STATIC,
+    BP_ZFX_BREATHE,
+    BP_ZFX_RUN,
+    BP_ZFX_BAT,             /* battery level bar */
+    BP_ZFX_COUNT
+} BpZoneFx;
+
+/* All zero means follow / status off, which is how the strip behaved before zones. */
 typedef struct {
     BpRgbMode mode;
     int       bright_pct; /* 10..100 */
     int       color_idx;  /* 0..BP_LED_COLOR_COUNT-1 (0 = Theme Accent) */
+    struct { BpZoneFx fx; int color_idx; } zone[BP_ZONE_COUNT];
+    int       status;     /* 1 = status colours take over their zone when there is something to say */
+    int       night_off;  /* 1 = dark whenever the screen is off, even where a glimmer would be allowed */
 } BpLedConfig;
 
 int  bp_led_claim_owner(const char *owner_name, int priority);
@@ -499,6 +516,72 @@ void bp_led_eval_effect(const BpLedConfig *cfg,
                         uint8_t out_r[BP_RGB_LED_COUNT],
                         uint8_t out_g[BP_RGB_LED_COUNT],
                         uint8_t out_b[BP_RGB_LED_COUNT]);
+
+/* ---- zones, status colours and screen-off (bp_led_zones.c) ---- */
+
+/* What the status colours can talk about. Zero what is unknown. */
+typedef struct {
+    const char *format;        /* "FLAC 96k/24b", "DSD256", "MP3" */
+    const char *output;        /* "LDAC", "SPK", "USB-UAC2" */
+    int         sample_rate;
+    int         playing;
+    uint32_t    sleep_rem_ms;  /* sleep timer time left, 0 = no timer */
+    int         charge_hold;   /* charging is being held by the charge limit */
+    int         bat_pct;
+    int         charging;
+} BpLedStatus;
+
+/* Paints the zones that have their own effect over a finished frame. */
+void bp_led_apply_zones(const BpLedConfig *cfg, uint32_t now_ms, int bat_pct,
+                        uint8_t theme_r, uint8_t theme_g, uint8_t theme_b,
+                        uint8_t r[BP_RGB_LED_COUNT], uint8_t g[BP_RGB_LED_COUNT],
+                        uint8_t b[BP_RGB_LED_COUNT]);
+/* Top bar: codec or file quality. Shoulders: last 5 minutes of the sleep timer.
+ * F keys: low battery, or charge being held. Does nothing unless cfg->status. */
+void bp_led_apply_status(const BpLedConfig *cfg, const BpLedStatus *st, uint32_t now_ms,
+                         uint8_t r[BP_RGB_LED_COUNT], uint8_t g[BP_RGB_LED_COUNT],
+                         uint8_t b[BP_RGB_LED_COUNT]);
+/* Longest frame interval that still animates the zones and status colours; 0 = static. */
+uint32_t bp_led_zones_interval(const BpLedConfig *cfg, const BpLedStatus *st);
+
+/* The strip bp_led_update_vu() would write, without writing it (low battery is the caller's). */
+void bp_led_vu_frame(uint8_t accent_r, uint8_t accent_g, uint8_t accent_b,
+                     float vu_l, float vu_r, int playing,
+                     uint8_t r[BP_RGB_LED_COUNT], uint8_t g[BP_RGB_LED_COUNT],
+                     uint8_t b[BP_RGB_LED_COUNT]);
+/* Finishes a player's frame with the zones and status colours from led.conf, dims and writes it.
+ * use_zones = 0 lets the player's own effect keep the whole strip. st may be NULL. */
+/* The desktop's own lighting (led.conf: mode, zones, status), for an app that is not driving
+ * the LEDs itself. Key-reactive mode stays dark here. */
+/* Apps report key presses (bp_now_ms clock) so "same as desktop" can react to them. */
+void bp_led_note_key(uint32_t now_ms);
+int  bp_led_key_fading(void);   /* 1 while a key flash is still fading: keep drawing */
+/* Screen-off level meter: the VU effect at about the glow level. */
+#define BP_LED_SCREEN_OFF_VU_MS 200
+int  bp_led_screen_vu(const char *owner, int priority, uint8_t accent_r, uint8_t accent_g,
+                      uint8_t accent_b, float vu_l, float vu_r);
+int  bp_led_night_off(void);   /* the user wants every lamp dark while the screen is off */
+const char *bp_led_mode_short(BpRgbMode mode, int is_zh);
+BpRgbMode bp_led_desktop_mode(void);
+
+void bp_led_write_desktop(const BpLedStatus *st, float dim,
+                          uint8_t theme_r, uint8_t theme_g, uint8_t theme_b);
+
+void bp_led_write_composed(const BpLedStatus *st, int use_zones, float dim,
+                           uint8_t theme_r, uint8_t theme_g, uint8_t theme_b,
+                           uint8_t r[BP_RGB_LED_COUNT], uint8_t g[BP_RGB_LED_COUNT],
+                           uint8_t b[BP_RGB_LED_COUNT]);
+
+/* Holds the strip while the screen is off: all dark, or a faint even glow when all_dark is 0.
+ * Writing a frame (not bp_led_shutdown) keeps the stock firmware effect from lighting up.
+ * Returns 0 if this owner holds the strip. */
+int bp_led_screen_off(const char *owner, int priority, int all_dark,
+                      uint8_t accent_r, uint8_t accent_g, uint8_t accent_b);
+
+/* For apps that never draw the strip: holds it dark (or glimmering) while the screen is off
+ * and hands it back afterwards. Call once per loop pass. Returns 1 when it has just let go.
+ * Battery at 10 % or less on discharge is left to the system warning light. */
+int bp_led_screen_follow(const char *owner, int priority, int all_dark);
 
 #ifdef __cplusplus
 }

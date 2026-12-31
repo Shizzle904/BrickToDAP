@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
+#include "ba_fade.h"
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "brick_ui.h"
@@ -308,6 +309,7 @@ static void apply_library_swap(Song *ns, int nn, int show_toast) {
     browse_build();
     fav_invalidate();
     folder_invalidate();
+    smart_invalidate();
     lyrics_free(&g_lrc);
     g_lrc_song = -1;
     g_lrc_scroll = 0;
@@ -328,7 +330,7 @@ static void apply_library_swap(Song *ns, int nn, int show_toast) {
     usb_dirty = 0;
     g_bg_scan_noticed_change = 0;
     if (g_nsongs == 0 && !bg) {
-        tab = 5;
+        tab = NTABS - 1;
         vs[0] = saved_root[tab];
         ui_toast(TR("曲库为空：可使用「下载」或 MENU→USB 传歌导入音乐",
                     "No music yet: use Download tab or MENU > USB mode"));
@@ -394,7 +396,7 @@ void bg_scan_poll(void) {
             if (song_arrays_equal(ns, nn, g_songs, g_nsongs)) {
                 free(ns);
                 if (g_nsongs == 0 && !bg) {
-                    tab = 5;
+                    tab = NTABS - 1;
                     vs[0] = saved_root[tab];
                     ui_toast(TR("曲库为空：可使用「下载」或 MENU→USB 传歌导入音乐",
                                 "No music yet: use Download tab or MENU > USB mode"));
@@ -439,6 +441,7 @@ void rescan_library(void) {
     browse_build();
     fav_invalidate();
     folder_invalidate();
+    smart_invalidate();
     lyrics_free(&g_lrc);
     g_lrc_song = -1;
     g_lrc_scroll = 0;
@@ -683,7 +686,8 @@ void sleep_set_mode(int m) {
     engine_set_stop_after(0, NULL);
     static const Uint32 MINS_MS[5] = { 0, 15u * 60000u, 30u * 60000u, 45u * 60000u, 60u * 60000u };
     if (m >= SLEEP_15M && m <= SLEEP_60M) {
-        g_sleep_end_ms = SDL_GetTicks() + MINS_MS[m];
+        Uint32 dl = SDL_GetTicks() + MINS_MS[m];
+        g_sleep_end_ms = dl ? dl : 1u;
     } else if (m == SLEEP_TRACK) {
         engine_set_stop_after(1, NULL);
     } else if (m == SLEEP_ALBUM) {
@@ -703,12 +707,31 @@ void sleep_fmt_badge(Uint32 now, char *out, size_t n) {
     }
 }
 
+const char *sleep_end_label(int v) {
+    switch (v) {
+    case SLEEP_END_DEEP:     return TR("深度休眠", "Deep Sleep");
+    case SLEEP_END_POWEROFF: return TR("保存并关机", "Power Off");
+    default:                 return TR("暂停并熄屏", "Pause, Screen Off");
+    }
+}
+
 static void sleep_finish_now(void) {
     g_sleep_mode = SLEEP_OFF;
     g_sleep_end_ms = 0;
-    engine_set_pause(1);
+    engine_pause_silent();
     engine_set_master_gain(app_base_master_gain());
     resume_save();
+    if (g_sleep_end == SLEEP_END_POWEROFF) {
+        settings_save();
+        g_poweroff_pending = 1;     /* main() powers off after its own cleanup */
+        want_quit = 1;
+        return;
+    }
+    if (g_sleep_end == SLEEP_END_DEEP) {
+        sonata_deep_sleep();
+        dirty = 1;
+        return;
+    }
     if (!__atomic_load_n(&bg, __ATOMIC_ACQUIRE)) {
         ui_toast(TR("睡眠定时已到，已暂停播放", "Sleep timer ended — paused"));
         if (!platform_is_screen_off()) screen_off_enter();
@@ -716,7 +739,7 @@ static void sleep_finish_now(void) {
     }
 }
 
-/* Sleep timer tick (15s linear fade-out, pause, LED/screen off) */
+/* Sleep timer tick (30s fade-out, pause, LED/screen off) */
 void sleep_tick(Uint32 now) {
     if (engine_consume_sleep_stop()) {
         sleep_finish_now();
@@ -728,11 +751,7 @@ void sleep_tick(Uint32 now) {
         } else {
             Uint32 rem = g_sleep_end_ms - now;
             float base_g = app_base_master_gain();
-            if (rem <= 15000u) {
-                engine_set_master_gain(base_g * ((float)rem / 15000.0f));
-            } else {
-                engine_set_master_gain(base_g);
-            }
+            engine_set_master_gain(base_g * ba_sleep_fade_gain(rem));
         }
     }
 }
@@ -786,10 +805,10 @@ float app_base_master_gain(void) {
 }
 
 void sync_bt_master_gain(void) {
-    /* Don't override active 15s sleep fade-out; sleep_tick() scales from app_base_master_gain() */
+    /* Don't override active sleep fade-out; sleep_tick() scales from app_base_master_gain() */
     if (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M && g_sleep_end_ms != 0) {
         Uint32 now = SDL_GetTicks();
-        if ((int32_t)(g_sleep_end_ms - now) > 0 && (g_sleep_end_ms - now) <= 15000u) return;
+        if ((int32_t)(g_sleep_end_ms - now) > 0 && (g_sleep_end_ms - now) < BA_SLEEP_FADE_MS) return;
     }
     engine_set_master_gain(app_base_master_gain());
 }

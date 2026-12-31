@@ -13,14 +13,12 @@
 enum {
     PW_SUB_TELEM = 0,
     PW_SUB_CPU,
-    PW_SUB_OTG_LED,
-    PW_SUB_KEYS_SYS,
+    PW_SUB_BATTERY,
     PW_SUB_COUNT
 };
 
 #define PW_CPU_ROWS     7
-#define PW_OTG_LED_ROWS 6
-#define PW_KEYS_ROWS    4
+#define PW_BAT_ROWS     4
 
 enum {
     PWPOP_NONE = 0,
@@ -32,13 +30,8 @@ enum {
     PWPOP_THERMAL,
     PWPOP_STRESS,
     PWPOP_OTG_LIM,
-    PWPOP_RGB_MODE,
-    PWPOP_RGB_BRIGHT,
-    PWPOP_RGB_COLOR,
     PWPOP_CHGLED,
-    PWPOP_FN,
-    PWPOP_F1,
-    PWPOP_F2
+    PWPOP_CHARGE
 };
 
 #define PW_POP_MAX 20
@@ -49,9 +42,8 @@ typedef struct {
     int              sub_tab;
     int              cpu_sel;
     int              cpu_scroll;
-    int              otg_sel;
-    int              otg_scroll;
-    int              keys_sel;
+    int              bat_sel;
+    int              chg_alive, chg_stop, chg_hold, chg_ok;
 
     BpPowerTelemetry tel;
     float            hist_pwr[BP_PMIC_HIST_CAP];
@@ -64,7 +56,6 @@ typedef struct {
 
     PowerBaseline    base;
     PowerConf        conf;
-    BpInputConfig    icfg;
 
     int              pop_open;
     int              pop_tag;
@@ -75,8 +66,6 @@ typedef struct {
     int              pop_sel;
     int              pop_scroll;
     uint32_t         pop_open_ms;
-
-    BuModal          stock_modal;
 } PwPageState;
 
 static PwPageState g_pw;
@@ -86,6 +75,33 @@ static void ensure_vis(int sel, int *scroll, int vis, int total) {
     if (sel < *scroll) *scroll = sel;
     if (sel >= *scroll + vis) *scroll = sel - vis + 1;
     if (*scroll < 0) *scroll = 0;
+}
+
+/* Charge limit choices; the same three as the MENU+SELECT overlay. */
+static const int CHARGE_STOPS[] = { 0, 80, 60 };
+#define CHARGE_CHOICES 3
+
+static const char *charge_label(int idx) {
+    if (idx == 1) return bu_tr("充到 80%", "Stop at 80%");
+    if (idx == 2) return bu_tr("充到 60%", "Stop at 60%");
+    return bu_tr("关 (充满)", "Off (100%)");
+}
+
+static int charge_idx(void) {
+    for (int i = 0; i < CHARGE_CHOICES; i++) if (CHARGE_STOPS[i] == g_pw.chg_stop) return i;
+    return 0;
+}
+
+/* Returns 1 when something shown on screen changed. */
+static int charge_refresh(void) {
+    int stop = 0, hold = 0, ok = 1;
+    int alive = power_ctrl_charge_state(&stop, &hold, &ok) == 0;
+    int changed = alive != g_pw.chg_alive || stop != g_pw.chg_stop || hold != g_pw.chg_hold || ok != g_pw.chg_ok;
+    g_pw.chg_alive = alive;
+    g_pw.chg_stop = stop;
+    g_pw.chg_hold = hold;
+    g_pw.chg_ok = ok;
+    return changed;
 }
 
 static void fmt_dur_hm(int sec, char *out, size_t sz) {
@@ -194,8 +210,6 @@ static const char *chgled_label(BpChgLedMode m) {
 }
 
 /* Same option order as the System page (power_ctrl.c) */
-static int qk_choice_to_idx(BpQuickKeyAction a) { return power_ctrl_qk_index(a); }
-static BpQuickKeyAction qk_idx_to_action(int idx) { return power_ctrl_qk_at(idx); }
 
 static void apply_popup_choice(int tag, int ch) {
     int is_zh = (bu_lang_get() == BU_LANG_ZH);
@@ -285,28 +299,6 @@ static void apply_popup_choice(int tag, int ch) {
             bu_toast_show(bu_tr("PMIC 寄存器不可写", "PMIC Regmap Unavailable"), BU_TOAST_WARN, 1400);
         }
         break;
-    case PWPOP_RGB_MODE:
-        power_ctrl_rgb_set_mode(ch);
-        snprintf(msg, sizeof(msg), "14-LED: %s", power_ctrl_rgb_mode_label(ch, is_zh));
-        bu_toast_show(msg, BU_TOAST_INFO, 1200);
-        break;
-    case PWPOP_RGB_BRIGHT: {
-        static const int bs[5] = { 10, 25, 50, 75, 100 };
-        while (power_ctrl_rgb_get_bright() != bs[ch % 5]) {
-            power_ctrl_rgb_step_bright(1);
-        }
-        snprintf(msg, sizeof(msg), "%s: %d%%", bu_tr("LED 亮度", "LED Bright"), bs[ch % 5]);
-        bu_toast_show(msg, BU_TOAST_INFO, 1200);
-        break;
-    }
-    case PWPOP_RGB_COLOR:
-        while (power_ctrl_rgb_get_color_idx() != ch) {
-            power_ctrl_rgb_step_color(1);
-        }
-        snprintf(msg, sizeof(msg), "%s: %s", bu_tr("LED 配色", "LED Color"),
-                 power_ctrl_rgb_color_label(ch, is_zh));
-        bu_toast_show(msg, BU_TOAST_INFO, 1200);
-        break;
     case PWPOP_CHGLED:
         if (bp_pmic_set_chgled((BpChgLedMode)ch) == 0) {
             snprintf(msg, sizeof(msg), "%s: %s", bu_tr("电源指示灯", "Power LED"), chgled_label((BpChgLedMode)ch));
@@ -315,23 +307,17 @@ static void apply_popup_choice(int tag, int ch) {
             bu_toast_show(bu_tr("PMIC 不可写", "PMIC Unavailable"), BU_TOAST_WARN, 1400);
         }
         break;
-    case PWPOP_FN:
-        g_pw.icfg.fn_action = power_ctrl_fn_at(ch);
-        (void)power_ctrl_save_input_conf(&g_pw.icfg);
-        bp_input_set_hold(bp_input_fn_state() && bp_fn_action_holds(g_pw.icfg.fn_action));
-        bu_toast_show(bu_tr("已保存 FN 拨动开关设置", "Saved FN Switch Config"), BU_TOAST_OK, 1300);
-        break;
-    case PWPOP_F1:
-        g_pw.icfg.f1_action = qk_idx_to_action(ch);
-        (void)power_ctrl_save_input_conf(&g_pw.icfg);
-        bu_toast_show(bu_tr("已保存 F1 快捷键", "Saved F1 Quick Key"), BU_TOAST_OK, 1300);
-        break;
-    case PWPOP_F2:
-        g_pw.icfg.f2_action = qk_idx_to_action(ch);
-        (void)power_ctrl_save_input_conf(&g_pw.icfg);
-        bu_toast_show(bu_tr("已保存 F2 快捷键", "Saved F2 Quick Key"), BU_TOAST_OK, 1300);
-        break;
-    default:
+    case PWPOP_CHARGE:
+        if (ch < 0 || ch >= CHARGE_CHOICES) break;
+        if (power_ctrl_set_charge_stop(CHARGE_STOPS[ch]) == 0) {
+            g_pw.chg_stop = CHARGE_STOPS[ch]; /* the daemon's answer is read on the next poll */
+            g_pw.chg_hold = 0;
+            char msg[112];
+            snprintf(msg, sizeof(msg), "%s: %s", bu_tr("充电保护", "Charge limit"), charge_label(ch));
+            bu_toast_show(msg, BU_TOAST_OK, 1400);
+        } else {
+            bu_toast_show(bu_tr("电源服务没有响应", "Power service did not answer"), BU_TOAST_ERR, 1600);
+        }
         break;
     }
 }
@@ -453,10 +439,21 @@ static void step_cpu_row(int row, int dir, int is_a) {
     }
 }
 
-static void step_otg_led_row(int row, int dir, int is_a) {
-    int is_zh = (bu_lang_get() == BU_LANG_ZH);
+static void step_battery_row(int row, int dir, int is_a) {
     switch (row) {
-    case 0: { /* usbc0 HOST 5V */
+    case 0: { /* charge limit */
+        if (!g_pw.chg_alive) break;
+        int cur = charge_idx();
+        if (is_a) {
+            const char *opts[CHARGE_CHOICES];
+            for (int i = 0; i < CHARGE_CHOICES; i++) opts[i] = charge_label(i);
+            pop_open(PWPOP_CHARGE, bu_tr("充电保护 (插电时)", "Charge Limit (on power)"), opts, CHARGE_CHOICES, cur);
+        } else if (dir != 0) {
+            apply_popup_choice(PWPOP_CHARGE, (cur + dir + CHARGE_CHOICES) % CHARGE_CHOICES);
+        }
+        break;
+    }
+    case 1: { /* usbc0 HOST 5V */
         if (!is_a && dir == 0) break;
         int boost_on = (g_pw.tel.usbc0_axp5v > 0) ||
                        (strcmp(g_pw.tel.usbc0_role, "usb_host") == 0);
@@ -475,7 +472,7 @@ static void step_otg_led_row(int row, int dir, int is_a) {
         }
         break;
     }
-    case 1: { /* OTG limit */
+    case 2: { /* OTG limit */
         int cur = (int)power_ctrl_get_otg_limit(&g_pw.tel);
         if (is_a) {
             const char *opts[2] = { "500 mA (REG 0x1E=0x94)", "900 mA (REG 0x1E=0x95)" };
@@ -485,43 +482,7 @@ static void step_otg_led_row(int row, int dir, int is_a) {
         }
         break;
     }
-    case 2: { /* 14-LED mode */
-        int cnt = power_ctrl_rgb_mode_count();
-        int cur = power_ctrl_rgb_get_mode();
-        if (is_a) {
-            const char *opts[10];
-            for (int i = 0; i < cnt && i < 10; i++) opts[i] = power_ctrl_rgb_mode_label(i, is_zh);
-            pop_open(PWPOP_RGB_MODE, bu_tr("14 颗 RGB 灯效模式", "14-LED RGB Mode"), opts, cnt, cur);
-        } else if (dir != 0) {
-            apply_popup_choice(PWPOP_RGB_MODE, (cur + dir + cnt) % cnt);
-        }
-        break;
-    }
-    case 3: { /* 14-LED brightness */
-        static const int bs[5] = { 10, 25, 50, 75, 100 };
-        int cur = 2;
-        for (int i = 0; i < 5; i++) if (bs[i] == power_ctrl_rgb_get_bright()) { cur = i; break; }
-        if (is_a) {
-            const char *opts[5] = { "10%", "25%", "50%", "75%", "100%" };
-            pop_open(PWPOP_RGB_BRIGHT, bu_tr("14-LED 亮度缩放", "14-LED Brightness"), opts, 5, cur);
-        } else if (dir != 0) {
-            apply_popup_choice(PWPOP_RGB_BRIGHT, (cur + dir + 5) % 5);
-        }
-        break;
-    }
-    case 4: { /* 14-LED color */
-        int cnt = power_ctrl_rgb_color_count();
-        int cur = power_ctrl_rgb_get_color_idx();
-        if (is_a) {
-            const char *opts[10];
-            for (int i = 0; i < cnt && i < 10; i++) opts[i] = power_ctrl_rgb_color_label(i, is_zh);
-            pop_open(PWPOP_RGB_COLOR, bu_tr("14-LED 颜色预设", "14-LED Color Preset"), opts, cnt, cur);
-        } else if (dir != 0) {
-            apply_popup_choice(PWPOP_RGB_COLOR, (cur + dir + cnt) % cnt);
-        }
-        break;
-    }
-    case 5: { /* CHGLED */
+    case 3: { /* CHGLED */
         int cur = (int)bp_pmic_get_chgled();
         if (is_a) {
             const char *opts[BP_CHGLED_COUNT];
@@ -536,59 +497,14 @@ static void step_otg_led_row(int row, int dir, int is_a) {
     }
 }
 
-static void step_keys_row(int row, int dir, int is_a) {
-    int is_zh = (bu_lang_get() == BU_LANG_ZH);
-    switch (row) {
-    case 0: { /* FN */
-        int fc = power_ctrl_fn_count();
-        int cur = power_ctrl_fn_index(g_pw.icfg.fn_action);
-        if (is_a) {
-            const char *opts[PW_POP_MAX];
-            for (int i = 0; i < fc && i < PW_POP_MAX; i++) opts[i] = power_ctrl_fn_label(power_ctrl_fn_at(i), is_zh);
-            pop_open(PWPOP_FN, bu_tr("FN 物理拨动开关动作", "FN Toggle Switch Action"), opts, fc, cur);
-        } else if (dir != 0) {
-            apply_popup_choice(PWPOP_FN, (cur + dir + fc) % fc);
-        }
-        break;
-    }
-    case 1:
-    case 2: { /* F1 / F2 */
-        BpQuickKeyAction act = (row == 1) ? g_pw.icfg.f1_action : g_pw.icfg.f2_action;
-        int qc = power_ctrl_qk_count();
-        int cur = qk_choice_to_idx(act);
-        if (is_a) {
-            const char *opts[PW_POP_MAX];
-            for (int i = 0; i < qc && i < PW_POP_MAX; i++) opts[i] = power_ctrl_qk_label(qk_idx_to_action(i), is_zh);
-            pop_open((row == 1) ? PWPOP_F1 : PWPOP_F2,
-                     (row == 1) ? bu_tr("F1 快捷键动作", "F1 Quick Key Action")
-                                : bu_tr("F2 快捷键动作", "F2 Quick Key Action"),
-                     opts, qc, cur);
-        } else if (dir != 0) {
-            apply_popup_choice((row == 1) ? PWPOP_F1 : PWPOP_F2, (cur + dir + qc) % qc);
-        }
-        break;
-    }
-    case 3: /* Switch to Stock MainUI */
-        if (is_a) {
-            bu_modal_open(&g_pw.stock_modal, BU_MODAL_CONFIRM,
-                          bu_tr("临时切回原厂 MainUI？", "Switch to Stock MainUI?"),
-                          bu_tr("将保存当前设置并退出 BrickToDAP 进入原厂系统桌面（仅本次会话生效，重启自动恢复 BrickToDAP）。",
-                                "Exits BrickToDAP into Stock MainUI for this session only (reboot restores BrickToDAP)."),
-                          bu_tr("立即切回", "Switch Now"), bu_tr("取消", "Cancel"));
-        }
-        break;
-    }
-}
-
 static const char *pg_title(void) {
-    return bu_tr("电源与性能", "Power & LED");
+    return bu_tr("性能与电源", "Power");
 }
 
 static int pg_init(void) {
     memset(&g_pw, 0, sizeof(g_pw));
     power_ctrl_init();
     power_ctrl_conf_load(&g_pw.conf);
-    bp_input_get_config(&g_pw.icfg);
     g_pw.inited = 1;
     return 0;
 }
@@ -603,7 +519,7 @@ static void pg_shutdown(void) {
 static void pg_on_enter(void) {
     power_ctrl_on_enter();
     power_ctrl_conf_load(&g_pw.conf);
-    bp_input_get_config(&g_pw.icfg);
+    (void)charge_refresh();
     poll_telemetry();
     g_pw.last_seq = g_pw.tel.seq;
     g_pw.next_poll_ms = bp_now_ms() + 400u;
@@ -612,23 +528,13 @@ static void pg_on_enter(void) {
 static void pg_on_leave(void) {
     power_ctrl_on_leave();
     g_pw.pop_open = 0;
-    g_pw.stock_modal.open = 0;
 }
 
 static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
+    (void)out_want_quit;
     if (!ev) return 0;
     if (ev->kind == BP_EV_PRESS || ev->kind == BP_EV_DIR_PRESS) {
         power_ctrl_led_notify_key(bp_now_ms());
-    }
-
-    if (g_pw.stock_modal.open) {
-        BuModalResult mr = bu_modal_handle_input(&g_pw.stock_modal, ev);
-        if (mr == BU_MODAL_RES_PRIMARY) {
-            (void)power_ctrl_request_stock_mainui();
-            power_ctrl_on_leave();
-            if (out_want_quit) *out_want_quit = 1;
-        }
-        return 1;
     }
 
     if (g_pw.pop_open) {
@@ -669,30 +575,18 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         return 1;
     }
 
-    if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
-        g_pw.sub_tab = (g_pw.sub_tab + 1) % PW_SUB_COUNT;
-        poll_telemetry();
-        return 1;
-    }
-
     if (ev->kind == BP_EV_DIR_PRESS) {
         if (g_pw.sub_tab == PW_SUB_CPU) {
             if (ev->btn == BP_BTN_UP)    { g_pw.cpu_sel = (g_pw.cpu_sel + PW_CPU_ROWS - 1) % PW_CPU_ROWS; ensure_vis(g_pw.cpu_sel, &g_pw.cpu_scroll, 5, PW_CPU_ROWS); return 1; }
             if (ev->btn == BP_BTN_DOWN)  { g_pw.cpu_sel = (g_pw.cpu_sel + 1) % PW_CPU_ROWS; ensure_vis(g_pw.cpu_sel, &g_pw.cpu_scroll, 5, PW_CPU_ROWS); return 1; }
             if (ev->btn == BP_BTN_LEFT)  { step_cpu_row(g_pw.cpu_sel, -1, 0); return 1; }
             if (ev->btn == BP_BTN_RIGHT) { step_cpu_row(g_pw.cpu_sel, +1, 0); return 1; }
-        } else if (g_pw.sub_tab == PW_SUB_OTG_LED) {
-            if (ev->btn == BP_BTN_UP)    { g_pw.otg_sel = (g_pw.otg_sel + PW_OTG_LED_ROWS - 1) % PW_OTG_LED_ROWS; ensure_vis(g_pw.otg_sel, &g_pw.otg_scroll, 5, PW_OTG_LED_ROWS); return 1; }
-            if (ev->btn == BP_BTN_DOWN)  { g_pw.otg_sel = (g_pw.otg_sel + 1) % PW_OTG_LED_ROWS; ensure_vis(g_pw.otg_sel, &g_pw.otg_scroll, 5, PW_OTG_LED_ROWS); return 1; }
-            if (ev->btn == BP_BTN_LEFT)  { step_otg_led_row(g_pw.otg_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_RIGHT) { step_otg_led_row(g_pw.otg_sel, +1, 0); return 1; }
-        } else if (g_pw.sub_tab == PW_SUB_KEYS_SYS) {
-            if (ev->btn == BP_BTN_UP)    { g_pw.keys_sel = (g_pw.keys_sel + PW_KEYS_ROWS - 1) % PW_KEYS_ROWS; return 1; }
-            if (ev->btn == BP_BTN_DOWN)  { g_pw.keys_sel = (g_pw.keys_sel + 1) % PW_KEYS_ROWS; return 1; }
-            if (ev->btn == BP_BTN_LEFT)  { step_keys_row(g_pw.keys_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_RIGHT) { step_keys_row(g_pw.keys_sel, +1, 0); return 1; }
-        }
-    } else if (ev->kind == BP_EV_PRESS) {
+        } else if (g_pw.sub_tab == PW_SUB_BATTERY) {
+            if (ev->btn == BP_BTN_UP)    { g_pw.bat_sel = (g_pw.bat_sel + PW_BAT_ROWS - 1) % PW_BAT_ROWS; return 1; }
+            if (ev->btn == BP_BTN_DOWN)  { g_pw.bat_sel = (g_pw.bat_sel + 1) % PW_BAT_ROWS; return 1; }
+            if (ev->btn == BP_BTN_LEFT)  { step_battery_row(g_pw.bat_sel, -1, 0); return 1; }
+            if (ev->btn == BP_BTN_RIGHT) { step_battery_row(g_pw.bat_sel, +1, 0); return 1; }
+        }    } else if (ev->kind == BP_EV_PRESS) {
         if (g_pw.sub_tab == PW_SUB_TELEM) {
             if (ev->btn == BP_BTN_X) {
                 poll_telemetry();
@@ -725,22 +619,16 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
                 apply_popup_choice(PWPOP_STRESS, cur > 0 ? 0 : 4);
                 return 1;
             }
-        } else if (g_pw.sub_tab == PW_SUB_OTG_LED) {
-            if (ev->btn == BP_BTN_A)  { step_otg_led_row(g_pw.otg_sel, 0, 1); return 1; }
-            if (ev->btn == BP_BTN_L2) { step_otg_led_row(g_pw.otg_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_R2) { step_otg_led_row(g_pw.otg_sel, +1, 0); return 1; }
+        } else if (g_pw.sub_tab == PW_SUB_BATTERY) {
+            if (ev->btn == BP_BTN_A)  { step_battery_row(g_pw.bat_sel, 0, 1); return 1; }
+            if (ev->btn == BP_BTN_L2) { step_battery_row(g_pw.bat_sel, -1, 0); return 1; }
+            if (ev->btn == BP_BTN_R2) { step_battery_row(g_pw.bat_sel, +1, 0); return 1; }
             if (ev->btn == BP_BTN_X)  { poll_telemetry(); bu_toast_show(bu_tr("已刷新 USB / OTG 状态", "USB / OTG Refreshed"), BU_TOAST_INFO, 1000); return 1; }
-        } else if (g_pw.sub_tab == PW_SUB_KEYS_SYS) {
-            if (ev->btn == BP_BTN_A)  { step_keys_row(g_pw.keys_sel, 0, 1); return 1; }
-            if (ev->btn == BP_BTN_L2) { step_keys_row(g_pw.keys_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_R2) { step_keys_row(g_pw.keys_sel, +1, 0); return 1; }
-        }
-    }
+        }    }
     return 0;
 }
 
 static int pg_update(uint32_t now_ms) {
-    power_ctrl_led_tick(now_ms, &g_pw.tel);
     if (now_ms >= g_pw.next_poll_ms) {
         g_pw.next_poll_ms = now_ms + 500u;
         uint32_t prev_seq = g_pw.last_seq;
@@ -748,7 +636,8 @@ static int pg_update(uint32_t now_ms) {
         power_ctrl_conf_load(&g_pw.conf);
         poll_telemetry();
         g_pw.last_seq = g_pw.tel.seq;
-        if (g_pw.tel.seq != prev_seq ||
+        int chg_changed = g_pw.sub_tab == PW_SUB_BATTERY && charge_refresh();
+        if (chg_changed || g_pw.tel.seq != prev_seq ||
             memcmp(&prev_conf, &g_pw.conf, sizeof(prev_conf)) != 0 ||
             power_ctrl_stress_get_threads() > 0) {
             return 1;
@@ -766,31 +655,6 @@ static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) 
     int max_off = total - vis;
     int th_y = y + ((h - th_h) * offset) / (max_off > 0 ? max_off : 1);
     bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
-}
-
-static void render_subtabs(const BuTheme *th) {
-    const char *names[PW_SUB_COUNT] = {
-        bu_tr("功耗与曲线", "Power & Graph"),
-        bu_tr("频压与压测", "CPU & Stress"),
-        bu_tr("OTG与灯效", "OTG & LEDs"),
-        bu_tr("按键与系统", "Keys & Sys")
-    };
-    int tw = 182;
-    int gap = 10;
-    for (int i = 0; i < PW_SUB_COUNT; i++) {
-        int x = SU_CONTENT_X + i * (tw + gap);
-        int act = (i == g_pw.sub_tab);
-        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
-                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
-                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 8, SU_CONTENT_Y, 38, tw - 16,
-                             BU_ALIGN_CENTER,
-                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
-    }
-    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("SELECT 切子页", "SELECT Subtab"),
-                         SU_CONTENT_X + SU_CONTENT_W - 190, SU_CONTENT_Y, 38, 190,
-                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
 }
 
 static void render_telem_sub(const BuTheme *th) {
@@ -1079,9 +943,8 @@ static void render_cpu_sub(const BuTheme *th) {
     draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_pw.cpu_scroll, vis, PW_CPU_ROWS);
 }
 
-static void render_otg_led_sub(const BuTheme *th) {
+static void render_battery_sub(const BuTheme *th) {
     const BpPowerTelemetry *t = &g_pw.tel;
-    int is_zh = (bu_lang_get() == BU_LANG_ZH);
     int hy = SU_CONTENT_Y + 46;
     int hh = 132;
     int boost_on = (t->usbc0_axp5v > 0) || (strcmp(t->usbc0_role, "usb_host") == 0);
@@ -1117,24 +980,34 @@ static void render_otg_led_sub(const BuTheme *th) {
     bu_draw_text(BU_FONT_XS, h1, SU_CONTENT_X + 16, hy + 14, SU_CONTENT_W - 32, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
     bu_draw_text(BU_FONT_S,  h2, SU_CONTENT_X + 16, hy + 48, SU_CONTENT_W - 32, BU_ALIGN_LEFT,
                  t->usb_dev_count > 0 ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_TEXT_SUB]);
+    if (g_pw.bat_sel == 0) {
+        snprintf(h3, sizeof(h3), "%s", bu_tr("插着电源时充到上限就停，低 5% 再充；关机和深度休眠时照常充满。",
+                                             "On power, stops at the limit and resumes 5% below; off or asleep it charges fully."));
+    }
     bu_draw_text(BU_FONT_XS, h3, SU_CONTENT_X + 16, hy + 90, SU_CONTENT_W - 32, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_MUTED]);
 
-    const char *labels[PW_OTG_LED_ROWS] = {
+    const char *labels[PW_BAT_ROWS] = {
+        bu_tr("充电保护 (插电时)", "Charge Limit (on power)"),
         bu_tr("底部 usbc0 HOST 5V 升压", "Bottom usbc0 HOST 5V Boost"),
         bu_tr("底部 OTG 供电限流 (AXP2202)", "Bottom OTG Current Limit"),
-        bu_tr("14-LED 桌面灯效模式", "14-LED Desktop Mode"),
-        bu_tr("14-LED 亮度缩放", "14-LED Brightness"),
-        bu_tr("14-LED 颜色预设", "14-LED Color Preset"),
         bu_tr("电源键双色灯 (REG 0x70)", "Power Button CHGLED (0x70)")
     };
-    char vals[PW_OTG_LED_ROWS][64];
-    snprintf(vals[0], 64, "%s", boost_on ? bu_tr("HOST 5V 开启", "HOST 5V ON") : bu_tr("关闭 (Device)", "OFF (Device)"));
-    snprintf(vals[1], 64, "%s", lim == BP_OTG_900MA ? "900 mA [0x95]" : "500 mA [0x94]");
-    snprintf(vals[2], 64, "%s", power_ctrl_rgb_mode_label(power_ctrl_rgb_get_mode(), is_zh));
-    snprintf(vals[3], 64, "%d%%", power_ctrl_rgb_get_bright());
-    snprintf(vals[4], 64, "%s", power_ctrl_rgb_color_label(power_ctrl_rgb_get_color_idx(), is_zh));
-    snprintf(vals[5], 64, "%s", chgled_label(bp_pmic_get_chgled()));
-
+    char vals[PW_BAT_ROWS][64];
+    if (!g_pw.chg_alive) {
+        snprintf(vals[0], 64, "%s", bu_tr("后台服务未运行", "Service not running"));
+    } else {
+        char custom[16];
+        const char *name = charge_label(charge_idx());
+        if (g_pw.chg_stop != CHARGE_STOPS[charge_idx()]) { /* a value set by hand in charge.conf */
+            snprintf(custom, sizeof(custom), "%d%%", g_pw.chg_stop);
+            name = custom;
+        }
+        snprintf(vals[0], 64, "%s%s", name, !g_pw.chg_ok ? bu_tr(" · 停充无效", " - no effect")
+                                            : g_pw.chg_hold ? bu_tr(" · 已停充", " - holding") : "");
+    }
+    snprintf(vals[1], 64, "%s", boost_on ? bu_tr("HOST 5V 开启", "HOST 5V ON") : bu_tr("关闭 (Device)", "OFF (Device)"));
+    snprintf(vals[2], 64, "%s", lim == BP_OTG_900MA ? "900 mA [0x95]" : "500 mA [0x94]");
+    snprintf(vals[3], 64, "%s", chgled_label(bp_pmic_get_chgled()));
     int ly = hy + hh + 12;
     int lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
     bu_fill_round_rect(SU_CONTENT_X, ly, SU_CONTENT_W, lh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
@@ -1143,13 +1016,12 @@ static void render_otg_led_sub(const BuTheme *th) {
     const int vis = 5;
     int row_h = (lh - 24 - (vis - 1) * 8) / vis;
     if (row_h > 62) row_h = 62;
-    for (int k = 0; k < vis; k++) {
-        int i = g_pw.otg_scroll + k;
-        if (i >= PW_OTG_LED_ROWS) break;
+    for (int i = 0; i < PW_BAT_ROWS; i++) {
+        int k = i;
         int ry = ly + 12 + k * (row_h + 8);
         int rx = SU_CONTENT_X + 14;
         int rw = SU_CONTENT_W - 40;
-        int is_sel = (i == g_pw.otg_sel);
+        int is_sel = (i == g_pw.bat_sel);
 
         bu_fill_round_rect(rx, ry, rw, row_h, 10,
                            is_sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
@@ -1160,67 +1032,6 @@ static void render_otg_led_sub(const BuTheme *th) {
         snprintf(disp, sizeof(disp), "< %s >", vals[i]);
         bu_draw_text_vcenter(BU_FONT_S, disp, rx + rw - 280, ry, row_h, 264, BU_ALIGN_RIGHT,
                              th->colors[BU_COL_ACCENT]);
-    }
-    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_pw.otg_scroll, vis, PW_OTG_LED_ROWS);
-}
-
-static void render_keys_sys_sub(const BuTheme *th) {
-    int is_zh = (bu_lang_get() == BU_LANG_ZH);
-    int hy = SU_CONTENT_Y + 46;
-    int hh = 96;
-    bu_fill_round_rect(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
-    bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
-
-    bu_draw_text(BU_FONT_S, bu_tr("按键配置持久化: /mnt/SDCARD/System/bricktodap/input.conf",
-                                  "Input Config: /mnt/SDCARD/System/bricktodap/input.conf"),
-                 SU_CONTENT_X + 16, hy + 16, SU_CONTENT_W - 32, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
-    bu_draw_text(BU_FONT_XS, bu_tr("支持返回 BrickToDAP 桌面立即热重载；也可临时退出 BrickToDAP 切回原厂 MainUI（开机自动恢复）。",
-                                   "Auto-reloads on return to BrickToDAP; Stock MainUI switch applies to this session only."),
-                 SU_CONTENT_X + 16, hy + 54, SU_CONTENT_W - 32, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_SUB]);
-
-    const char *labels[PW_KEYS_ROWS] = {
-        bu_tr("FN 物理拨动开关行为", "FN Physical Switch Action"),
-        bu_tr("F1 快捷键动作", "F1 Quick Key Action"),
-        bu_tr("F2 快捷键动作", "F2 Quick Key Action"),
-        bu_tr("临时切回原厂 MainUI (本次会话)", "Switch to Stock MainUI (Session)")
-    };
-    char vals[PW_KEYS_ROWS][64];
-    snprintf(vals[0], 64, "%s", power_ctrl_fn_label(g_pw.icfg.fn_action, is_zh));
-    snprintf(vals[1], 64, "%s", power_ctrl_qk_label(g_pw.icfg.f1_action, is_zh));
-    snprintf(vals[2], 64, "%s", power_ctrl_qk_label(g_pw.icfg.f2_action, is_zh));
-    snprintf(vals[3], 64, "%s", bu_tr("按 A 确认切回", "Press A to Switch"));
-
-    int ly = hy + hh + 14;
-    int lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
-    bu_fill_round_rect(SU_CONTENT_X, ly, SU_CONTENT_W, lh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
-    bu_draw_round_outline(SU_CONTENT_X, ly, SU_CONTENT_W, lh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
-
-    int row_h = 66;
-    for (int i = 0; i < PW_KEYS_ROWS; i++) {
-        int ry = ly + 16 + i * (row_h + 12);
-        int rx = SU_CONTENT_X + 16;
-        int rw = SU_CONTENT_W - 32;
-        int is_sel = (i == g_pw.keys_sel);
-        int is_danger = (i == 3);
-
-        bu_fill_round_rect(rx, ry, rw, row_h, 10,
-                           is_sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        if (is_sel) {
-            bu_draw_round_outline(rx, ry, rw, row_h, 10, 2,
-                                  is_danger ? th->colors[BU_COL_WARN] : th->colors[BU_COL_FOCUS_RING]);
-        }
-        bu_draw_text_vcenter(BU_FONT_M, labels[i], rx + 16, ry, row_h, rw - 320, BU_ALIGN_LEFT,
-                             is_danger ? th->colors[BU_COL_WARN]
-                                       : (is_sel ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]));
-        if (i < 3) {
-            char disp[80];
-            snprintf(disp, sizeof(disp), "< %s >", vals[i]);
-            bu_draw_text_vcenter(BU_FONT_S, disp, rx + rw - 300, ry, row_h, 284, BU_ALIGN_RIGHT,
-                                 th->colors[BU_COL_ACCENT]);
-        } else {
-            bu_draw_text_vcenter(BU_FONT_S, vals[i], rx + rw - 300, ry, row_h, 284, BU_ALIGN_RIGHT,
-                                 th->colors[BU_COL_WARN]);
-        }
     }
 }
 
@@ -1268,14 +1079,10 @@ static void render_popup(const BuTheme *th, uint32_t now_ms) {
 
 static void pg_render(uint32_t now_ms) {
     const BuTheme *th = bu_theme_get_active();
-    render_subtabs(th);
-    if (g_pw.sub_tab == PW_SUB_TELEM)         render_telem_sub(th);
-    else if (g_pw.sub_tab == PW_SUB_CPU)      render_cpu_sub(th);
-    else if (g_pw.sub_tab == PW_SUB_OTG_LED)  render_otg_led_sub(th);
-    else                                      render_keys_sys_sub(th);
-
+    if (g_pw.sub_tab == PW_SUB_TELEM)    render_telem_sub(th);
+    else if (g_pw.sub_tab == PW_SUB_CPU) render_cpu_sub(th);
+    else                                 render_battery_sub(th);
     if (g_pw.pop_open)         render_popup(th, now_ms);
-    if (g_pw.stock_modal.open) bu_modal_render(&g_pw.stock_modal, now_ms);
 }
 
 static int pg_get_hints(BuHintItem *out, int max_n) {
@@ -1299,6 +1106,15 @@ static int pg_get_hints(BuHintItem *out, int max_n) {
     return 4;
 }
 
+static int pg_is_modal_active(void) { return g_pw.pop_open; }
+
+static void pg_set_view(int view) {
+    g_pw.sub_tab = (view == PW_VIEW_CPU) ? PW_SUB_CPU : (view == PW_VIEW_BATTERY) ? PW_SUB_BATTERY : PW_SUB_TELEM;
+    g_pw.pop_open = 0;
+    if (g_pw.sub_tab == PW_SUB_BATTERY) (void)charge_refresh();
+    poll_telemetry();
+}
+
 static const SuPage k_power_page = {
     .id = SU_PAGE_POWER,
     .title = pg_title,
@@ -1309,7 +1125,9 @@ static const SuPage k_power_page = {
     .handle_input = pg_handle_input,
     .update = pg_update,
     .render = pg_render,
-    .get_hints = pg_get_hints
+    .get_hints = pg_get_hints,
+    .is_modal_active = pg_is_modal_active,
+    .set_view = pg_set_view
 };
 
 const SuPage *su_page_power(void) {

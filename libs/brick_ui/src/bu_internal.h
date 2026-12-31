@@ -3,6 +3,8 @@
 
 #include "brick_ui.h"
 
+const char *bu_kbd_row_str(int page, int row);
+
 #ifndef BRICK_UI_NO_SDL
 #include <SDL_ttf.h>
 

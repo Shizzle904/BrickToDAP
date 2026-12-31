@@ -24,3 +24,11 @@ daemons/tailscale/pkg/bin/tailscaled
 
 # Local build-server settings (scripts/dockge_build.py)
 scripts/dockge.local.json
+
+# Local-only historical plans, brainstorms, and audit reports (keep docs/screenshots/ tracked)
+docs/TODO.md
+docs/plans/
+docs/brainstorms/
+docs/2026-*
+docs/数据库审计*
+docs/tube_h2_*

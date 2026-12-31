@@ -18,6 +18,16 @@ extern "C" {
 
 #define BA_FADE_MS 10
 
+#define BA_SLEEP_FADE_MS 30000u
+
+/* Sleep-timer gain for the time left. Squared, so the loudness falls evenly instead of
+ * dropping away in the last few seconds as a linear ramp does. */
+static inline float ba_sleep_fade_gain(uint32_t rem_ms) {
+    if (rem_ms >= BA_SLEEP_FADE_MS) return 1.0f;
+    float x = (float)rem_ms / (float)BA_SLEEP_FADE_MS;
+    return x * x;
+}
+
 typedef struct { float g; } BaFade;   /* 0 = silent, 1 = unity */
 
 static inline float ba_fade_step(int rate) {

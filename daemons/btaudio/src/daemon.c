@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "bt_common.h"
+#include "bt_reconn.h"
 #include "bt_vol.h"
 #include "brick_ipc.h"
 #include "cJSON.h"
@@ -93,6 +94,14 @@ static char              g_last_mac[24] = "";
 static char              g_preferred_mac[24] = "";
 static char              g_conn_macs[BT_MAX_PAIRED][24];
 static int               g_conn_mac_count = 0;
+static int               g_manual_disconnect = 0;
+static BtReconnState     g_reconn;
+static int               g_bt_bat_pct = -1;
+static uint32_t          g_bt_bat_last_s = 0;
+static char              g_bt_bat_mac[24] = "";
+static char              g_hfp_tried_mac[24] = "";
+static int               g_hfp_op_active = 0;
+#define BTAUDIO_HFP_HF_UUID "0000111e-0000-1000-8000-00805f9b34fb"
 
 /* ==================== AVRCP Media Key Monitor (BT-Q3, read-only NO EVIOCGRAB) ==================== */
 #define MAX_AVRCP_FDS 4
@@ -412,7 +421,19 @@ static int usbaudio_daemon_alive(void) {
     int pid = 0;
     if (fscanf(fp, "%d", &pid) != 1) pid = 0;
     fclose(fp);
-    return (pid > 1 && kill((pid_t)pid, 0) == 0) ? 1 : 0;
+    if (pid <= 1) return 0;
+    if (kill((pid_t)pid, 0) != 0 && errno == ESRCH) return 0;
+    char p[64], cmd[256];
+    snprintf(p, sizeof(p), "/proc/%d/cmdline", pid);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t nr = read(fd, cmd, sizeof(cmd) - 1);
+    close(fd);
+    if (nr <= 0) return 0;
+    cmd[nr] = '\0';
+    const char *base = strrchr(cmd, '/');
+    base = base ? (base + 1) : cmd;
+    return strstr(base, "usbaudio") != NULL ? 1 : 0;
 }
 
 static int is_valid_bt_mac(const char *s) {
@@ -799,6 +820,7 @@ static void *bt_preview_thread(void *arg) {
 
     __atomic_store_n(&g_prev_active, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_prev_init_st, 1, __ATOMIC_RELEASE);
+    set_last_action("已开启蓝牙立体声测试音");
 
     while (__atomic_load_n(&g_prev_running, __ATOMIC_ACQUIRE) && !g_stop) {
         for (int i = 0; i < frames; i++) {
@@ -910,20 +932,7 @@ static void bt_daemon_preview_start(const BtSnapshot *st) {
         return;
     }
     g_prev_thr_created = 1;
-    for (int i = 0; i < 25; i++) {
-        int ist = __atomic_load_n(&g_prev_init_st, __ATOMIC_ACQUIRE);
-        if (ist == 1) {
-            set_last_action("已开启蓝牙立体声测试音");
-            return;
-        }
-        if (ist < 0) {
-            pthread_join(g_prev_thr, NULL);
-            g_prev_thr_created = 0;
-            return;
-        }
-        struct timespec ts = { 0, 10000000L };
-        nanosleep(&ts, NULL);
-    }
+    set_last_action("正在开启蓝牙立体声测试音");
 }
 
 static int bt_daemon_preview_is_playing(void) {
@@ -1891,56 +1900,74 @@ static void boost_avrcp_hw_volume_async(const char *mac, int initial_delay_ms) {
     (void)waitpid(pid, NULL, 0);
 }
 
-static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
-    if (!st->connected || !st->pcm_path[0]) {
-        if (g_last_auto_pcm[0] || access("/tmp/btdev_addr", F_OK) == 0) {
-            /* Remove stale /tmp/btdev_addr on disconnect so MainUI never crash-loops on PCM not found! */
-            unlink("/tmp/btdev_addr");
-            unlink("/tmp/bt_alsa_volume_dev");
-        }
-        alsa_mx_close_handle();
-        g_last_auto_pcm[0] = '\0';
-        g_post_boost_resync_ticks = 0;
-        return;
+static uint32_t g_pcm_policy_gen = 0;
+static int      g_pcm_policy_resync = 0;
+static int      g_pcm_policy_boosted = 0;
+
+typedef struct {
+    uint32_t   gen;
+    BtSnapshot snap;
+    BtSettings cfg;
+} PcmPolicyJob;
+
+static int enforce_soft_volume_policy_bg(BtSnapshot *st, int want_soft) {
+    if (!st || !st->connected || !is_valid_dbus_path(st->pcm_path)) return 0;
+    if (st->soft_volume == want_soft) return 0;
+    if (access(BTAUDIO_RT_CLI, X_OK) != 0) return 0;
+    char scmd[320], sout[128];
+    snprintf(scmd, sizeof(scmd),
+             "LD_LIBRARY_PATH=/tmp/btaudio_rt/lib:/usr/lib:/usr/lib64 '%s' soft-volume '%s' %s >/dev/null 2>&1",
+             BTAUDIO_RT_CLI, st->pcm_path, want_soft ? "on" : "off");
+    if (run_cmd_capture(scmd, sout, sizeof(sout)) == 0) {
+        st->soft_volume = want_soft;
+        dlog("Enforced SoftVolume=%s on %s", want_soft ? "on" : "off", st->pcm_path);
+        return 1;
     }
-    if (strcmp(g_last_auto_pcm, st->pcm_path) == 0) return;
-    snprintf(g_last_auto_pcm, sizeof(g_last_auto_pcm), "%s", st->pcm_path);
-    alsa_mx_close_handle();
+    return 0;
+}
 
-    dlog("Detected BT headset: %s (%s), codec=%s, rate=%dHz",
-         st->dev_name, st->dev_mac, st->active_codec, st->sample_rate);
-
-    sync_bt_volume_from_shmvar(st, 1);
+static void *pcm_policy_worker(void *arg) {
+    PcmPolicyJob *job = (PcmPolicyJob *)arg;
+    BtSnapshot *st = &job->snap;
+    const BtSettings *cfg = &job->cfg;
+    uint32_t gen = job->gen;
+    int want_soft = cfg->a2dp_volume ? 0 : 1;
 
     /* Wait briefly for BlueZ AVDTP CONFIGURED -> OPEN handshake to settle before
      * applying codec switch or publishing /tmp/btdev_addr to MainUI. */
-    {
-        struct timespec settle = { 0, 450000000L };
-        nanosleep(&settle, NULL);
+    struct timespec settle = { 0, 450000000L };
+    nanosleep(&settle, NULL);
+    if (g_stop || __atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) != gen) {
+        free(job);
+        return NULL;
     }
 
-    /* Enforce BlueALSA SoftVolume on/off to match g_cfg.a2dp_volume (overrides /var/lib/bluealsa) */
-    enforce_soft_volume_policy(st);
+    /* Enforce BlueALSA SoftVolume on/off to match cfg->a2dp_volume (overrides /var/lib/bluealsa) */
+    (void)enforce_soft_volume_policy_bg(st, want_soft);
+    if (g_stop || __atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) != gen) {
+        free(job);
+        return NULL;
+    }
 
     const char *want = NULL;
-    if (g_cfg.codec_policy == POLICY_PREFER_LDAC) {
+    if (cfg->codec_policy == POLICY_PREFER_LDAC) {
         if (avail_has_codec(st, "LDAC")) want = "LDAC";
-    } else if (g_cfg.codec_policy == POLICY_AUTO_HD) {
+    } else if (cfg->codec_policy == POLICY_AUTO_HD) {
         const char *order[] = { "LDAC", "aptX-HD", "aptX", "AAC", NULL };
         for (int i = 0; order[i]; i++) {
             if (avail_has_codec(st, order[i])) { want = order[i]; break; }
         }
-    } else if (g_cfg.codec_policy == POLICY_PREFER_APTX_HD) {
+    } else if (cfg->codec_policy == POLICY_PREFER_APTX_HD) {
         if (avail_has_codec(st, "aptX-HD")) want = "aptX-HD";
-    } else if (g_cfg.codec_policy == POLICY_PREFER_APTX) {
+    } else if (cfg->codec_policy == POLICY_PREFER_APTX) {
         if (avail_has_codec(st, "aptX")) want = "aptX";
-    } else if (g_cfg.codec_policy == POLICY_PREFER_AAC) {
+    } else if (cfg->codec_policy == POLICY_PREFER_AAC) {
         if (avail_has_codec(st, "AAC")) want = "AAC";
     }
 
     int switched = 0;
     if (want && strcasecmp(st->active_codec, want) != 0) {
-        const char *cfg_hex = (strcasecmp(want, "LDAC") == 0) ? bt_ldac_rate_hex(g_cfg.ldac_rate) : NULL;
+        const char *cfg_hex = (strcasecmp(want, "LDAC") == 0) ? bt_ldac_rate_hex(cfg->ldac_rate) : NULL;
         dlog("Auto-selecting preferred codec %s (was %s)", want, st->active_codec);
         if (switch_pcm_codec(st->pcm_path, want, cfg_hex) == 0) {
             snprintf(st->active_codec, sizeof(st->active_codec), "%s", want);
@@ -1948,31 +1975,42 @@ static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
         }
     }
 
+    if (g_stop || __atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) != gen) {
+        free(job);
+        return NULL;
+    }
+
     /* If active codec is LDAC, enforce configured LDAC sample rate (e.g. 96 kHz for SonataBrick oversampling) */
     if (strcasecmp(st->active_codec, "LDAC") == 0) {
-        int want_hz = bt_ldac_rate_hz(g_cfg.ldac_rate);
-        const char *cfg_hex = bt_ldac_rate_hex(g_cfg.ldac_rate);
+        int want_hz = bt_ldac_rate_hz(cfg->ldac_rate);
+        const char *cfg_hex = bt_ldac_rate_hex(cfg->ldac_rate);
         if (want_hz > 0 && cfg_hex && st->sample_rate != want_hz) {
             dlog("Upgrading LDAC sample rate %d Hz -> %d Hz (%s)", st->sample_rate, want_hz, cfg_hex);
             if (switch_pcm_codec(st->pcm_path, "LDAC", cfg_hex) == 0) {
                 set_last_action("LDAC 已设为 %s / 24-bit",
-                                bt_ldac_rate_short(g_cfg.ldac_rate));
+                                bt_ldac_rate_short(cfg->ldac_rate));
                 switched = 1;
             }
         }
     }
 
     if (switched) {
-        /* Re-query bluealsa-cli info so snapshot immediately reflects new codec/sample_rate */
         struct timespec ts = { 0, 250000000L };
         nanosleep(&ts, NULL);
-        query_bluealsa_cli(st);
-        enforce_soft_volume_policy(st);
+        if (g_stop || __atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) != gen) {
+            free(job);
+            return NULL;
+        }
+        (void)enforce_soft_volume_policy_bg(st, want_soft);
+    }
+
+    if (g_stop || __atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) != gen) {
+        free(job);
+        return NULL;
     }
 
     /* When libshmvar takeover is active, keep /tmp/bt_alsa_volume_dev REMOVED so keymon stops
-     * forking 'amixer -D bluealsa' (which caused CPU stutter at 600 MHz & fought our volume curve).
-     * keymon still updates shmvar key 0 and draws the native volume OSD bar! */
+     * forking 'amixer -D bluealsa' (which caused CPU stutter at 600 MHz & fought our volume curve). */
     if (g_keyshm_ok) {
         unlink("/tmp/bt_alsa_volume_dev");
     } else if (st->dev_name[0]) {
@@ -1985,14 +2023,78 @@ static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
         int mn = snprintf(mbuf, sizeof(mbuf), "%s\n", st->dev_mac);
         if (mn > 0) (void)bt_write_file_atomic("/tmp/btdev_addr", mbuf, (size_t)mn);
     }
-    /* Immediately apply Brick hardware volume (0..20) to newly connected/reconfigured headset,
-     * then raise headset internal AVRCP amp ceiling ONLY when SoftVolume is active. */
-    sync_bt_volume_from_shmvar(st, 1);
-    if (!g_cfg.a2dp_volume && st->soft_volume && st->dev_mac[0]) {
+
+    int boosted = 0;
+    if (!cfg->a2dp_volume && st->soft_volume && st->dev_mac[0]) {
         boost_avrcp_hw_volume_async(st->dev_mac, 700);
-        g_post_boost_resync_ticks = 2;
+        boosted = 1;
         dlog("Sent AVRCP SetAbsoluteVolume(127) ceiling boost to %s (SoftVolume active)", st->dev_mac);
     }
+
+    if (__atomic_load_n(&g_pcm_policy_gen, __ATOMIC_ACQUIRE) == gen) {
+        if (boosted) __atomic_store_n(&g_pcm_policy_boosted, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pcm_policy_resync, 1, __ATOMIC_RELEASE);
+    }
+    free(job);
+    return NULL;
+}
+
+static void maybe_apply_policy_on_new_pcm(BtSnapshot *st) {
+    if (!st->connected || !st->pcm_path[0]) {
+        if (g_last_auto_pcm[0] || access("/tmp/btdev_addr", F_OK) == 0) {
+            /* Remove stale /tmp/btdev_addr on disconnect so MainUI never crash-loops on PCM not found! */
+            unlink("/tmp/btdev_addr");
+            unlink("/tmp/bt_alsa_volume_dev");
+        }
+        __atomic_add_fetch(&g_pcm_policy_gen, 1u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_pcm_policy_resync, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_pcm_policy_boosted, 0, __ATOMIC_RELEASE);
+        alsa_mx_close_handle();
+        g_last_auto_pcm[0] = '\0';
+        g_post_boost_resync_ticks = 0;
+        return;
+    }
+
+    if (strcmp(g_last_auto_pcm, st->pcm_path) == 0) {
+        if (__atomic_exchange_n(&g_pcm_policy_resync, 0, __ATOMIC_ACQ_REL)) {
+            int boosted = __atomic_exchange_n(&g_pcm_policy_boosted, 0, __ATOMIC_ACQ_REL);
+            alsa_mx_close_handle();
+            query_bluealsa_cli(st);
+            sync_bt_volume_from_shmvar(st, 1);
+            if (boosted) g_post_boost_resync_ticks = 2;
+        }
+        return;
+    }
+
+    snprintf(g_last_auto_pcm, sizeof(g_last_auto_pcm), "%s", st->pcm_path);
+    alsa_mx_close_handle();
+
+    dlog("Detected BT headset: %s (%s), codec=%s, rate=%dHz",
+         st->dev_name, st->dev_mac, st->active_codec, st->sample_rate);
+
+    sync_bt_volume_from_shmvar(st, 1);
+
+    uint32_t gen = __atomic_add_fetch(&g_pcm_policy_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_pcm_policy_resync, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pcm_policy_boosted, 0, __ATOMIC_RELEASE);
+
+    PcmPolicyJob *job = (PcmPolicyJob *)calloc(1, sizeof(*job));
+    if (!job) return;
+    job->gen = gen;
+    job->snap = *st;
+    job->cfg = g_cfg;
+
+    pthread_t thr;
+    pthread_attr_t ta;
+    pthread_attr_init(&ta);
+    pthread_attr_setdetachstate(&ta, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&thr, &ta, pcm_policy_worker, job) != 0) {
+        pthread_attr_destroy(&ta);
+        free(job);
+        dlog("WARN: failed to start pcm_policy_worker thread");
+        return;
+    }
+    pthread_attr_destroy(&ta);
 }
 
 static void spawn_daemon_sh_bg(const char *arg) {
@@ -2210,7 +2312,7 @@ static int bt_disconnect_sync(const char *mac, uint32_t my_gen) {
 }
 
 static int bt_connect_a2dp_sync(const char *mac, const char *label, int max_attempts,
-                                int quiet_boot, uint32_t my_gen,
+                                int quiet_boot, int fast_switch, uint32_t my_gen,
                                 char *err_summary, size_t err_cap) {
     if (err_summary && err_cap > 0) err_summary[0] = '\0';
     char dev_path[64];
@@ -2221,9 +2323,11 @@ static int bt_connect_a2dp_sync(const char *mac, const char *label, int max_atte
     if (max_attempts < 1) max_attempts = 1;
     if (max_attempts > 3) max_attempts = 3;
 
-    ensure_hci0_bondable();
-    bt_ensure_discovery_stopped(my_gen);
-    bt_trust_mac_best_effort(mac, my_gen);
+    if (!fast_switch) {
+        ensure_hci0_bondable();
+        bt_ensure_discovery_stopped(my_gen);
+        bt_trust_mac_best_effort(mac, my_gen);
+    }
 
     int use_dbus = (access("/usr/bin/dbus-send", X_OK) == 0);
     for (int attempt = 1; attempt <= max_attempts; attempt++) {
@@ -2317,6 +2421,114 @@ typedef struct {
     uint32_t gen;
 } BtOpJob;
 
+static int query_bt_battery_pct(const char *mac) {
+    if (!is_valid_bt_mac(mac)) return -1;
+    char dev_path[64], out[256];
+    if (bt_mac_to_dbus_path(mac, dev_path, sizeof(dev_path)) == 0 &&
+        access("/usr/bin/dbus-send", X_OK) == 0) {
+        char *av[] = {
+            "dbus-send", "--system", "--print-reply", "--reply-timeout=1500",
+            "--dest=org.bluez", dev_path, "org.freedesktop.DBus.Properties.Get",
+            "string:org.bluez.Battery1", "string:Percentage", NULL
+        };
+        if (run_argv_capture_timeout("/usr/bin/dbus-send", av, out, sizeof(out), 2000, 0) == 0) {
+            const char *bp = strstr(out, "byte ");
+            if (bp) {
+                int v = atoi(bp + 5);
+                if (v >= 0 && v <= 100) return v;
+            }
+        }
+    }
+    if (g_cfg.hfp_battery && access("/usr/bin/dbus-send", X_OK) == 0) {
+        char umac[24];
+        for (int i = 0; i < 17; i++) {
+            umac[i] = (mac[i] == ':') ? '_' : (char)toupper((unsigned char)mac[i]);
+        }
+        umac[17] = '\0';
+        char ba_path[96];
+        snprintf(ba_path, sizeof(ba_path), "/org/bluealsa/hci0/dev_%s/rfcomm", umac);
+        char *av[] = {
+            "dbus-send", "--system", "--print-reply", "--reply-timeout=1500",
+            "--dest=org.bluealsa", ba_path, "org.freedesktop.DBus.Properties.Get",
+            "string:org.bluealsa.RFCOMM1", "string:Battery", NULL
+        };
+        if (run_argv_capture_timeout("/usr/bin/dbus-send", av, out, sizeof(out), 2000, 0) == 0) {
+            const char *bp = strstr(out, "byte ");
+            if (bp) {
+                int v = atoi(bp + 5);
+                if (v >= 0 && v <= 100) return v;
+            }
+        }
+    }
+    if (g_cfg.hfp_battery && access(BTAUDIO_RT_CLI, X_OK) == 0) {
+        char *av[] = { BTAUDIO_RT_CLI, "list-devices", NULL };
+        /* Best-effort fallback if BlueALSA CLI is ever present */
+        if (run_argv_capture_timeout(BTAUDIO_RT_CLI, av, out, sizeof(out), 1500, 0) == 0 && out[0]) {
+            const char *pos = strstr(out, "Battery:");
+            if (pos) {
+                int v = atoi(pos + 8);
+                if (v >= 0 && v <= 100) return v;
+            }
+        }
+    }
+    return -1;
+}
+
+static void *hfp_connect_worker(void *arg) {
+    char *mac = (char *)arg;
+    char dev_path[64], out[256];
+    char umac[24];
+    for (int i = 0; i < 17; i++) {
+        umac[i] = (mac[i] == ':') ? '_' : (char)toupper((unsigned char)mac[i]);
+    }
+    umac[17] = '\0';
+    char ba_path[96];
+    snprintf(ba_path, sizeof(ba_path), "/org/bluealsa/hci0/dev_%s/rfcomm", umac);
+
+    if (access("/usr/bin/dbus-send", X_OK) == 0 && bt_mac_to_dbus_path(mac, dev_path, sizeof(dev_path)) == 0) {
+        char *av_chk[] = {
+            "dbus-send", "--system", "--print-reply", "--reply-timeout=1500",
+            "--dest=org.bluealsa", ba_path, "org.freedesktop.DBus.Properties.Get",
+            "string:org.bluealsa.RFCOMM1", "string:Battery", NULL
+        };
+        if (run_argv_capture_timeout("/usr/bin/dbus-send", av_chk, out, sizeof(out), 2000, 0) != 0) {
+            char *av_hfp[] = {
+                "dbus-send", "--system", "--print-reply", "--reply-timeout=3000",
+                "--dest=org.bluez", dev_path, "org.bluez.Device1.ConnectProfile",
+                "string:" BTAUDIO_HFP_HF_UUID, NULL
+            };
+            int rc = run_argv_capture_timeout("/usr/bin/dbus-send", av_hfp, out, sizeof(out), 3500, 0);
+            dlog("BT-P3.5: HFP battery ConnectProfile(%s) rc=%d", mac, rc);
+            if (rc == 0) {
+                usleep(1200000);
+            }
+        }
+        g_bt_bat_last_s = 0;
+        __atomic_store_n(&g_force_sync, 1, __ATOMIC_RELEASE);
+    }
+    free(mac);
+    __atomic_store_n(&g_hfp_op_active, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void launch_hfp_connect_once(const char *mac) {
+    if (!is_valid_bt_mac(mac)) return;
+    if (__atomic_exchange_n(&g_hfp_op_active, 1, __ATOMIC_ACQ_REL)) return;
+    snprintf(g_hfp_tried_mac, sizeof(g_hfp_tried_mac), "%.17s", mac);
+    char *copy = strdup(mac);
+    if (!copy) {
+        __atomic_store_n(&g_hfp_op_active, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    pthread_t thr;
+    if (pthread_create(&thr, NULL, hfp_connect_worker, copy) == 0) {
+        pthread_detach(thr);
+    } else {
+        free(copy);
+        __atomic_store_n(&g_hfp_op_active, 0, __ATOMIC_RELEASE);
+    }
+}
+
 static void *bt_op_worker(void *arg) {
     BtOpJob *job = (BtOpJob *)arg;
     char err_msg[64] = "";
@@ -2334,10 +2546,14 @@ static void *bt_op_worker(void *arg) {
             set_last_action("正在切至 %.40s...", job->label);
             __atomic_store_n(&g_force_snap, 1, __ATOMIC_RELEASE);
             (void)bt_disconnect_sync(job->disc_mac, job->gen);
-            sleep_interruptible_ms(400, job->gen);
+            for (int w = 0; w < 10 && !op_should_abort(job->gen); w++) {
+                if (!hci0_has_acl_link()) break;
+                sleep_interruptible_ms(50, job->gen);
+            }
         }
         int rc = bt_connect_a2dp_sync(job->mac, job->label, job->max_attempts,
-                                      job->quiet_boot, job->gen, err_msg, sizeof(err_msg));
+                                      job->quiet_boot, job->kind == BT_OP_SWITCH,
+                                      job->gen, err_msg, sizeof(err_msg));
         if (!op_should_abort(job->gen)) {
             if (rc == 0) {
                 bt_normalize_mac(job->mac, g_last_mac, sizeof(g_last_mac));
@@ -2411,7 +2627,7 @@ static const char *find_paired_label(const BtSnapshot *st, const char *mac) {
 static void handle_cmd_file(BtSnapshot *st) {
     FILE *f = fopen(BTAUDIO_CMD_PATH, "r");
     if (!f) return;
-    char line[128] = "";
+    char line[256] = "";
     if (fgets(line, sizeof(line), f)) {}
     fclose(f);
     unlink(BTAUDIO_CMD_PATH);
@@ -2506,8 +2722,12 @@ static void handle_cmd_file(BtSnapshot *st) {
         }
     } else if (strncmp(line, "switch ", 7) == 0) {
         bt_daemon_preview_stop();
+        g_manual_disconnect = 1;
+        bt_reconn_cancel(&g_reconn);
         const char *arg = line + 7;
         if (is_valid_bt_mac(arg)) {
+            (void)bi_player_send_cmd(BI_PLAYER_SONATA, "pause");
+            (void)bi_player_send_cmd(BI_PLAYER_KIKOERU, "pause");
             snprintf(g_preferred_mac, sizeof(g_preferred_mac), "%.17s", arg);
             int already_in_pcms = 0;
             for (int i = 0; i < g_conn_mac_count; i++) {
@@ -2530,12 +2750,16 @@ static void handle_cmd_file(BtSnapshot *st) {
         }
     } else if (strcmp(line, "disconnect") == 0) {
         bt_daemon_preview_stop();
+        g_manual_disconnect = 1;
+        bt_reconn_cancel(&g_reconn);
         g_preferred_mac[0] = '\0';
         if (st->connected && is_valid_bt_mac(st->dev_mac)) {
             set_last_action("正在断开蓝牙...");
             launch_bt_op(BT_OP_DISCONNECT, st->dev_mac, NULL, st->dev_name, 1, 0);
         }
     } else if (strcmp(line, "connect") == 0 || strncmp(line, "connect ", 8) == 0) {
+        g_manual_disconnect = 0;
+        bt_reconn_cancel(&g_reconn);
         const char *arg = (strncmp(line, "connect ", 8) == 0) ? (line + 8) : NULL;
         char target_mac[24] = "";
         char disk_mac[24] = "";
@@ -2639,6 +2863,7 @@ int main(int argc, char **argv) {
     int prev_ba_pid = 0;
     int prev_connected = -1;
     char prev_dev_name[96] = "";
+    char prev_dev_mac[24] = "";
     int prev_has_acl = -1;
     int ba_pid_cache = 0;
     int btd_pid_cache = 0;
@@ -2693,6 +2918,7 @@ int main(int argc, char **argv) {
 
         BtSnapshot st;
         memset(&st, 0, sizeof(st));
+        st.bat_pct        = -1;
         st.daemon_running = 1;
         st.daemon_pid     = (int)getpid();
         st.daemon_rss_kb  = get_self_rss_kb();
@@ -2822,48 +3048,106 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (!st.bt_rfkill || !st.hci0_up || access("/tmp/btaudio_restarting", F_OK) == 0) {
+            g_manual_disconnect = 1;
+            bt_reconn_cancel(&g_reconn);
+        }
+        /* Headset battery (zero-intrusion GATT Battery1, throttled 30s; HFP fallback only if opted in) */
+        if (st.connected && is_valid_bt_mac(st.dev_mac)) {
+            if (prev_connected != 1 || strcasecmp(g_bt_bat_mac, st.dev_mac) != 0 ||
+                g_bt_bat_last_s == 0 || (now_s - g_bt_bat_last_s) >= 30u) {
+                g_bt_bat_pct = query_bt_battery_pct(st.dev_mac);
+                g_bt_bat_last_s = now_s ? now_s : 1u;
+                snprintf(g_bt_bat_mac, sizeof(g_bt_bat_mac), "%.17s", st.dev_mac);
+            }
+            st.bat_pct = g_bt_bat_pct;
+            if (g_cfg.hfp_battery && g_bt_bat_pct < 0 &&
+                !__atomic_load_n(&g_bt_op_active, __ATOMIC_ACQUIRE) &&
+                strcasecmp(g_hfp_tried_mac, st.dev_mac) != 0) {
+                launch_hfp_connect_once(st.dev_mac);
+            }
+            g_manual_disconnect = 0;
+            bt_reconn_cancel(&g_reconn);
+        } else {
+            g_bt_bat_pct = -1;
+            g_bt_bat_last_s = 0;
+            g_bt_bat_mac[0] = '\0';
+            g_hfp_tried_mac[0] = '\0';
+            st.bat_pct = -1;
+        }
         /* BT-Q2 (A): immediate pause on A2DP disconnect, never auto-resume on reconnect */
         if (st.connected && st.dev_name[0]) {
             snprintf(prev_dev_name, sizeof(prev_dev_name), "%s", st.dev_name);
+        }
+        if (st.connected && is_valid_bt_mac(st.dev_mac)) {
+            snprintf(prev_dev_mac, sizeof(prev_dev_mac), "%.17s", st.dev_mac);
         }
         if (prev_connected == 1 && !st.connected) {
             bt_daemon_preview_stop();
             (void)bi_player_send_cmd(BI_PLAYER_SONATA, "pause");
             (void)bi_player_send_cmd(BI_PLAYER_KIKOERU, "pause");
             last_paired_s = 0;
-            dlog("BT-Q2: A2DP disconnected -> paused active players");
+            dlog("BT-Q2: A2DP disconnected -> paused active players (manual=%d)", g_manual_disconnect);
             (void)bi_osd_device_toast_send("bt", prev_dev_name, 0, 2200);
+            if (!g_manual_disconnect && st.bt_rfkill && st.hci0_up && st.bluealsa_running &&
+                is_valid_bt_mac(prev_dev_mac) && find_paired_label(&st, prev_dev_mac) != NULL) {
+                bt_reconn_arm(&g_reconn, prev_dev_mac, prev_dev_name, now_s);
+                dlog("BT-P3.5: unexpected drop for %s -> armed backoff reconnect (5/15/30/60s)", prev_dev_mac);
+            }
             prev_dev_name[0] = '\0';
+            prev_dev_mac[0] = '\0';
         } else if (prev_connected == 0 && st.connected) {
             last_paired_s = 0;
-            (void)bi_osd_device_toast_send("bt", st.dev_name, 1, 2200);
+            if (st.bat_pct >= 0) {
+                char tbuf[140];
+                snprintf(tbuf, sizeof(tbuf), "%.80s (%s · %d%%)",
+                         st.dev_name[0] ? st.dev_name : st.dev_mac,
+                         st.active_codec[0] ? st.active_codec : "A2DP",
+                         st.bat_pct);
+                (void)bi_osd_device_toast_send("bt", tbuf, 1, 2400);
+            } else {
+                (void)bi_osd_device_toast_send("bt", st.dev_name, 1, 2200);
+            }
         }
         prev_connected = st.connected;
+        if (!st.connected && g_reconn.active && st.bt_rfkill && st.hci0_up && st.bluealsa_running &&
+            !__atomic_load_n(&g_bt_op_active, __ATOMIC_ACQUIRE)) {
+            char rmac[24], rlbl[64];
+            if (bt_reconn_poll_due(&g_reconn, now_s, rmac, sizeof(rmac), rlbl, sizeof(rlbl))) {
+                dlog("BT-P3.5: unexpected-drop reconnect %d/%d -> %s",
+                     g_reconn.attempts_done, BT_RECONN_MAX_ATTEMPTS, rmac);
+                launch_bt_op(BT_OP_CONNECT, rmac, NULL, rlbl, 1, 1);
+            }
+        }
 
         int rrc = bi_audio_route_read(&route_st, &route_cache);
         if (rrc == 0) route_ok = 1;
         else if (rrc < 0) { route_ok = 0; memset(&route_st, 0, sizeof(route_st)); }
         if (!usbaudio_daemon_alive()) {
             int rlfd = bi_audio_route_lock();
-            rrc = bi_audio_route_read(&route_st, &route_cache);
-            if (rrc == 0) route_ok = 1;
-            else if (rrc < 0) { route_ok = 0; memset(&route_st, 0, sizeof(route_st)); }
-            BiAudioRoute auto_r = st.connected ? BI_ROUTE_BT : BI_ROUTE_BUILTIN;
-            BiAudioRouteState base_r;
-            memset(&base_r, 0, sizeof(base_r));
-            if (route_ok) base_r = route_st;
-            int manual_ok = (base_r.manual_route == BI_ROUTE_BUILTIN) ||
-                            (base_r.manual_route == BI_ROUTE_BT && st.connected);
-            BiAudioRoute eff_r = (base_r.manual_override && manual_ok) ? base_r.manual_route : auto_r;
-            if (!route_ok || base_r.effective != eff_r || base_r.auto_route != auto_r) {
-                base_r.effective = eff_r;
-                base_r.auto_route = auto_r;
-                base_r.updated_ms = (uint64_t)time(NULL) * 1000ULL;
-                bi_audio_route_write(&base_r);
-                route_st = base_r;
-                route_ok = 1;
+            if (rlfd < 0) {
+                dlog("WARN: audio_route.lock busy, skipping route write this tick");
+            } else {
+                rrc = bi_audio_route_read(&route_st, &route_cache);
+                if (rrc == 0) route_ok = 1;
+                else if (rrc < 0) { route_ok = 0; memset(&route_st, 0, sizeof(route_st)); }
+                BiAudioRoute auto_r = st.connected ? BI_ROUTE_BT : BI_ROUTE_BUILTIN;
+                BiAudioRouteState base_r;
+                memset(&base_r, 0, sizeof(base_r));
+                if (route_ok) base_r = route_st;
+                int manual_ok = (base_r.manual_route == BI_ROUTE_BUILTIN) ||
+                                (base_r.manual_route == BI_ROUTE_BT && st.connected);
+                BiAudioRoute eff_r = (base_r.manual_override && manual_ok) ? base_r.manual_route : auto_r;
+                if (!route_ok || base_r.effective != eff_r || base_r.auto_route != auto_r) {
+                    base_r.effective = eff_r;
+                    base_r.auto_route = auto_r;
+                    base_r.updated_ms = bt_mono_ms();
+                    bi_audio_route_write(&base_r);
+                    route_st = base_r;
+                    route_ok = 1;
+                }
+                bi_audio_route_unlock(rlfd);
             }
-            bi_audio_route_unlock(rlfd);
         }
         int usb_route_active = (route_ok && route_st.effective == BI_ROUTE_USB);
 

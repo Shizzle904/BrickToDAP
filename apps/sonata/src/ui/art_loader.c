@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <zlib.h>
 #include "app_state.h"
+#include "art_cache.h"
 #include "auto_cover.h"
 
 /* ============================ shared art state ============================ */
@@ -68,142 +69,35 @@ static int loader_started = 0;
 static pthread_t loader_thr;
 
 /* ---------- P4: compressed disk thumbnail cache (cache/thumbs/, 40MB cap, mtime LRU prune) ---------- */
-#define THB_MAGIC      0x54484231u
-#define THB_DIR        "cache/thumbs"
-#define THB_MAX_BYTES  (40ULL * 1024ULL * 1024ULL)
-#define THB_TRIM_BYTES (32ULL * 1024ULL * 1024ULL)
+#define THB_DIR        ART_THB_DIR
+#define THB_MAX_BYTES  ART_THB_MAX_BYTES
+#define THB_TRIM_BYTES ART_THB_TRIM_BYTES
 /* Generated covers are kept apart from real artwork, and are only looked up after the search for
  * real artwork has failed. */
-#define GEN_DIR        "cache/covers"
-#define GEN_MAX_BYTES  (8ULL * 1024ULL * 1024ULL)
-#define GEN_TRIM_BYTES (6ULL * 1024ULL * 1024ULL)
-
-typedef struct { char name[48]; time_t mt; size_t sz; } ThbFile;
-
-static int cmp_thb_mt(const void *a, const void *b) {
-    const ThbFile *x = (const ThbFile *)a, *y = (const ThbFile *)b;
-    return (x->mt > y->mt) - (x->mt < y->mt);
-}
-
-static uint64_t fnv_update(uint64_t h, const void *data, size_t n) {
-    const unsigned char *p = (const unsigned char *)data;
-    for (size_t i = 0; i < n; i++) {
-        h ^= (uint64_t)p[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
+#define GEN_DIR        ART_GEN_DIR
+#define GEN_MAX_BYTES  ART_GEN_MAX_BYTES
+#define GEN_TRIM_BYTES ART_GEN_TRIM_BYTES
 
 static uint64_t sampled_pixel_hash(const Img *im) {
-    if (!im || !im->px || im->size <= 0) return 0;
-    uint64_t h = 14695981039346656037ULL;
-    int sz = im->size;
-    h = fnv_update(h, &sz, sizeof(sz));
-    size_t total = (size_t)sz * (size_t)sz * 4u;
-    size_t stride = total > 4096u ? (total / 1024u) : 16u;
-    if (stride < 4u) stride = 4u;
-    for (size_t i = 0; i < total; i += stride) {
-        size_t chunk = (i + 4u <= total) ? 4u : (total - i);
-        h = fnv_update(h, im->px + i, chunk);
-    }
-    return h ? h : 1ULL;
+    if (!im) return 0;
+    return art_cache_sampled_hash(im->px, im->size);
 }
 
 static int thumb_disk_key(const char *song_path, const char *album, int size, char *out_path, size_t out_n) {
-    if (!song_path || !song_path[0]) return 0;
-    uint64_t h = 14695981039346656037ULL;
-    const char *sl = strrchr(song_path, '/');
-    if (album && album[0] && sl && sl > song_path) {
-        /* Deduplicate thumbnails across all tracks sharing the same (parent dir, album, size). */
-        h = fnv_update(h, "ALB1", 4);
-        h = fnv_update(h, song_path, (size_t)(sl - song_path));
-        h = fnv_update(h, "\0", 1);
-        h = fnv_update(h, album, strlen(album));
-        uint64_t szv = (uint64_t)size;
-        h = fnv_update(h, &szv, sizeof(szv));
-    } else {
-        struct stat st;
-        if (stat(song_path, &st) != 0) return 0;
-        h = fnv_update(h, song_path, strlen(song_path));
-        uint64_t meta[3] = { (uint64_t)st.st_mtime, (uint64_t)st.st_size, (uint64_t)size };
-        h = fnv_update(h, meta, sizeof(meta));
-    }
-    snprintf(out_path, out_n, "%s/%016llx.thb", THB_DIR, (unsigned long long)h);
-    return 1;
+    return art_cache_thumb_key(song_path, album, size, THB_DIR, out_path, out_n);
 }
 
 static int thumb_disk_load(const char *thb_path, int size, Img *out) {
-    FILE *f = fopen(thb_path, "rb");
-    if (!f) return -1;
-    uint32_t hdr[3];
-    if (fread(hdr, sizeof(uint32_t), 3, f) != 3 || hdr[0] != THB_MAGIC || (int)hdr[1] != size) {
-        fclose(f);
-        return -1;
-    }
-    size_t raw_bytes = (size_t)size * (size_t)size * 4;
-    uint32_t zlen = hdr[2];
-    if (zlen == 0 || (size_t)zlen > raw_bytes + 4096) { fclose(f); return -1; }
-    uint8_t *zbuf = malloc(zlen);
-    uint8_t *px = malloc(raw_bytes);
-    if (!zbuf || !px) { free(zbuf); free(px); fclose(f); return -1; }
-    int ok = (fread(zbuf, 1, zlen, f) == zlen);
-    fclose(f);
-    if (ok) {
-        uLongf dlen = (uLongf)raw_bytes;
-        if (uncompress(px, &dlen, zbuf, (uLong)zlen) == Z_OK && dlen == (uLongf)raw_bytes) {
-            free(zbuf);
-            out->px = px;
-            out->size = size;
-            return 0;
-        }
-    }
-    free(zbuf);
-    free(px);
-    return -1;
-}
-
-static void disk_prune(const char *dir, unsigned long long max_bytes, unsigned long long trim_bytes) {
-    DIR *dp = opendir(dir);
-    if (!dp) return;
-    ThbFile *arr = NULL;
-    int n = 0, cap = 0;
-    unsigned long long total = 0;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        char full[128];
-        if (snprintf(full, sizeof(full), "%s/%s", dir, de->d_name) >= (int)sizeof(full)) continue;
-        struct stat st;
-        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-        total += (unsigned long long)st.st_size;
-        if (n == cap) {
-            int nc = cap ? cap * 2 : 256;
-            ThbFile *na = realloc(arr, (size_t)nc * sizeof(ThbFile));
-            if (!na) break;
-            arr = na; cap = nc;
-        }
-        snprintf(arr[n].name, sizeof(arr[n].name), "%s", de->d_name);
-        arr[n].mt = st.st_mtime;
-        arr[n].sz = (size_t)st.st_size;
-        n++;
-    }
-    closedir(dp);
-    if (total > max_bytes && n > 0) {
-        qsort(arr, (size_t)n, sizeof(ThbFile), cmp_thb_mt);
-        for (int i = 0; i < n && total > trim_bytes; i++) {
-            char full[128];
-            snprintf(full, sizeof(full), "%s/%s", dir, arr[i].name);
-            if (unlink(full) == 0) {
-                total = (total > (unsigned long long)arr[i].sz) ? (total - (unsigned long long)arr[i].sz) : 0;
-            }
-        }
-    }
-    free(arr);
+    uint8_t *px = NULL;
+    if (art_cache_load(thb_path, size, &px) != 0) return -1;
+    out->px = px;
+    out->size = size;
+    return 0;
 }
 
 static void thumb_disk_prune_if_needed(void) {
-    disk_prune(THB_DIR, THB_MAX_BYTES, THB_TRIM_BYTES);
-    disk_prune(GEN_DIR, GEN_MAX_BYTES, GEN_TRIM_BYTES);
+    (void)art_cache_prune_dir(THB_DIR, THB_MAX_BYTES, THB_TRIM_BYTES);
+    (void)art_cache_prune_dir(GEN_DIR, GEN_MAX_BYTES, GEN_TRIM_BYTES);
 }
 
 /* Called from the loader and from the desktop cover export. */
@@ -241,30 +135,7 @@ static void thumb_disk_save_locked(const char *thb_path, const Img *im, int wear
     }
 
     if (!dir_ok) { mkdir("cache", 0755); mkdir(THB_DIR, 0755); mkdir(GEN_DIR, 0755); dir_ok = 1; }
-    size_t raw_bytes = (size_t)im->size * (size_t)im->size * 4;
-    uLongf zbound = compressBound((uLong)raw_bytes);
-    uint8_t *zbuf = malloc((size_t)zbound);
-    if (!zbuf) return;
-    uLongf zlen = zbound;
-    if (compress2(zbuf, &zlen, im->px, (uLong)raw_bytes, Z_BEST_SPEED) != Z_OK) {
-        free(zbuf);
-        return;
-    }
-    char tmp[160];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", thb_path);
-    int saved = 0;
-    FILE *f = fopen(tmp, "wb");
-    if (f) {
-        uint32_t hdr[3] = { THB_MAGIC, (uint32_t)im->size, (uint32_t)zlen };
-        int ok = (fwrite(hdr, sizeof(uint32_t), 3, f) == 3 && fwrite(zbuf, 1, (size_t)zlen, f) == (size_t)zlen);
-        if (fclose(f) != 0) ok = 0;
-        if (ok && rename(tmp, thb_path) == 0) saved = 1;
-        else unlink(tmp);
-    } else {
-        dir_ok = 0;                 /* e.g. the card was full when mkdir ran: try again next time */
-    }
-    free(zbuf);
-    if (saved) {
+    if (art_cache_save_raw(thb_path, im->px, im->size) == 0) {
         last_save_ms = now_ms;
         if (wear_guard) {
             session_writes++;
@@ -275,6 +146,8 @@ static void thumb_disk_save_locked(const char *thb_path, const Img *im, int wear
             last_prune_ms = now_ms;
             thumb_disk_prune_if_needed();
         }
+    } else {
+        dir_ok = 0; /* e.g. the card was full when mkdir ran: try again next time */
     }
 }
 

@@ -16,6 +16,7 @@ enum {
     SYS_SUB_DISP = 0,
     SYS_SUB_NET,
     SYS_SUB_POWER,
+    SYS_SUB_KEYS,
     SYS_SUB_COUNT
 };
 
@@ -34,13 +35,19 @@ enum {
     ROW_WIFI_SCAN,
     ROW_USB_MTP,
 
-    ROW_SWITCH_STOCK = 300,
-    ROW_IDLE_TAKEOVER,
+    ROW_IDLE_TAKEOVER = 300,
     ROW_IDLE_DIM,
     ROW_IDLE_SLEEP,
     ROW_REBOOT,
     ROW_POWEROFF,
-    ROW_CHARGE_LIMIT
+
+    ROW_LED_MODE = 400,
+    ROW_LED_BRIGHT,
+    ROW_LED_COLOR,
+    ROW_LED_STATUS,
+    ROW_LED_NIGHT,
+    ROW_ZONE_FX = 410,     /* + BpLedZone */
+    ROW_ZONE_COLOR = 420
 };
 
 #define SYS_POP_MAX 16
@@ -94,7 +101,7 @@ typedef struct {
     BpInputConfig  icfg;
     uint32_t       next_poll_ms;
     BpIdleConfig   idle;
-    int            chg_alive, chg_stop, chg_hold, chg_ok;
+    BpLedConfig    led;
 } SysPageState;
 
 static SysPageState g_sys;
@@ -104,22 +111,13 @@ static const int DIM_MINS[] = { 0, 1, 2, 3, 5, 10, 15, 30 };
 static const int SLEEP_MINS[] = { 0, 1, 3, 5, 10, 15, 30, 60 };
 #define IDLE_CHOICES 8
 
-/* Charge limit choices; the same three as the MENU+SELECT overlay. */
-static const int CHARGE_STOPS[] = { 0, 80, 60 };
-#define CHARGE_CHOICES 3
+static const int LED_BRIGHT[] = { 10, 25, 50, 75, 100 };
+#define LED_BRIGHT_CHOICES 5
 
-/* Returns 1 when something shown on screen changed. */
-static int charge_refresh(void) {
-    int stop = 0, hold = 0, ok = 1;
-    int alive = power_ctrl_charge_state(&stop, &hold, &ok) == 0;
-    int changed = alive != g_sys.chg_alive || stop != g_sys.chg_stop || hold != g_sys.chg_hold || ok != g_sys.chg_ok;
-    g_sys.chg_alive = alive;
-    g_sys.chg_stop = stop;
-    g_sys.chg_hold = hold;
-    g_sys.chg_ok = ok;
-    return changed;
+static int led_bright_idx(void) {
+    for (int i = 0; i < LED_BRIGHT_CHOICES; i++) if (LED_BRIGHT[i] == power_ctrl_rgb_get_bright()) return i;
+    return 2;
 }
-
 static int minutes_idx(const int *table, int minutes) {
     int best = 0;
     for (int i = 1; i < IDLE_CHOICES; i++) {
@@ -188,10 +186,36 @@ static const char *choice_label_for_row(int row_id, int idx) {
         snprintf(mbuf[k][idx], sizeof(mbuf[k][idx]), "%d %s", m, bu_tr("分钟", "min"));
         return mbuf[k][idx];
     }
-    if (row_id == ROW_CHARGE_LIMIT) {
-        if (idx == 1) return bu_tr("充到 80%", "Stop at 80%");
-        if (idx == 2) return bu_tr("充到 60%", "Stop at 60%");
-        return bu_tr("关 (充满)", "Off (100%)");
+    if (row_id == ROW_LED_MODE) return power_ctrl_rgb_mode_label(idx, is_zh);
+    if (row_id == ROW_LED_COLOR || (row_id >= ROW_ZONE_COLOR && row_id < ROW_ZONE_COLOR + BP_ZONE_COUNT)) {
+        return bp_led_color_label(idx, is_zh);
+    }
+    if (row_id == ROW_LED_BRIGHT && idx >= 0 && idx < LED_BRIGHT_CHOICES) {
+        static const char *const pct[LED_BRIGHT_CHOICES] = { "10%", "25%", "50%", "75%", "100%" };
+        return pct[idx];
+    }
+    if (row_id >= ROW_ZONE_FX && row_id < ROW_ZONE_FX + BP_ZONE_COUNT) {
+        static const char *const zh[BP_ZFX_COUNT] = { "跟随整体", "关闭", "常亮", "呼吸", "流动", "电量条" };
+        static const char *const en[BP_ZFX_COUNT] = { "Follow", "Off", "Static", "Breathe", "Run", "Battery" };
+        static const char *const dzh[BP_ZFX_COUNT] = { "", "本区不亮", "单独配色", "单独配色明暗", "单独配色流水", "颗数表示电量" };
+        static const char *const den[BP_ZFX_COUNT] = { "", "zone dark", "own color", "own color pulse", "own color flow", "count = level" };
+        static char zbuf[BP_ZONE_COUNT][BP_ZFX_COUNT][112];
+        if (idx < 0 || idx >= BP_ZFX_COUNT) return "";
+        int z = row_id - ROW_ZONE_FX;
+        const char *what = idx == BP_ZFX_FOLLOW ? power_ctrl_rgb_mode_name(is_zh) : (is_zh ? dzh[idx] : den[idx]);
+        /* With status colors on, playback puts the audio quality color on the top bar. */
+        const char *note = (z == BP_ZONE_TOP && g_sys.led.status)
+                         ? (is_zh ? "，播放时显示音质" : ", quality color in playback") : "";
+        snprintf(zbuf[z][idx], sizeof(zbuf[z][idx]), is_zh ? "%s（%s%s）" : "%s (%s%s)",
+                 is_zh ? zh[idx] : en[idx], what, note);
+        return zbuf[z][idx];
+    }
+    if (row_id == ROW_LED_STATUS) {
+        return idx ? bu_tr("开启（播放时顶部显示音质色）", "ON (quality color on top)")
+                   : bu_tr("关闭（只按所选灯效）", "OFF (effects only)");
+    }
+    if (row_id == ROW_LED_NIGHT) {
+        return idx ? bu_tr("开启", "ON") : bu_tr("关闭", "OFF");
     }
     if (row_id == ROW_DIM || row_id == ROW_REDUCED_MOTION || row_id == ROW_IDLE_TAKEOVER ||
         row_id == ROW_WIFI_TOGGLE || row_id == ROW_USB_MTP) {
@@ -443,6 +467,7 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
             r->choice_count = 2;
             r->choice_idx = rm;
         }
+    } else if (sub == SYS_SUB_KEYS) {
         if (n < max_rows) {
             int fi = fn_to_idx(g_sys.icfg.fn_action);
             SysRow *r = &rows[n++];
@@ -473,6 +498,36 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
             r->choice_count = power_ctrl_qk_count();
             r->choice_idx = f2i;
         }
+
+#define LED_ROW(rid, text, count, cur) do { \
+            if (n < max_rows) { \
+                SysRow *r = &rows[n++]; \
+                r->id = (rid); \
+                snprintf(r->label, sizeof(r->label), "%s", (text)); \
+                snprintf(r->value, sizeof(r->value), "%s", choice_label_for_row(r->id, (cur))); \
+                r->is_choice = 1; \
+                r->choice_count = (count); \
+                r->choice_idx = (cur); \
+            } \
+        } while (0)
+        const char *zone_name[BP_ZONE_COUNT] = {
+            bu_tr("顶部灯条", "Top Bar LEDs"), bu_tr("肩键灯", "Shoulder LEDs"), bu_tr("F1/F2 灯", "F1/F2 LEDs")
+        };
+        LED_ROW(ROW_LED_MODE, bu_tr("灯效 (整体)", "LED Effect"), power_ctrl_rgb_mode_count(), power_ctrl_rgb_get_mode());
+        LED_ROW(ROW_LED_BRIGHT, bu_tr("灯光亮度", "LED Brightness"), LED_BRIGHT_CHOICES, led_bright_idx());
+        LED_ROW(ROW_LED_COLOR, bu_tr("灯光配色", "LED Color"), BP_LED_COLOR_COUNT, power_ctrl_rgb_get_color_idx());
+        for (int z = 0; z < BP_ZONE_COUNT; z++) {
+            BpZoneFx fx = g_sys.led.zone[z].fx;
+            LED_ROW(ROW_ZONE_FX + z, zone_name[z], BP_ZFX_COUNT, (int)fx);
+            if (fx == BP_ZFX_STATIC || fx == BP_ZFX_BREATHE || fx == BP_ZFX_RUN) {
+                char cl[104];
+                snprintf(cl, sizeof(cl), "  %s %s", zone_name[z], bu_tr("颜色", "color"));
+                LED_ROW(ROW_ZONE_COLOR + z, cl, BP_LED_COLOR_COUNT, g_sys.led.zone[z].color_idx);
+            }
+        }
+        LED_ROW(ROW_LED_STATUS, bu_tr("状态灯语 (音质/睡眠/低电)", "Status Colors"), 2, g_sys.led.status ? 1 : 0);
+        LED_ROW(ROW_LED_NIGHT, bu_tr("熄屏时灯全灭", "Dark While Screen Off"), 2, g_sys.led.night_off ? 1 : 0);
+#undef LED_ROW
     } else if (sub == SYS_SUB_NET) {
         if (n < max_rows) {
             int w_on = g_sys.wifi_snap.status.enabled ? 1 : 0;
@@ -529,38 +584,6 @@ static int build_sub_rows(int sub, SysRow *rows, int max_rows) {
             r->is_choice = !stock;
             r->choice_count = stock ? 0 : idle_rows[i].count;
             r->choice_idx = idle_rows[i].idx;
-        }
-        if (n < max_rows) {
-            SysRow *r = &rows[n++];
-            int ci = 0;
-            for (int i = 0; i < CHARGE_CHOICES; i++) if (CHARGE_STOPS[i] == g_sys.chg_stop) ci = i;
-            r->id = ROW_CHARGE_LIMIT;
-            snprintf(r->label, sizeof(r->label), "%s", bu_tr("充电保护 (插电时)", "Charge Limit (on power)"));
-            if (!g_sys.chg_alive) {
-                snprintf(r->value, sizeof(r->value), "%s", bu_tr("后台服务未运行", "Service not running"));
-            } else {
-                char custom[16];
-                const char *name = choice_label_for_row(ROW_CHARGE_LIMIT, ci);
-                if (g_sys.chg_stop != CHARGE_STOPS[ci]) {  /* a value set by hand in charge.conf */
-                    snprintf(custom, sizeof(custom), "%d%%", g_sys.chg_stop);
-                    name = custom;
-                }
-                snprintf(r->value, sizeof(r->value), "%s%s", name,
-                         !g_sys.chg_ok ? bu_tr(" · 停充无效", " - no effect")
-                                       : g_sys.chg_hold ? bu_tr(" · 已停充", " - holding") : "");
-            }
-            r->is_choice = g_sys.chg_alive;
-            r->choice_count = g_sys.chg_alive ? CHARGE_CHOICES : 0;
-            r->choice_idx = ci;
-        }
-        if (n < max_rows) {
-            SysRow *r = &rows[n++];
-            r->id = ROW_SWITCH_STOCK;
-            snprintf(r->label, sizeof(r->label), "%s", bu_tr("临时切回原厂 MainUI", "Temporary Stock MainUI"));
-            snprintf(r->value, sizeof(r->value), "%s", bu_tr("切换  \xE2\x80\xBA", "Switch  \xE2\x80\xBA"));
-            r->is_choice = 0;
-            r->choice_count = 0;
-            r->choice_idx = 0;
         }
         if (n < max_rows) {
             SysRow *r = &rows[n++];
@@ -632,18 +655,21 @@ static void apply_row_choice(int row_id, int idx) {
         if (bp_idle_config_save(&g_sys.idle) != 0) {
             bu_toast_show(bu_tr("休眠设置保存失败", "Could not save sleep settings"), BU_TOAST_ERR, 1500);
         }
-    } else if (row_id == ROW_CHARGE_LIMIT && idx >= 0 && idx < CHARGE_CHOICES) {
-        if (power_ctrl_set_charge_stop(CHARGE_STOPS[idx]) == 0) {
-            g_sys.chg_stop = CHARGE_STOPS[idx]; /* the daemon's answer is read on the next poll */
-            g_sys.chg_hold = 0;
-            char msg[112];
-            snprintf(msg, sizeof(msg), "%s: %s", bu_tr("充电保护", "Charge limit"),
-                     choice_label_for_row(ROW_CHARGE_LIMIT, idx));
-            bu_toast_show(msg, BU_TOAST_OK, 1400);
-        } else {
-            bu_toast_show(bu_tr("电源服务没有响应", "Power service did not answer"), BU_TOAST_ERR, 1600);
-        }
-    } else if (row_id == ROW_USB_MTP) {
+    } else if (row_id == ROW_LED_MODE) {
+        power_ctrl_rgb_set_mode(idx);
+    } else if (row_id == ROW_LED_BRIGHT) {
+        power_ctrl_rgb_step_bright(idx - led_bright_idx());
+    } else if (row_id == ROW_LED_COLOR) {
+        power_ctrl_rgb_step_color(idx - power_ctrl_rgb_get_color_idx());
+    } else if (row_id >= ROW_LED_STATUS && row_id < ROW_ZONE_COLOR + BP_ZONE_COUNT) {
+        (void)bp_led_config_load(NULL, &g_sys.led);
+        if (row_id == ROW_LED_STATUS) g_sys.led.status = (idx != 0);
+        else if (row_id == ROW_LED_NIGHT) g_sys.led.night_off = (idx != 0);
+        else if (row_id >= ROW_ZONE_COLOR) g_sys.led.zone[row_id - ROW_ZONE_COLOR].color_idx = idx;
+        else g_sys.led.zone[row_id - ROW_ZONE_FX].fx = (BpZoneFx)idx;
+        if (bp_led_config_save(NULL, &g_sys.led) != 0) {
+            bu_toast_show(bu_tr("灯效设置保存失败", "Could not save LED settings"), BU_TOAST_ERR, 1500);
+        }    } else if (row_id == ROW_USB_MTP) {
         int want = (idx != 0);
         if (want != g_sys.mtp_active) {
             if (run_usbmusic(want ? "start" : "stop") == 0) {
@@ -681,6 +707,11 @@ static void ensure_row_visible(int sub, int total, int vis) {
     if (g_sys.row_scroll[sub] < 0) g_sys.row_scroll[sub] = 0;
 }
 
+/* Views without a status card above the list fit one more row */
+static int sys_vis_rows(void) {
+    return (g_sys.sub_tab == SYS_SUB_DISP || g_sys.sub_tab == SYS_SUB_KEYS) ? 6 : 5;
+}
+
 static const char *pg_title(void) {
     return bu_tr("常规设置", "System");
 }
@@ -694,7 +725,7 @@ static int pg_init(void) {
     bp_input_get_config(&g_sys.icfg);
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
     bp_idle_config_load(&g_sys.idle);
-    (void)charge_refresh();
+    (void)bp_led_config_load(NULL, &g_sys.led);
     wifi_mgr_init();
     wifi_mgr_get_snapshot(&g_sys.wifi_snap);
     g_sys.last_wifi_state_seq = g_sys.wifi_snap.state_seq;
@@ -724,11 +755,13 @@ static void pg_on_enter(void) {
     g_sys.last_wifi_state_seq = g_sys.wifi_snap.state_seq;
     g_sys.last_wifi_event_seq = g_sys.wifi_snap.event_seq;
     g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
-    (void)charge_refresh();
+    (void)bp_led_config_load(NULL, &g_sys.led);
+    power_ctrl_led_preview(g_sys.sub_tab == SYS_SUB_KEYS);
     g_sys.next_poll_ms = bp_now_ms() + 1000u;
 }
 
 static void pg_on_leave(void) {
+    power_ctrl_led_preview(0);
     g_sys.sub_open = 0;
     g_sys.ap_picker_open = 0;
     g_sys.kbd.open = 0;
@@ -748,14 +781,10 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         if (mr == BU_MODAL_RES_PRIMARY) {
             int ma = g_sys.modal_action;
             g_sys.modal_action = 0;
-            if (ma == 1) {
-                (void)power_ctrl_request_stock_mainui();
-                if (out_want_quit) *out_want_quit = 1;
-            } else if (ma == 2) {
+            if (ma == 2) {
                 if (out_want_quit) *out_want_quit = 2; /* Reboot */
             } else if (ma == 3) {
-                if (out_want_quit) *out_want_quit = 3; /* Poweroff */
-            } else if (ma == 4 && g_sys.pending_ssid[0]) {
+                if (out_want_quit) *out_want_quit = 3; /* Poweroff */            } else if (ma == 4 && g_sys.pending_ssid[0]) {
                 char title[112];
                 snprintf(title, sizeof(title), "%s: %s",
                          bu_tr("输入 Wi-Fi 密码", "Wi-Fi Password"), g_sys.pending_ssid);
@@ -851,6 +880,7 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
 
     SysRow rows[16];
     int n = build_sub_rows(g_sys.sub_tab, rows, 16);
+    if (ev->kind == BP_EV_PRESS || ev->kind == BP_EV_DIR_PRESS) power_ctrl_led_notify_key(bp_now_ms());
     if (n > 0 && g_sys.row_sel[g_sys.sub_tab] >= n) g_sys.row_sel[g_sys.sub_tab] = n - 1;
 
     if (g_sys.sub_open) {
@@ -888,18 +918,7 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         return 1;
     }
 
-    if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
-        g_sys.sub_tab = (g_sys.sub_tab + 1) % SYS_SUB_COUNT;
-        if (g_sys.sub_tab == SYS_SUB_NET) {
-            wifi_mgr_refresh_async();
-            g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
-        } else if (g_sys.sub_tab == SYS_SUB_POWER) {
-            (void)charge_refresh();
-        }
-        return 1;
-    }
-
-    const int vis_rows = (g_sys.sub_tab == SYS_SUB_DISP) ? 6 : 5;
+    const int vis_rows = sys_vis_rows();
 
     if (ev->kind == BP_EV_DIR_PRESS && n > 0) {
         int sel = g_sys.row_sel[g_sys.sub_tab];
@@ -952,13 +971,6 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
                 g_sys.ap_sel = 0;
                 wifi_mgr_scan_async();
                 return 1;
-            } else if (r->id == ROW_SWITCH_STOCK) {
-                g_sys.modal_action = 1;
-                bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM,
-                              bu_tr("临时切回原厂 MainUI？", "Switch to Stock MainUI?"),
-                              bu_tr("仅本次会话有效，重启掌机将自动回到 BrickToDAP。",
-                                    "Temporary session override for testing Stock UI. Reboot restores BrickToDAP."),
-                              bu_tr("切换", "Switch"), bu_tr("取消", "Cancel"));
             } else if (r->id == ROW_REBOOT) {
                 g_sys.modal_action = 2;
                 bu_modal_open(&g_sys.modal, BU_MODAL_CONFIRM,
@@ -992,10 +1004,7 @@ static int pg_update(uint32_t now_ms) {
         g_sys.next_anim_ms = now_ms + 250u;
         dirty = 1;
     }
-    if (g_sys.sub_tab == SYS_SUB_POWER && now_ms >= g_sys.next_poll_ms) {
-        g_sys.next_poll_ms = now_ms + 1000u;
-        if (charge_refresh()) dirty = 1;
-    }
+    if (g_sys.sub_tab == SYS_SUB_KEYS) power_ctrl_led_tick(now_ms, NULL);
     if (g_sys.sub_tab == SYS_SUB_NET && now_ms >= g_sys.next_poll_ms) {
         g_sys.next_poll_ms = now_ms + 3000u;
         int prev_mtp = g_sys.mtp_active;
@@ -1016,34 +1025,8 @@ static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) 
     bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
 }
 
-static void render_subtabs(const BuTheme *th) {
-    const char *names[SYS_SUB_COUNT] = {
-        bu_tr("显示与输入", "Display & Input"),
-        bu_tr("Wi-Fi 与传输", "Wi-Fi & MTP"),
-        bu_tr("系统操作", "System Power")
-    };
-    int tw = 190;
-    int gap = 10;
-    for (int i = 0; i < SYS_SUB_COUNT; i++) {
-        int x = SU_CONTENT_X + i * (tw + gap);
-        int act = (i == g_sys.sub_tab);
-        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
-                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
-                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 8, SU_CONTENT_Y, 38, tw - 16,
-                             BU_ALIGN_CENTER,
-                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
-    }
-    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("SELECT 切子页", "SELECT Subtab"),
-                         SU_CONTENT_X + SU_CONTENT_W - 190, SU_CONTENT_Y, 38, 190,
-                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
-}
-
 static void pg_render(uint32_t now_ms) {
     const BuTheme *th = bu_theme_get_active();
-    render_subtabs(th);
-
     int ly = SU_CONTENT_Y + 48;
     int lh = SU_CONTENT_H - 48;
 
@@ -1091,22 +1074,11 @@ static void pg_render(uint32_t now_ms) {
         int hy = ly, hh = 86;
         bu_fill_round_rect(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, th->colors[BU_COL_BG_ALT]);
         bu_draw_round_outline(SU_CONTENT_X, hy, SU_CONTENT_W, hh, th->layout.card_radius, 1, th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text(BU_FONT_S, bu_tr("全局系统电源与桌面控制", "Global System Power & Desktop Control"),
+        bu_draw_text(BU_FONT_S, bu_tr("休眠与电源", "Sleep & Power"),
                      SU_CONTENT_X + 18, hy + 14, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT]);
-        int on_charge_row = 0;
-        {
-            SysRow pr[16];
-            int pn = build_sub_rows(SYS_SUB_POWER, pr, 16);
-            int ps = g_sys.row_sel[SYS_SUB_POWER];
-            on_charge_row = ps >= 0 && ps < pn && pr[ps].id == ROW_CHARGE_LIMIT;
-        }
-        bu_draw_text(BU_FONT_XS, on_charge_row
-                     ? bu_tr("插着电源时充到上限就停，低 5% 再充；关机和深度休眠时照常充满。",
-                             "On power, stops at the limit and resumes 5% below; off or asleep it charges fully.")
-                     : bu_tr("切回原厂 MainUI 仅本次会话有效；关机或重启前会自动退出音频并同步配置。",
-                             "Stock MainUI switch is session-only; Reboot/Poweroff flushes audio & configs cleanly."),
-                     SU_CONTENT_X + 18, hy + 48, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_SUB]);
-        ly = hy + hh + 12;
+        bu_draw_text(BU_FONT_XS, bu_tr("重启和关机前会先停止音频与后台服务。",
+                                       "Reboot and power off stop audio and services first."),
+                     SU_CONTENT_X + 18, hy + 48, SU_CONTENT_W - 36, BU_ALIGN_LEFT, th->colors[BU_COL_TEXT_SUB]);        ly = hy + hh + 12;
         lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
     }
 
@@ -1115,7 +1087,7 @@ static void pg_render(uint32_t now_ms) {
 
     SysRow rows[16];
     int n = build_sub_rows(g_sys.sub_tab, rows, 16);
-    int vis = (g_sys.sub_tab == SYS_SUB_DISP) ? 6 : 5;
+    int vis = sys_vis_rows();
     int first = g_sys.row_scroll[g_sys.sub_tab];
     if (first > n - vis) first = (n > vis) ? (n - vis) : 0;
     if (first < 0) first = 0;
@@ -1140,6 +1112,12 @@ static void pg_render(uint32_t now_ms) {
         }
         int vw = rows[i].is_choice ? 290 : 300;
         if (vw > rw / 2) vw = rw / 2;
+        /* A long value may use whatever its label leaves free. */
+        char shown[128];
+        snprintf(shown, sizeof(shown), "< %s >", rows[i].value);
+        int need = bu_text_width(BU_FONT_S, rows[i].is_choice ? shown : rows[i].value) + 4;
+        int room = rw - 36 - bu_text_width(BU_FONT_M, rows[i].label) - 16;
+        if (need > vw && room > vw) vw = need < room ? need : room;
         bu_draw_text_vcenter(BU_FONT_M, rows[i].label, rx + 18, ry, row_h, rw - vw - 36,
                              BU_ALIGN_LEFT,
                              is_sel ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
@@ -1172,6 +1150,11 @@ static void pg_render(uint32_t now_ms) {
             int pv = cn < SYS_POP_VIS ? cn : SYS_POP_VIS;
             int srow_h = 50;
             int mw = 540;
+            for (int c = 0; c < cn; c++) {
+                int w = bu_text_width(BU_FONT_S, choice_label_for_row(target->id, c)) + 140;
+                if (w > mw) mw = w;
+            }
+            if (mw > BU_SCREEN_W - 64) mw = BU_SCREEN_W - 64;
             int mh = 78 + pv * (srow_h + 6) + 40;
             int mx = (BU_SCREEN_W - mw) / 2;
             int my = (BU_SCREEN_H - mh) / 2;
@@ -1333,6 +1316,17 @@ static int pg_get_hints(BuHintItem *out, int max_n) {
     return 4;
 }
 
+static void pg_set_view(int view) {
+    g_sys.sub_tab = (view == SYS_VIEW_KEYS) ? SYS_SUB_KEYS : (view == SYS_VIEW_SLEEP) ? SYS_SUB_POWER
+                  : (view == SYS_VIEW_WIFI) ? SYS_SUB_NET : SYS_SUB_DISP;
+    g_sys.sub_open = 0;
+    power_ctrl_led_preview(g_sys.sub_tab == SYS_SUB_KEYS);
+    if (g_sys.sub_tab == SYS_SUB_NET) {
+        wifi_mgr_refresh_async();
+        g_sys.mtp_active = (access("/tmp/vibe.usb", F_OK) == 0);
+    }
+}
+
 static const SuPage k_system_page = {
     .id = SU_PAGE_SYSTEM,
     .title = pg_title,
@@ -1344,7 +1338,8 @@ static const SuPage k_system_page = {
     .update = pg_update,
     .render = pg_render,
     .get_hints = pg_get_hints,
-    .is_modal_active = pg_is_modal_active
+    .is_modal_active = pg_is_modal_active,
+    .set_view = pg_set_view
 };
 
 const SuPage *su_page_system(void) {

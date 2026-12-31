@@ -26,6 +26,7 @@
 
 #define HTTP_TIMEOUT_SEC    15
 #define HTTP_TIMEOUT_MS     15000
+#define HTTP_DNS_TIMEOUT_MS 8000
 #define HTTP_MAX_HDR_BYTES  (64U * 1024U)
 #define HTTP_MAX_BODY_BYTES (64U * 1024U * 1024U)
 #define HTTP_MAX_REDIRECTS  3
@@ -50,13 +51,20 @@ typedef struct {
 } SockReader;
 
 static volatile int g_http_abort = 0;
+static __thread const volatile int *tl_http_abort_ptr = NULL;
 
 void http_set_abort(int abort_flag) {
     __atomic_store_n(&g_http_abort, abort_flag ? 1 : 0, __ATOMIC_RELEASE);
 }
 
+void http_set_thread_abort_ptr(const volatile int *flag_ptr) {
+    tl_http_abort_ptr = flag_ptr;
+}
+
 int http_is_aborted(void) {
-    return __atomic_load_n(&g_http_abort, __ATOMIC_ACQUIRE) ? 1 : 0;
+    if (__atomic_load_n(&g_http_abort, __ATOMIC_ACQUIRE)) return 1;
+    if (tl_http_abort_ptr && __atomic_load_n(tl_http_abort_ptr, __ATOMIC_ACQUIRE)) return 1;
+    return 0;
 }
 
 static void fmt_errno(int errnum, char *buf, size_t sz)
@@ -485,16 +493,164 @@ static int connect_with_timeout(int fd, const struct sockaddr *addr, socklen_t a
     return 0;
 }
 
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    char            host[256];
+    char            port[16];
+    int             done;
+    int             abandoned;
+    int             gai_rc;
+    struct addrinfo *res;
+} DnsJob;
+
+static void dns_job_destroy(DnsJob *job)
+{
+    if (job->res) {
+        freeaddrinfo(job->res);
+        job->res = NULL;
+    }
+    pthread_cond_destroy(&job->cv);
+    pthread_mutex_destroy(&job->mu);
+    free(job);
+}
+
+static void *dns_resolve_worker(void *arg)
+{
+    DnsJob *job = (DnsJob *)arg;
+    struct addrinfo hints;
+    struct addrinfo *res = NULL;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    int rc = getaddrinfo(job->host, job->port, &hints, &res);
+
+    pthread_mutex_lock(&job->mu);
+    job->gai_rc = rc;
+    job->res = (rc == 0) ? res : NULL;
+    job->done = 1;
+    int abandoned = job->abandoned;
+    if (!abandoned) {
+        pthread_cond_signal(&job->cv);
+    }
+    pthread_mutex_unlock(&job->mu);
+
+    if (abandoned) {
+        dns_job_destroy(job);
+    }
+    return NULL;
+}
+
+/* Bounded, abort-responsive DNS resolution using a detached worker thread.
+ * Returns 0 and sets *out_res on success; -1 on abort/timeout/DNS error. */
+static int resolve_host_bounded(const char *host, const char *port_str,
+                                int timeout_ms, struct addrinfo **out_res,
+                                char *err, size_t err_sz)
+{
+    *out_res = NULL;
+    if (http_is_aborted()) {
+        errno = ECANCELED;
+        snprintf(err, err_sz, "DNS aborted");
+        return -1;
+    }
+
+    DnsJob *job = (DnsJob *)calloc(1, sizeof(*job));
+    if (!job) {
+        snprintf(err, err_sz, "DNS out of memory");
+        return -1;
+    }
+    if (snprintf(job->host, sizeof(job->host), "%s", host) >= (int)sizeof(job->host) ||
+        snprintf(job->port, sizeof(job->port), "%s", port_str) >= (int)sizeof(job->port)) {
+        free(job);
+        snprintf(err, err_sz, "Host or port too long");
+        return -1;
+    }
+    if (pthread_mutex_init(&job->mu, NULL) != 0) {
+        free(job);
+        snprintf(err, err_sz, "DNS mutex init failed");
+        return -1;
+    }
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    int crc = pthread_cond_init(&job->cv, &ca);
+    pthread_condattr_destroy(&ca);
+    if (crc != 0) {
+        pthread_mutex_destroy(&job->mu);
+        free(job);
+        snprintf(err, err_sz, "DNS cond init failed");
+        return -1;
+    }
+
+    pthread_attr_t ta;
+    pthread_attr_init(&ta);
+    pthread_attr_setdetachstate(&ta, PTHREAD_CREATE_DETACHED);
+    pthread_t thr;
+    int trc = pthread_create(&thr, &ta, dns_resolve_worker, job);
+    pthread_attr_destroy(&ta);
+    if (trc != 0) {
+        pthread_cond_destroy(&job->cv);
+        pthread_mutex_destroy(&job->mu);
+        free(job);
+        snprintf(err, err_sz, "DNS thread create failed");
+        return -1;
+    }
+
+    int64_t deadline = mono_ms() + (timeout_ms > 0 ? timeout_ms : HTTP_DNS_TIMEOUT_MS);
+    pthread_mutex_lock(&job->mu);
+    while (!job->done) {
+        if (http_is_aborted()) {
+            job->abandoned = 1;
+            pthread_mutex_unlock(&job->mu);
+            errno = ECANCELED;
+            snprintf(err, err_sz, "DNS aborted");
+            return -1;
+        }
+        int64_t rem = deadline - mono_ms();
+        if (rem <= 0) {
+            job->abandoned = 1;
+            pthread_mutex_unlock(&job->mu);
+            errno = ETIMEDOUT;
+            snprintf(err, err_sz, "DNS timeout");
+            return -1;
+        }
+        int wait_ms = (rem > 100) ? 100 : (int)rem;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += wait_ms / 1000;
+        ts.tv_nsec += (long)(wait_ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        (void)pthread_cond_timedwait(&job->cv, &job->mu, &ts);
+    }
+
+    int gai_rc = job->gai_rc;
+    struct addrinfo *res = job->res;
+    job->res = NULL;
+    pthread_mutex_unlock(&job->mu);
+    dns_job_destroy(job);
+
+    if (gai_rc != 0 || !res) {
+        if (res) freeaddrinfo(res);
+        snprintf(err, err_sz, "DNS failed: %s", gai_strerror(gai_rc));
+        return -1;
+    }
+    *out_res = res;
+    return 0;
+}
+
 static int dial_host(const char *host, int port, char *err, size_t err_sz)
 {
     struct in_addr ipv4;
     struct in6_addr ipv6;
-    struct addrinfo hints;
     struct addrinfo *res = NULL;
     struct addrinfo *rp;
     char port_str[16];
     char ebuf[128];
-    int gai_rc;
 
     if (inet_pton(AF_INET, host, &ipv4) == 1) {
         struct sockaddr_in sin;
@@ -539,13 +695,8 @@ static int dial_host(const char *host, int port, char *err, size_t err_sz)
     }
 
     snprintf(port_str, sizeof(port_str), "%d", port);
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
 
-    gai_rc = getaddrinfo(host, port_str, &hints, &res);
-    if (gai_rc != 0) {
-        snprintf(err, err_sz, "DNS failed: %s", gai_strerror(gai_rc));
+    if (resolve_host_bounded(host, port_str, HTTP_DNS_TIMEOUT_MS, &res, err, err_sz) != 0) {
         return -1;
     }
 
@@ -2216,8 +2367,24 @@ int http_download_file(const char *url, const char *bearer_token,
         }
         extra = hdr;
     }
-    return http_download_file_ex(url, extra, dst_path, 0, 0,
-                                 progress_cb, userdata, http_status_out, err_out, err_sz);
+
+    uint64_t existing_bytes = 0;
+    if (dst_path && dst_path[0]) {
+        struct stat st;
+        if (stat(dst_path, &st) == 0 && st.st_size > 0) {
+            existing_bytes = (uint64_t)st.st_size;
+        }
+    }
+
+    int local_status = 0;
+    int *st_ptr = http_status_out ? http_status_out : &local_status;
+    int rc = http_download_file_ex(url, extra, dst_path, existing_bytes, 1,
+                                   progress_cb, userdata, st_ptr, err_out, err_sz);
+    if (rc == -1 && existing_bytes > 0 && *st_ptr == 416) {
+        rc = http_download_file_ex(url, extra, dst_path, 0, 1,
+                                   progress_cb, userdata, st_ptr, err_out, err_sz);
+    }
+    return rc;
 }
 
 void http_response_free(HttpResponse *r)

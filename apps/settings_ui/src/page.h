@@ -3,18 +3,11 @@
 
 #include "brick_platform.h"
 #include "brick_ui.h"
+#include "nav.h"
 #include <stdint.h>
 
-typedef enum {
-    SU_PAGE_SYSTEM = 0,
-    SU_PAGE_TAILSCALE,
-    SU_PAGE_EQUALIZER,
-    SU_PAGE_BLUETOOTH,
-    SU_PAGE_POWER,
-    SU_PAGE_COUNT
-} SuPageId;
-
-/* Shared content viewport below Topbar (64px) + 5-tab switcher (48px) and above Bottombar (48px) */
+/* Shared content viewport below Topbar (64px) + 5-tab switcher (48px) and above Bottombar (48px).
+ * main.c draws the view switcher in the first 38px; pages draw from SU_CONTENT_Y + 46 down. */
 #define SU_CONTENT_X  28
 #define SU_CONTENT_Y  124
 #define SU_CONTENT_W  (BU_SCREEN_W - 56)
@@ -32,8 +25,11 @@ typedef struct {
     int         (*update)(uint32_t now_ms); /* Returns 1 if redraw needed */
     void        (*render)(uint32_t now_ms);
     int         (*get_hints)(BuHintItem *out, int max_n);
-    int         (*is_modal_active)(void); /* Optional: blocks L1/R1 tab switch when open */
+    int         (*is_modal_active)(void); /* Optional: blocks L1/R1 and SELECT while open */
+    void        (*set_view)(int view);    /* Which of the page's screens to show (nav.h) */
 } SuPage;
+
+const SuPage *su_page_maint(void);
 
 const SuPage *su_page_system(void);
 const SuPage *su_page_tailscale(void);

@@ -1,6 +1,6 @@
-/* The charge-limit row of System Settings, driven by key events against a pretend daemon:
+/* The charge-limit row of Battery & USB, driven by key events against a pretend daemon:
  * the real page and the real IPC, drawing recorded instead of shown. */
-#include "../apps/settings_ui/src/pages/system/page_system.c"
+#include "../apps/settings_ui/src/pages/power/page_power.c"
 #include "ui_record.h"
 
 #include <assert.h>
@@ -17,26 +17,24 @@ static char     toast[160];
 
 int bp_pid_is_alive(int pid, const char *name) { (void)pid; (void)name; return daemon_up; }
 uint32_t bp_now_ms(void) { return now; }
-void bp_input_get_config(BpInputConfig *c) { memset(c, 0, sizeof(*c)); }
-void bp_idle_config_load(BpIdleConfig *c) { memset(c, 0, sizeof(*c)); }
 int  bp_disp_get_brightness(void) { return 100; }
-int  bp_bl_level_index(int raw) { (void)raw; return 7; }
-int  bp_dim_is_active(void) { return 0; }
-void wifi_get_status(BtWifiStatus *o) { memset(o, 0, sizeof(*o)); }
-void wifi_mgr_init(void) {}
-void wifi_mgr_shutdown(void) {}
-void wifi_mgr_get_snapshot(BtWifiSnapshot *o) { memset(o, 0, sizeof(*o)); }
-void wifi_mgr_refresh_async(void) {}
-void wifi_mgr_set_enabled_async(int enabled) { (void)enabled; }
-void wifi_mgr_scan_async(void) {}
-void wifi_mgr_connect_async(const char *ssid, const char *psk, int saved_id,
-                            BtWifiSec sec, int pmf_required) {
-    (void)ssid; (void)psk; (void)saved_id; (void)sec; (void)pmf_required;
+BpTunePreset bp_tune_get_preset(void) { return BP_TUNE_STOCK; }
+BpUvTier bp_cpu_uv_get_tier(void) { return BP_UV_RECOMMENDED; }
+BpEcoMode bp_eco_get_mode(void) { return BP_ECO_OFF; }
+BpThermalMode bp_thermal_get_mode(void) { return (BpThermalMode)0; }
+int  bp_cpu_freq_get_step(void) { return 0; }
+int  bp_cpu_cores_get(void) { return 4; }
+int  bp_cpu_uv_get_steps(void) { return 0; }
+int  bp_cpu_freq_step_count(void) { return 1; }
+int  bp_cpu_freq_step_khz(int i) { (void)i; return 1800000; }
+void bp_cpu_freq_step_label(int i, char *out, size_t n) { (void)i; if (n) out[0] = 0; }
+int  bp_cpu_uv_steps_for_tier(int khz, BpUvTier t) { (void)khz; (void)t; return 0; }
+BpChgLedMode bp_pmic_get_chgled(void) { return BP_CHGLED_AUTO; }
+void bp_pmic_sampler_get_snapshot(BpPowerTelemetry *t, float *p, float *v, float *c, int *head, int *count) {
+    (void)p; (void)v; (void)c;
+    memset(t, 0, sizeof(*t));
+    *head = *count = 0;
 }
-void wifi_mgr_forget_async(int saved_id, const char *ssid) { (void)saved_id; (void)ssid; }
-void wifi_mgr_cancel_async(void) {}
-int  bu_theme_list_skins(BuSkinMeta *l, int n) { (void)l; (void)n; return 0; }
-int  bu_palette_list(BuPaletteMeta *l, int n) { (void)l; (void)n; return 0; }
 void bu_toast_show(const char *m, BuToastTone t, uint32_t ms) { (void)t; (void)ms; snprintf(toast, sizeof(toast), "%s", m); }
 
 /* What the daemon publishes (daemon_main.c, write_powertuner_state_json). */
@@ -91,12 +89,8 @@ int main(void) {
     /* No daemon: the row says so and takes no input, even with a state file left behind. */
     daemon_up = 0;
     daemon_state(80, 1, 1);
-    pg_init();
-    pg_on_enter();
-    key(BP_BTN_SELECT);
-    key(BP_BTN_SELECT);
-    assert(g_sys.sub_tab == SYS_SUB_POWER);
-    for (int i = 0; i < 3; i++) dir(BP_BTN_DOWN);
+    pg_set_view(PW_VIEW_BATTERY);
+    assert(g_pw.sub_tab == PW_SUB_BATTERY && g_pw.bat_sel == 0);
     draw("charge_no_daemon");
     assert(ui_has("充电保护 (插电时)") && ui_has("后台服务未运行") && !ui_has("已停充"));
     dir(BP_BTN_RIGHT);
@@ -129,12 +123,12 @@ int main(void) {
     daemon_state(0, 0, 1);
     poll_page();
     key(BP_BTN_A);
-    assert(g_sys.sub_open);
+    assert(g_pw.pop_open);
     draw("charge_popup");
     assert(ui_has("充到 80%") && ui_has("充到 60%"));
     dir(BP_BTN_DOWN);
     key(BP_BTN_A);
-    assert(!g_sys.sub_open && strcmp(sent(), "charge_limit 80\n") == 0);
+    assert(!g_pw.pop_open && strcmp(sent(), "charge_limit 80\n") == 0);
 
     /* What the daemon reports shows up by itself. */
     daemon_state(80, 1, 1);

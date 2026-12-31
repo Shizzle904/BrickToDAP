@@ -284,11 +284,6 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
             }
         }
     } else if (ev->kind == BP_EV_PRESS) {
-        if (ev->btn == BP_BTN_SELECT) {
-            g_ts.sub_tab = (g_ts.sub_tab + 1) % TS_SUB_COUNT;
-            if (g_ts.sub_tab == TS_SUB_LOGS) refresh_logs(1);
-            return 1;
-        }
         if ((ev->btn == BP_BTN_L2 || ev->btn == BP_BTN_R2) &&
             g_ts.sub_tab == TS_SUB_CTRL && g_ts.ctrl_sel >= 4 && g_ts.ctrl_sel <= 6) {
             run_ctrl_item(g_ts.ctrl_sel);
@@ -372,33 +367,6 @@ static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) 
     int max_off = total - vis;
     int th_y = y + ((h - th_h) * offset) / (max_off > 0 ? max_off : 1);
     bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
-}
-
-static void render_subtabs(const BuTheme *th) {
-    const char *names[TS_SUB_COUNT] = {
-        bu_tr("状态与控制", "Status & Ctrl"),
-        bu_tr("节点列表", "Peers"),
-        bu_tr("配置与日志", "Config & Logs")
-    };
-    int tw = 220;
-    int gap = 12;
-    for (int i = 0; i < TS_SUB_COUNT; i++) {
-        int x = SU_CONTENT_X + i * (tw + gap);
-        int act = (i == g_ts.sub_tab);
-        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
-                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
-                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 10, SU_CONTENT_Y, 38, tw - 20,
-                             BU_ALIGN_CENTER,
-                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
-    }
-    char meta[128];
-    snprintf(meta, sizeof(meta), "%s: %d/%d  |  %s",
-             bu_tr("在线", "Online"), g_ts.snap.online_peers, g_ts.snap.peer_count,
-             bu_tr("SELECT 切子页", "SELECT Subtab"));
-    bu_draw_text_vcenter(BU_FONT_XS, meta, SU_CONTENT_X + SU_CONTENT_W - 280, SU_CONTENT_Y, 38,
-                         280, BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
 }
 
 static void render_ctrl_sub(const BuTheme *th) {
@@ -661,7 +629,6 @@ static void render_qr_modal(const BuTheme *th) {
 
 static void pg_render(uint32_t now_ms) {
     const BuTheme *th = bu_theme_get_active();
-    render_subtabs(th);
     if (g_ts.sub_tab == TS_SUB_CTRL) render_ctrl_sub(th);
     else if (g_ts.sub_tab == TS_SUB_PEERS) render_peers_sub(th);
     else render_logs_sub(th);
@@ -691,6 +658,15 @@ static int pg_get_hints(BuHintItem *out, int max_n) {
     return 4;
 }
 
+static int pg_is_modal_active(void) { return g_ts.qr_open || g_ts.confirm.open; }
+
+static void pg_set_view(int view) {
+    g_ts.qr_open = 0;
+    g_ts.confirm.open = 0;
+    g_ts.sub_tab = (view == TS_VIEW_PEERS) ? TS_SUB_PEERS : (view == TS_VIEW_LOGS) ? TS_SUB_LOGS : TS_SUB_CTRL;
+    if (g_ts.sub_tab == TS_SUB_LOGS) refresh_logs(1);
+}
+
 static const SuPage k_tailscale_page = {
     .id = SU_PAGE_TAILSCALE,
     .title = pg_title,
@@ -701,7 +677,9 @@ static const SuPage k_tailscale_page = {
     .handle_input = pg_handle_input,
     .update = pg_update,
     .render = pg_render,
-    .get_hints = pg_get_hints
+    .get_hints = pg_get_hints,
+    .is_modal_active = pg_is_modal_active,
+    .set_view = pg_set_view
 };
 
 const SuPage *su_page_tailscale(void) {

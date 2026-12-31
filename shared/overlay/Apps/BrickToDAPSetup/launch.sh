@@ -33,16 +33,23 @@ if [ ! -f "$SYS_DIR/bricktodap" ] || [ ! -f "$SYS_DIR/scripts/install_bricktodap
     exit 1
 fi
 
+rm -f /tmp/bricktodap_install_step
 led FFB000 2
 sh "$SYS_DIR/scripts/install_bricktodap.sh" >> "$LOG" 2>&1
 RC=$?
 echo "install_bricktodap.sh rc=$RC" >> "$LOG"
 
+UI="$SYS_DIR/brick_install_ui"
+
 if [ "$RC" -ne 0 ]; then
     led FF3030 3
     sync
+    # Leave the failed step and the log location on screen before the stock UI comes back.
+    STEP="$(cat /tmp/bricktodap_install_step 2>/dev/null || echo 1)"
+    if [ -x "$UI" ]; then "$UI" fail "$STEP" >/dev/null 2>&1 && sleep 8; fi
     exit 1
 fi
+if [ -x "$UI" ]; then "$UI" 7 >/dev/null 2>&1 || true; fi
 
 rm -f /tmp/bricktodap_stock_mode /tmp/bricktodap_crash_cnt
 led 30FF60 2

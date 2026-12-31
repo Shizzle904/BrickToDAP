@@ -63,6 +63,7 @@ static int g_active_on_page = 0;
 static uint32_t g_led_last_ms = 0;
 static uint32_t g_led_last_key_ms = 0;
 static int g_led_off_sent = 0;
+static int g_led_preview = 0; /* the Keys & LEDs view is on screen */
 
 static void led_conf_load_state(void) {
     BpLedConfig lcfg;
@@ -79,6 +80,7 @@ static void led_conf_load_state(void) {
 
 static void led_conf_save_state(void) {
     BpLedConfig lcfg;
+    (void)bp_led_config_load(NULL, &lcfg);   /* keep the zone settings */
     lcfg.mode = k_rgb_modes[g_st.rgb_mode % RGB_MODE_CNT];
     lcfg.bright_pct = g_st.rgb_bright_pct;
     lcfg.color_idx = g_st.rgb_color_idx;
@@ -660,17 +662,21 @@ int power_ctrl_rgb_mode_count(void) { return RGB_MODE_CNT; }
 const char *power_ctrl_rgb_mode_label(int mode_idx, int is_zh) {
     if (mode_idx < 0 || mode_idx >= RGB_MODE_CNT) mode_idx = 0;
     switch (k_rgb_modes[mode_idx]) {
-    case BP_RGB_STATIC:       return is_zh ? "静态常亮" : "Static";
-    case BP_RGB_KEY_REACTIVE: return is_zh ? "按键反应" : "Key Reactive";
-    case BP_RGB_BAT_SOLID:    return is_zh ? "电量指示色" : "Bat Color";
-    case BP_RGB_BAT_BAR:      return is_zh ? "电量进度条" : "Bat Bar";
-    case BP_RGB_MARQUEE:      return is_zh ? "环形跑马灯" : "Marquee";
-    case BP_RGB_CHASER:       return is_zh ? "流光追逐" : "Chaser";
-    default:                  return is_zh ? "关闭" : "Off";
+    case BP_RGB_STATIC:       return is_zh ? "静态常亮（单色常亮）" : "Static (one color)";
+    case BP_RGB_KEY_REACTIVE: return is_zh ? "按键反应（按键时亮一下）" : "Key Reactive (flash on press)";
+    case BP_RGB_BAT_SOLID:    return is_zh ? "电量指示色（颜色表示电量）" : "Bat Color (color = level)";
+    case BP_RGB_BAT_BAR:      return is_zh ? "电量进度条（颗数表示电量）" : "Bat Bar (count = level)";
+    case BP_RGB_MARQUEE:      return is_zh ? "环形跑马灯（光点转圈）" : "Marquee (circling dot)";
+    case BP_RGB_CHASER:       return is_zh ? "流光追逐（明暗流动）" : "Chaser (flowing wave)";
+    default:                  return is_zh ? "关闭（全部熄灭）" : "Off (all dark)";
     }
 }
 
 int power_ctrl_rgb_get_mode(void) { return g_st.rgb_mode; }
+
+const char *power_ctrl_rgb_mode_name(int is_zh) {
+    return bp_led_mode_short(k_rgb_modes[g_st.rgb_mode % RGB_MODE_CNT], is_zh);
+}
 
 void power_ctrl_rgb_set_mode(int mode_idx) {
     if (mode_idx < 0) mode_idx = RGB_MODE_CNT - 1;
@@ -725,9 +731,24 @@ void power_ctrl_led_notify_key(uint32_t now_ms) {
 }
 
 void power_ctrl_led_tick(uint32_t now_ms, const BpPowerTelemetry *tel) {
-    if (!g_active_on_page) return;
+    if (!g_active_on_page && !g_led_preview) return;
     BpRgbMode m = k_rgb_modes[g_st.rgb_mode % RGB_MODE_CNT];
-    if (m == BP_RGB_OFF) {
+    BpLedConfig lcfg;
+    (void)bp_led_config_load(NULL, &lcfg);
+    /* The LED preview on the Keys view has no telemetry: read the battery itself, or the
+     * battery-bar effects would be drawn half full. */
+    static BpSysStatus sys;
+    static uint32_t sys_ms;
+    if (!tel && (!sys_ms || now_ms - sys_ms >= 5000u)) {
+        bp_poll_sys_status(&sys);
+        sys_ms = now_ms ? now_ms : 1u;
+    }
+    const int cap = tel ? tel->capacity : sys.bat_pct;
+    const BpLedStatus st = { .bat_pct = cap, .charging = 0,
+                             .charge_hold = access("/tmp/brick_charge_hold", F_OK) == 0 };
+    uint32_t zone_iv = bp_led_zones_interval(&lcfg, &st);
+    int zoned = lcfg.zone[0].fx || lcfg.zone[1].fx || lcfg.zone[2].fx;
+    if (m == BP_RGB_OFF && !zoned) {
         if (!g_led_off_sent && bp_led_claim_owner("settings_ui", 35) == 0) {
             uint8_t z[BP_RGB_LED_COUNT];
             memset(z, 0, sizeof(z));
@@ -739,6 +760,7 @@ void power_ctrl_led_tick(uint32_t now_ms, const BpPowerTelemetry *tel) {
     g_led_off_sent = 0;
 
     uint32_t min_iv = (m == BP_RGB_MARQUEE || m == BP_RGB_CHASER || m == BP_RGB_KEY_REACTIVE) ? 33u : 220u;
+    if (zone_iv && zone_iv < min_iv) min_iv = zone_iv;
     if (g_led_last_ms && (now_ms - g_led_last_ms) < min_iv) return;
     g_led_last_ms = now_ms;
 
@@ -748,16 +770,25 @@ void power_ctrl_led_tick(uint32_t now_ms, const BpPowerTelemetry *tel) {
     uint8_t tr = th ? th->colors[BU_COL_ACCENT].r : 90;
     uint8_t tg = th ? th->colors[BU_COL_ACCENT].g : 200;
     uint8_t tb = th ? th->colors[BU_COL_ACCENT].b : 250;
-    int cap = tel ? tel->capacity : 50;
-
-    BpLedConfig lcfg = {
-        .mode = m,
-        .bright_pct = g_st.rgb_bright_pct,
-        .color_idx = g_st.rgb_color_idx
-    };
+    lcfg.mode = m;
+    lcfg.bright_pct = g_st.rgb_bright_pct;
+    lcfg.color_idx = g_st.rgb_color_idx;
     uint8_t r[BP_RGB_LED_COUNT], g[BP_RGB_LED_COUNT], b[BP_RGB_LED_COUNT];
     bp_led_eval_effect(&lcfg, now_ms, g_led_last_key_ms, cap, tr, tg, tb, r, g, b);
+    bp_led_apply_zones(&lcfg, now_ms, cap, tr, tg, tb, r, g, b);
     bp_led_write_frame_14(r, g, b);
+}
+
+void power_ctrl_led_preview(int on) {
+    if (on == g_led_preview) return;
+    g_led_preview = on;
+    if (on) {
+        g_led_last_ms = 0;
+        g_led_off_sent = 0;
+        led_conf_load_state();
+    } else {
+        bp_led_release_owner("settings_ui");
+    }
 }
 
 const char *power_ctrl_fn_label(BpFnAction a, int is_zh) {

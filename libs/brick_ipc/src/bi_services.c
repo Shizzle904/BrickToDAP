@@ -28,6 +28,17 @@ static uint64_t now_ms_monotonic(void) {
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 }
 
+uint64_t bi_now_ms_monotonic(void) {
+    return now_ms_monotonic();
+}
+
+static void sleep_ms_short(long ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000L;
+    ts.tv_nsec = (ms % 1000L) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
 static int pid_alive_in_proc(int pid, const char *substr) {
     if (pid <= 1) return 0;
     if (kill(pid, 0) != 0 && errno == ESRCH) return 0;
@@ -141,10 +152,27 @@ int bi_audio_route_lock(void) {
     make_rt_path(p, sizeof(p), "audio_route.lock");
     int fd = open(p, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
-    while (flock(fd, LOCK_EX) != 0) {
+    uint64_t timeout_ms = 2000ULL;
+    const char *env_to = getenv("BI_AUDIO_ROUTE_LOCK_TIMEOUT_MS");
+    if (env_to && env_to[0]) {
+        long v = strtol(env_to, NULL, 10);
+        if (v >= 0 && v <= 60000L) timeout_ms = (uint64_t)v;
+    }
+    uint64_t start_ms = now_ms_monotonic();
+    while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         if (errno == EINTR) continue;
-        close(fd);
-        return -1;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+            close(fd);
+            return -1;
+        }
+        uint64_t elapsed = now_ms_monotonic() - start_ms;
+        if (elapsed >= timeout_ms) {
+            fprintf(stderr, "[brick_ipc] audio_route.lock busy timeout (%llu ms)\n",
+                    (unsigned long long)elapsed);
+            close(fd);
+            return -1;
+        }
+        sleep_ms_short(10);
     }
     return fd;
 }
@@ -472,13 +500,6 @@ int bi_fn_pause_apply(int on) {
     return bi_player_send_cmd((BiPlayerId)id, "play") == 0;
 }
 
-static void sleep_ms_short(long ms) {
-    struct timespec ts;
-    ts.tv_sec = ms / 1000L;
-    ts.tv_nsec = (ms % 1000L) * 1000000L;
-    nanosleep(&ts, NULL);
-}
-
 int bi_player_preempt_others(BiPlayerId self) {
     static const struct {
         BiPlayerId  id;
@@ -537,7 +558,7 @@ int bi_player_preempt_others(BiPlayerId self) {
         }
 
         (void)bi_player_send_cmd(PEERS[i].id, "quit");
-        int max_wait = bi_usbdsd_is_locked() ? 56 : 32; /* up to 1400ms if USB DSD lock active */
+        int max_wait = bi_usbdsd_is_locked() ? 28 : 16; /* up to 700ms if USB DSD lock active, 400ms otherwise */
         int dead = 0;
         for (int w = 0; w < max_wait; w++) {
             sleep_ms_short(25);
@@ -548,7 +569,7 @@ int bi_player_preempt_others(BiPlayerId self) {
         }
         if (!dead && pid > 1) {
             (void)kill((pid_t)pid, SIGTERM);
-            for (int w = 0; w < 12; w++) { /* up to 300 ms grace */
+            for (int w = 0; w < 8; w++) { /* up to 200 ms grace */
                 sleep_ms_short(25);
                 if (!pid_alive_in_proc(pid, PEERS[i].proc_sub)) {
                     dead = 1;
@@ -609,12 +630,16 @@ int bi_bt_state_read(BiBtState *out, BiFileCache *cache) {
     const cJSON *rate = cJSON_GetObjectItemCaseSensitive(root, "sample_rate");
     const cJSON *vl = cJSON_GetObjectItemCaseSensitive(root, "vol_l");
     const cJSON *sv = cJSON_GetObjectItemCaseSensitive(root, "soft_volume");
+    const cJSON *dt = cJSON_GetObjectItemCaseSensitive(root, "delay_tenth_ms");
+    const cJSON *bp = cJSON_GetObjectItemCaseSensitive(root, "bat_pct");
     out->daemon_running = json_get_bool_or_int(dr);
     out->connected      = json_get_bool_or_int(cn);
     out->stream_running = json_get_bool_or_int(sr);
     if (cJSON_IsNumber(rate)) out->sample_rate = rate->valueint;
     if (cJSON_IsNumber(vl))   out->vol_pct = vl->valueint;
     out->soft_volume    = json_get_bool_or_int(sv);
+    if (cJSON_IsNumber(dt) && dt->valueint > 0) out->delay_tenth_ms = dt->valueint;
+    out->bat_pct        = (cJSON_IsNumber(bp) && bp->valueint >= 0 && bp->valueint <= 100) ? bp->valueint : -1;
     copy_json_str(root, "dev_mac", out->dev_mac, sizeof(out->dev_mac));
     copy_json_str(root, "dev_name", out->dev_name, sizeof(out->dev_name));
     copy_json_str(root, "pcm_path", out->pcm_path, sizeof(out->pcm_path));
@@ -1718,6 +1743,7 @@ int bi_common_bt_toggle_connect(void) {
 
 int bi_common_route_set(int manual_override, BiAudioRoute manual_route) {
     int lfd = bi_audio_route_lock();
+    if (lfd < 0) return -1;
     BiAudioRouteState st;
     memset(&st, 0, sizeof(st));
     if (bi_audio_route_read(&st, NULL) != 0) {

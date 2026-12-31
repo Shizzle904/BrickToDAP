@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "vplayer.h"
 #include "vplayer_err.h"
+#include "cedar_dec.h"
+#include "ts_demux.h"
 #include "shader.h"
 #include "http.h"
 #include "jellyfin.h"
@@ -24,11 +26,13 @@
 
 #define VP_DEFAULT_ARATE 44100
 #define VP_ARING_FRAMES  (1 << 18) /* ~5.94 s stereo S16LE @ 44.1k, ~5.46 s @ 48k */
-#define VP_VRING_N       8
+#define VP_VRING_N       12
 
 typedef struct {
     uint8_t *data;
     int      valid;
+    int      w;
+    int      h;
     int64_t  frame_idx;
     double   pts;
 } VFrameSlot;
@@ -58,8 +62,17 @@ static int      dec_w        = 960;
 static int      dec_h        = 540;
 static int      fps_val      = 24;
 static size_t   frame_bytes  = 0;
+static size_t   vring_cap    = 0;
 static double   start_off    = 0.0;
 static double   dur_sec      = 0.0;
+static int      g_hw_codec   = 0;
+static int      g_hw_src_w   = 0;
+static int      g_hw_src_h   = 0;
+static int      g_hw_scale_r = 0;
+static double   g_hw_seek_sec = 0.0;
+static int      g_hw_active  = 0;
+static int      g_hw_fallback_req = 0;
+static char     g_dec_label[24] = "SW";
 
 /* Audio ring & clock */
 static int16_t  aring[VP_ARING_FRAMES * 2];
@@ -78,6 +91,7 @@ static int      g_audio_delay_ms = 0;
 static BiAudioRoute g_opened_route = BI_ROUTE_BUILTIN;
 static int      g_opened_bt_conn = 0;
 static int      g_opened_bt_rate = 0;
+static int      g_opened_bt_delay_ms = 0;
 static char     g_opened_bt_mac[24] = "";
 static int      g_opened_usb_conn = 0;
 static int      g_opened_usb_card = -1;
@@ -97,6 +111,17 @@ static double   audio_eof_mono   = 0.0;
 static double   audio_eof_sec    = 0.0;
 static double   last_audio_cb_mono = 0.0;
 static int      audio_clk_active = 0;
+static CedarAvPll vclk_pll;
+static double   last_clk_err     = 0.0;
+static double   perf_last_mono   = 0.0;
+static int      perf_ren_calls   = 0;
+static int      perf_presented   = 0;
+static int      perf_dropped     = 0;
+static int      perf_v_cnt_min   = 999;
+static uint64_t perf_copy_us     = 0;
+static int      perf_copy_cnt    = 0;
+static uint64_t perf_upload_us   = 0;
+static int      perf_upload_cnt  = 0;
 static int      is_http_stream   = 0;
 static int      scale_mode       = VP_SCALE_FIT;
 static char     err_log_path[128] = "";
@@ -175,6 +200,18 @@ static double mono_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void perf_reset_locked(void) {
+    perf_last_mono = 0.0;
+    perf_ren_calls = 0;
+    perf_presented = 0;
+    perf_dropped = 0;
+    perf_v_cnt_min = 999;
+    perf_copy_us = 0;
+    perf_copy_cnt = 0;
+    perf_upload_us = 0;
+    perf_upload_cnt = 0;
 }
 
 int vplayer_find_ffmpeg(char *out, size_t out_sz) {
@@ -504,6 +541,249 @@ static void *audio_thread_fn(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    CedarDec *dec;
+    double    seek_sec;
+    int64_t   pts_base_us;
+    int       pts_base_set;
+    int       drop_preroll;
+    int       dropped_preroll;
+    int       decoded_any;
+    int       logged_sync;
+    int64_t   fidx;
+    int       fatal;
+    int       unsupported;
+    char      fail_reason[96];
+} HwVideoCtx;
+
+static void hw_drain_pics(HwVideoCtx *hc) {
+    CedarFrame fr;
+    while (cedar_dec_request_pic(hc->dec, &fr)) {
+        hc->decoded_any = 1;
+        pthread_mutex_lock(&mu);
+        int sf = stop_flag;
+        pthread_mutex_unlock(&mu);
+        if (sf) {
+            cedar_dec_return_pic(hc->dec, &fr);
+            break;
+        }
+
+        double rel_pts = 0.0;
+        int sync_rc = cedar_hw_sync_pts(fr.pts_us, hc->seek_sec,
+                                        &hc->pts_base_set, &hc->pts_base_us,
+                                        &hc->drop_preroll, &rel_pts);
+        if (sync_rc == 1) {
+            hc->dropped_preroll++;
+            cedar_dec_return_pic(hc->dec, &fr);
+            continue;
+        }
+        if (sync_rc < 0) {
+            rel_pts = (double)hc->fidx / (double)(fps_val > 0 ? fps_val : 24);
+        }
+        if (!hc->logged_sync) {
+            hc->logged_sync = 1;
+            fprintf(stderr,
+                    "[HW:Cedar] sync seek=%.2fs base=%.3fs first_pts=%.3fs rel=%.3fs dropped=%d\n",
+                    hc->seek_sec, (double)hc->pts_base_us * 1e-6,
+                    (fr.pts_us >= 0) ? ((double)fr.pts_us * 1e-6) : -1.0,
+                    rel_pts, hc->dropped_preroll);
+        }
+
+        double cp_t0 = mono_now();
+        cedar_dec_flush_pic_cache(hc->dec, &fr);
+
+        pthread_mutex_lock(&mu);
+        while (v_cnt >= VP_VRING_N && !stop_flag) {
+            cond_wait_ms(&cv_vspace, 20);
+        }
+        if (stop_flag) {
+            pthread_mutex_unlock(&mu);
+            cedar_dec_return_pic(hc->dec, &fr);
+            break;
+        }
+        VFrameSlot *slot = &vring[v_wr];
+        size_t cap = vring_cap;
+        pthread_mutex_unlock(&mu);
+
+        int ow = 0, oh = 0;
+        int crc = cedar_copy_picture_to_iyuv(fr.pix_fmt, fr.width, fr.height, fr.stride,
+                                             fr.left, fr.top, fr.right, fr.bottom,
+                                             fr.p0, fr.p1, fr.p2,
+                                             slot->data, cap, &ow, &oh);
+        double cp_dt = mono_now() - cp_t0;
+        cedar_dec_return_pic(hc->dec, &fr);
+        if (crc != 0) {
+            hc->unsupported = 1;
+            snprintf(hc->fail_reason, sizeof(hc->fail_reason),
+                     "pic fmt=%d %dx%d exceeds slot/unsupported", fr.pix_fmt, fr.width, fr.height);
+            return;
+        }
+
+        pthread_mutex_lock(&mu);
+        if (cp_dt > 0.0) {
+            perf_copy_us += (uint64_t)(cp_dt * 1e6);
+            perf_copy_cnt++;
+        }
+        if (!stop_flag) {
+            size_t nf = ((size_t)ow * (size_t)oh * 3U) / 2U;
+            if (ow != dec_w || oh != dec_h || nf != frame_bytes) {
+                dec_w = ow;
+                dec_h = oh;
+                frame_bytes = nf;
+            }
+            slot->valid = 1;
+            slot->w = ow;
+            slot->h = oh;
+            slot->frame_idx = hc->fidx;
+            slot->pts = start_off + rel_pts;
+            v_wr = (v_wr + 1) % VP_VRING_N;
+            v_cnt++;
+            hc->fidx++;
+        }
+        pthread_mutex_unlock(&mu);
+    }
+}
+
+static void hw_on_au(const uint8_t *data, size_t len, int64_t pts_us, void *ud) {
+    HwVideoCtx *hc = (HwVideoCtx *)ud;
+    if (!hc || hc->fatal || hc->unsupported) return;
+    pthread_mutex_lock(&mu);
+    int sf = stop_flag;
+    pthread_mutex_unlock(&mu);
+    if (sf) return;
+
+    int src = CDC_RES_NO_FBUF;
+    for (int tries = 0; tries < 400 && !sf; tries++) {
+        src = cedar_dec_submit(hc->dec, data, len, pts_us);
+        if (src == 0) break;
+        if (src != CDC_RES_NO_FBUF) break;
+        (void)cedar_dec_decode(hc->dec, 0);
+        hw_drain_pics(hc);
+        usleep(2000);
+        pthread_mutex_lock(&mu);
+        sf = stop_flag;
+        pthread_mutex_unlock(&mu);
+    }
+    if (src != 0) {
+        if (hc->fidx == 0) {
+            hc->fatal = 1;
+            snprintf(hc->fail_reason, sizeof(hc->fail_reason), "submit failed rc=%d", src);
+        }
+        return;
+    }
+
+    for (int steps = 0; steps < 16; steps++) {
+        int dr = cedar_dec_decode(hc->dec, 0);
+        hw_drain_pics(hc);
+        if (hc->unsupported || hc->fatal) return;
+        if (dr == CDC_RES_UNSUPPORTED) {
+            hc->unsupported = 1;
+            snprintf(hc->fail_reason, sizeof(hc->fail_reason), "cedar returned UNSUPPORTED");
+            return;
+        }
+        if (dr == CDC_RES_NO_BS) break;
+        if (dr == CDC_RES_OK && cedar_dec_valid_pics(hc->dec) == 0) break;
+        if (dr == CDC_RES_NO_FBUF) usleep(2000);
+    }
+}
+
+static void *video_thread_hw_fn(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&mu);
+    int fd = vpipe_rd;
+    int codec_id = g_hw_codec;
+    int sw = g_hw_src_w, sh = g_hw_src_h, sd = g_hw_scale_r, fps = fps_val;
+    double hw_seek_sec = g_hw_seek_sec;
+    char lpath[128];
+    snprintf(lpath, sizeof(lpath), "%s", err_log_path);
+    pthread_mutex_unlock(&mu);
+
+    char open_err[96] = "";
+    CedarDec *dec = cedar_dec_open(codec_id, sw, sh, fps, sd, open_err, sizeof(open_err));
+    if (!dec) {
+        fprintf(stderr, "[vplayer] [HW:Cedar] fallback to [SW]: %s\n",
+                open_err[0] ? open_err : "open failed");
+        pthread_mutex_lock(&mu);
+        g_hw_active = 0;
+        if (!stop_flag) g_hw_fallback_req = 1;
+        video_eof = 1;
+        pthread_mutex_unlock(&mu);
+        return NULL;
+    }
+
+    pthread_mutex_lock(&mu);
+    g_hw_active = 1;
+    snprintf(g_dec_label, sizeof(g_dec_label), "HW:Cedar");
+    pthread_mutex_unlock(&mu);
+
+    HwVideoCtx hc;
+    memset(&hc, 0, sizeof(hc));
+    hc.dec = dec;
+    hc.seek_sec = hw_seek_sec;
+    TsDemux demux;
+    ts_demux_init(&demux, hw_on_au, &hc);
+
+    uint8_t *rbuf = (uint8_t *)malloc(32768);
+    double open_mono = mono_now();
+    if (!rbuf) {
+        hc.fatal = 1;
+        snprintf(hc.fail_reason, sizeof(hc.fail_reason), "read buffer oom");
+    }
+
+    while (rbuf && !hc.fatal && !hc.unsupported) {
+        pthread_mutex_lock(&mu);
+        int sf = stop_flag;
+        pthread_mutex_unlock(&mu);
+        if (sf) break;
+
+        ssize_t n = read(fd, rbuf, 32768);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        ts_demux_feed(&demux, rbuf, (size_t)n);
+        double elapsed = mono_now() - open_mono;
+        if ((!hc.decoded_any && elapsed > 5.0) || (hc.fidx == 0 && elapsed > 12.0)) {
+            hc.fatal = 1;
+            snprintf(hc.fail_reason, sizeof(hc.fail_reason),
+                     hc.decoded_any ? "seek sync timeout (12s)" : "first-frame timeout (5s)");
+            break;
+        }
+    }
+    if (!hc.fatal && !hc.unsupported) {
+        ts_demux_flush(&demux);
+        for (int i = 0; i < 16; i++) {
+            int dr = cedar_dec_decode(dec, 1);
+            hw_drain_pics(&hc);
+            if (dr == CDC_RES_NO_BS || dr == CDC_RES_UNSUPPORTED) break;
+            if (dr == CDC_RES_NO_FBUF) usleep(2000);
+        }
+    }
+
+    free(rbuf);
+    ts_demux_free(&demux);
+    cedar_dec_close(dec);
+
+    char ff_err[160] = "";
+    if (hc.fidx == 0) read_last_ffmpeg_err(lpath, ff_err, sizeof(ff_err));
+
+    pthread_mutex_lock(&mu);
+    if (!stop_flag && (hc.unsupported || hc.fatal || (hc.fidx == 0 && !ff_err[0]))) {
+        const char *why = hc.fail_reason[0] ? hc.fail_reason : "0 decoded frames";
+        fprintf(stderr, "[vplayer] [HW:Cedar] fallback to [SW]: %s\n", why);
+        g_hw_active = 0;
+        g_hw_fallback_req = 1;
+    } else if (!stop_flag && hc.fidx == 0 && ff_err[0]) {
+        has_error = 1;
+        fprintf(stderr, "[vplayer] ffmpeg(hw) failed: %s\n", ff_err);
+        snprintf(err_msg, sizeof(err_msg), "%.150s", ff_err);
+    }
+    video_eof = 1;
+    pthread_mutex_unlock(&mu);
+    return NULL;
+}
+
 static void *video_thread_fn(void *arg) {
     (void)arg;
     pthread_mutex_lock(&mu);
@@ -543,6 +823,8 @@ static void *video_thread_fn(void *arg) {
             slot->data = scratch;
             scratch = old;
             slot->valid = 1;
+            slot->w = dec_w;
+            slot->h = dec_h;
             slot->frame_idx = fidx;
             slot->pts = start_off + (double)fidx / (double)fps_val;
             v_wr = (v_wr + 1) % VP_VRING_N;
@@ -671,9 +953,12 @@ int vplayer_reopen_audio(void) {
     g_opened_route = eff;
     g_opened_bt_conn = bt.connected ? 1 : 0;
     g_opened_bt_rate = (eff == BI_ROUTE_BT) ? bt.sample_rate : 0;
+    g_opened_bt_delay_ms = (eff == BI_ROUTE_BT && bt.delay_tenth_ms > 0) ? (bt.delay_tenth_ms / 10) : 0;
     snprintf(g_opened_bt_mac, sizeof(g_opened_bt_mac), "%s", bt.dev_mac);
     g_opened_usb_conn = usb.connected ? 1 : 0;
     g_opened_usb_card = usb.card_index;
+    memset(&vclk_pll, 0, sizeof(vclk_pll));
+    last_clk_err = 0.0;
     if (new_rate != old_rate) {
         if (!paused) {
             if (!audio_clk_active && first_shown) {
@@ -798,8 +1083,16 @@ void vplayer_stop(void) {
     audio_eof_mono = 0.0;
     audio_eof_sec = 0.0;
     last_audio_cb_mono = 0.0;
+    memset(&vclk_pll, 0, sizeof(vclk_pll));
+    last_clk_err = 0.0;
+    perf_reset_locked();
     last_yuv_w = last_yuv_h = 0;
     frame_gen = 0;
+    g_hw_active = 0;
+    g_hw_fallback_req = 0;
+    g_hw_seek_sec = 0.0;
+    g_opened_bt_delay_ms = 0;
+    vring_cap = 0;
     pthread_mutex_unlock(&mu);
 }
 
@@ -840,11 +1133,33 @@ int vplayer_get_audio_delay_ms(void) {
     return v;
 }
 
+int vplayer_take_hw_fallback(void) {
+    pthread_mutex_lock(&mu);
+    int f = g_hw_fallback_req;
+    g_hw_fallback_req = 0;
+    pthread_mutex_unlock(&mu);
+    return f;
+}
+
 int vplayer_start(const char *source, int is_http, int client_seek, int w, int h, int fps,
                   int exact_scale, double start_sec, double seek_sec, double duration_sec) {
+    return vplayer_start_ex(source, is_http, client_seek, w, h, fps, exact_scale,
+                            start_sec, seek_sec, duration_sec, NULL);
+}
+
+int vplayer_start_ex(const char *source, int is_http, int client_seek, int w, int h, int fps,
+                     int exact_scale, double start_sec, double seek_sec, double duration_sec,
+                     const VPlayerStartParams *params) {
     if (!source || !source[0]) return -1;
     vplayer_init();
     vplayer_stop();
+
+    int use_hw = (params && params->hw_codec > 0);
+    int hw_codec = use_hw ? params->hw_codec : 0;
+    int hw_src_w = use_hw ? params->src_w : 0;
+    int hw_src_h = use_hw ? params->src_h : 0;
+    int hw_sd    = use_hw ? params->scale_ratio : 0;
+    int audio_map_idx = (params && params->audio_map_idx >= 0) ? params->audio_map_idx : -1;
 
     w &= ~1;
     h &= ~1;
@@ -860,8 +1175,9 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     int ff_found = vplayer_find_ffmpeg(ff, sizeof(ff));
     char redacted[512];
     redact_url(source, redacted, sizeof(redacted));
-    fprintf(stderr, "[vplayer] start ff=%s (found=%d) %dx%d@%dfps ss=%.1f seek=%.2f src=%.320s\n",
-            ff, ff_found, w, h, fps, start_sec, seek_sec, redacted);
+    fprintf(stderr, "[vplayer] start [%s] ff=%s (found=%d) %dx%d@%dfps ss=%.1f seek=%.2f amap=%d src=%.320s\n",
+            use_hw ? "HW:Cedar" : "SW", ff, ff_found, w, h, fps, start_sec, seek_sec,
+            audio_map_idx, redacted);
 
     int vp[2] = { -1, -1 };
     int ap[2] = { -1, -1 };
@@ -893,8 +1209,13 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
         return -1;
     }
     size_t fsz = ((size_t)w * (size_t)h * 3U) / 2U;
+    size_t alloc_sz = fsz;
+    if (use_hw) {
+        size_t hw_floor = (1280U * 720U * 3U) / 2U;
+        if (alloc_sz < hw_floor) alloc_sz = hw_floor;
+    }
     for (int i = 0; i < VP_VRING_N; i++) {
-        vring[i].data = (uint8_t *)malloc(fsz);
+        vring[i].data = (uint8_t *)malloc(alloc_sz);
         vring[i].valid = 0;
         if (!vring[i].data) {
             for (int j = 0; j < i; j++) { free(vring[j].data); vring[j].data = NULL; }
@@ -904,8 +1225,8 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
         }
     }
 
-    if (last_yuv_cap != fsz) { /* render swaps this buffer into the ring: it must be exactly one frame */
-        uint8_t *nb = (uint8_t *)realloc(last_yuv, fsz);
+    if (last_yuv_cap != alloc_sz) { /* render swaps this buffer into the ring: it must match slot capacity */
+        uint8_t *nb = (uint8_t *)realloc(last_yuv, alloc_sz);
         if (!nb) {
             for (int i = 0; i < VP_VRING_N; i++) { free(vring[i].data); vring[i].data = NULL; }
             close(vp[0]); close(vp[1]);
@@ -913,7 +1234,7 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
             return -1;
         }
         last_yuv = nb;
-        last_yuv_cap = fsz;
+        last_yuv_cap = alloc_sz;
     }
 
     char log_path[128];
@@ -963,7 +1284,7 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     }
     snprintf(fps_str, sizeof(fps_str), "%d", fps);
 
-    const char *ff_argv[48];
+    const char *ff_argv[56];
     int ac = 0;
     ff_argv[ac++] = ff;
     ff_argv[ac++] = "-hide_banner";
@@ -985,27 +1306,50 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
         ff_argv[ac++] = "-probesize";
         ff_argv[ac++] = "2000000";
     }
+    if (use_hw && client_seek && seek_sec > 0.25) {
+        ff_argv[ac++] = "-copyts";
+        ff_argv[ac++] = "-start_at_zero";
+    }
     if (client_seek && seek_sec > 0.25) {
         ff_argv[ac++] = "-ss";
         ff_argv[ac++] = ss_str;
     }
+    char amap_str[24];
+    if (audio_map_idx >= 0) {
+        snprintf(amap_str, sizeof(amap_str), "0:a:%d?", audio_map_idx);
+    } else {
+        snprintf(amap_str, sizeof(amap_str), "0:a:0?");
+    }
+
     ff_argv[ac++] = "-i";
     ff_argv[ac++] = source;
     ff_argv[ac++] = "-map";
     ff_argv[ac++] = "0:v:0";
-    ff_argv[ac++] = "-f";
-    ff_argv[ac++] = "rawvideo";
-    ff_argv[ac++] = "-pix_fmt";
-    ff_argv[ac++] = "yuv420p";
-    ff_argv[ac++] = "-vf";
-    ff_argv[ac++] = vf_str;
-    ff_argv[ac++] = "-fps_mode";
-    ff_argv[ac++] = "cfr";
-    ff_argv[ac++] = "-r";
-    ff_argv[ac++] = fps_str;
-    ff_argv[ac++] = "pipe:1";
+    if (use_hw) {
+        ff_argv[ac++] = "-c:v";
+        ff_argv[ac++] = "copy";
+        ff_argv[ac++] = "-muxdelay";
+        ff_argv[ac++] = "0";
+        ff_argv[ac++] = "-muxpreload";
+        ff_argv[ac++] = "0";
+        ff_argv[ac++] = "-f";
+        ff_argv[ac++] = "mpegts";
+        ff_argv[ac++] = "pipe:1";
+    } else {
+        ff_argv[ac++] = "-f";
+        ff_argv[ac++] = "rawvideo";
+        ff_argv[ac++] = "-pix_fmt";
+        ff_argv[ac++] = "yuv420p";
+        ff_argv[ac++] = "-vf";
+        ff_argv[ac++] = vf_str;
+        ff_argv[ac++] = "-fps_mode";
+        ff_argv[ac++] = "cfr";
+        ff_argv[ac++] = "-r";
+        ff_argv[ac++] = fps_str;
+        ff_argv[ac++] = "pipe:1";
+    }
     ff_argv[ac++] = "-map";
-    ff_argv[ac++] = "0:a:0?";
+    ff_argv[ac++] = amap_str;
     ff_argv[ac++] = "-af";
     ff_argv[ac++] = "asetpts=PTS-STARTPTS,aresample=async=1:min_hard_comp=0.100000";
     ff_argv[ac++] = "-f";
@@ -1066,6 +1410,15 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     dec_h = h;
     fps_val = fps;
     frame_bytes = fsz;
+    vring_cap = alloc_sz;
+    g_hw_codec = hw_codec;
+    g_hw_src_w = hw_src_w;
+    g_hw_src_h = hw_src_h;
+    g_hw_scale_r = hw_sd;
+    g_hw_seek_sec = (use_hw && client_seek && seek_sec > 0.25) ? seek_sec : 0.0;
+    g_hw_active = 0;
+    g_hw_fallback_req = 0;
+    snprintf(g_dec_label, sizeof(g_dec_label), "%s", use_hw ? "HW:Cedar" : "SW");
     start_off = start_sec;
     dur_sec = duration_sec;
     ard_pos = awr_pos = aframes_play = 0;
@@ -1084,6 +1437,9 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     audio_eof_sec = 0.0;
     last_audio_cb_mono = 0.0;
     audio_clk_active = 0;
+    memset(&vclk_pll, 0, sizeof(vclk_pll));
+    last_clk_err = 0.0;
+    perf_reset_locked();
     is_http_stream = is_http;
     adev = ad;
     bt_dev = bd;
@@ -1091,13 +1447,14 @@ int vplayer_start(const char *source, int is_http, int client_seek, int w, int h
     g_opened_route = eff_route;
     g_opened_bt_conn = bt_st.connected ? 1 : 0;
     g_opened_bt_rate = (eff_route == BI_ROUTE_BT) ? bt_st.sample_rate : 0;
+    g_opened_bt_delay_ms = (eff_route == BI_ROUTE_BT && bt_st.delay_tenth_ms > 0) ? (bt_st.delay_tenth_ms / 10) : 0;
     snprintf(g_opened_bt_mac, sizeof(g_opened_bt_mac), "%s", bt_st.dev_mac);
     g_opened_usb_conn = usb_st.connected ? 1 : 0;
     g_opened_usb_card = usb_st.card_index;
 
     int aok = (pthread_create(&audio_thr, NULL, audio_thread_fn, NULL) == 0);
     if (aok) athr_up = 1;
-    int vok = (pthread_create(&video_thr, NULL, video_thread_fn, NULL) == 0);
+    int vok = (pthread_create(&video_thr, NULL, use_hw ? video_thread_hw_fn : video_thread_fn, NULL) == 0);
     if (vok) vthr_up = 1;
     pthread_mutex_unlock(&mu);
 
@@ -1124,9 +1481,11 @@ void vplayer_set_paused(int p) {
                 audio_eof_mono = mono_now();
             }
         } else {
-            mono_base = mono_now();
+            double nm = mono_now();
+            mono_base = nm;
+            if (vclk_pll.inited) vclk_pll.last_mono = nm;
             if (audio_eof_mono > 0.0) {
-                audio_eof_mono = mono_now();
+                audio_eof_mono = nm;
             }
         }
         paused = p;
@@ -1151,31 +1510,40 @@ static double current_clock_locked(void) {
     double delay_sec = (double)g_audio_delay_ms / 1000.0;
     int ar = (g_vp_arate > 0) ? g_vp_arate : VP_DEFAULT_ARATE;
     if (has_audio && (adev > 0 || bt_dev != NULL) && aframes_play > 0) {
+        int bt_dly = g_opened_bt_delay_ms;
+        if (bt_dly < 0) bt_dly = 0;
+        else if (bt_dly > 500) bt_dly = 500;
+        double sink_lat = (bt_dev != NULL) ? (0.480 + (double)bt_dly / 1000.0) : 0.012;
         audio_clk_active = 1;
+        double now_m = mono_now();
+        double raw_clk;
         if (audio_eof && (awr_pos - ard_pos) <= 0) {
             if (audio_eof_mono <= 0.0) {
-                double asec = (double)aframes_play / (double)ar - 0.012;
+                double asec = (double)aframes_play / (double)ar - sink_lat;
                 if (asec < 0.0) asec = 0.0;
                 audio_eof_sec = asec;
-                audio_eof_mono = mono_now();
+                audio_eof_mono = now_m;
             }
-            double extra = paused ? 0.0 : (mono_now() - audio_eof_mono);
+            double extra = paused ? 0.0 : (now_m - audio_eof_mono);
             if (extra < 0.0) extra = 0.0;
-            double t = start_off + audio_eof_sec + extra + delay_sec;
-            return (t < start_off) ? start_off : t;
-        }
-        /* Interpolate smoothly between ~21-23ms audio callbacks */
-        double asec = (double)aframes_play / (double)ar - 0.012;
-        if (!paused && last_audio_cb_mono > 0.0) {
-            double interp = mono_now() - last_audio_cb_mono;
-            if (interp > 0.0) {
-                if (interp > 0.028) interp = 0.028;
-                asec += interp;
+            raw_clk = start_off + audio_eof_sec + extra + delay_sec;
+        } else {
+            double asec = (double)aframes_play / (double)ar - sink_lat;
+            /* Bluetooth refills in bursty 2048/4096-frame periods: feed raw frames to the PLL
+               without sawtooth interpolation so playback glides at a steady 1.0x rate. */
+            if (bt_dev == NULL && !paused && last_audio_cb_mono > 0.0) {
+                double interp = now_m - last_audio_cb_mono;
+                if (interp > 0.0) {
+                    if (interp > 0.024) interp = 0.024;
+                    asec += interp;
+                }
             }
+            if (asec < 0.0) asec = 0.0;
+            raw_clk = start_off + asec + delay_sec;
         }
-        if (asec < 0.0) asec = 0.0;
-        double t = start_off + asec + delay_sec;
-        return (t < start_off) ? start_off : t;
+        if (raw_clk < start_off) raw_clk = start_off;
+        double sm = cedar_av_pll_step(&vclk_pll, raw_clk, now_m, paused, &last_clk_err);
+        return (sm < start_off) ? start_off : sm;
     }
     double elapsed = mono_accum + (paused ? 0.0 : (mono_now() - mono_base));
     return start_off + elapsed;
@@ -1188,9 +1556,13 @@ static int advance_video_clock_locked(int *out_got_frame) {
         if (v_cnt > 0 && ((awr_pos - ard_pos) >= pre_roll || audio_eof ||
                           (adev == 0 && bt_dev == NULL) ||
                           v_cnt >= (VP_VRING_N - 3) || (mono_now() - start_mono) > 4.0)) {
+            double nm = mono_now();
             first_shown = 1;
-            mono_base = mono_now();
+            mono_base = nm;
             mono_accum = 0.0;
+            memset(&vclk_pll, 0, sizeof(vclk_pll));
+            last_clk_err = 0.0;
+            perf_last_mono = nm;
             upload = 1;
         }
     } else if (!paused && v_cnt > 0) {
@@ -1200,6 +1572,7 @@ static int advance_video_clock_locked(int *out_got_frame) {
                 vring[v_rd].valid = 0;
                 v_rd = (v_rd + 1) % VP_VRING_N;
                 v_cnt--;
+                perf_dropped++;
                 pthread_cond_signal(&cv_vspace);
             }
             upload = 1;
@@ -1207,16 +1580,18 @@ static int advance_video_clock_locked(int *out_got_frame) {
             double clk = current_clock_locked();
             while (v_cnt > 1) {
                 int next_idx = (v_rd + 1) % VP_VRING_N;
-                if (vring[next_idx].pts <= clk + 0.015) {
+                if (vring[next_idx].pts <= clk) {
                     vring[v_rd].valid = 0;
                     v_rd = next_idx;
                     v_cnt--;
+                    perf_dropped++;
                     pthread_cond_signal(&cv_vspace);
                 } else {
                     break;
                 }
             }
-            if (vring[v_rd].pts <= clk + (0.5 / (double)fps_val)) {
+            /* Snap presentation to the nearest 60 Hz VSync boundary (8.3 ms half-period) */
+            if (vring[v_rd].pts <= clk + 0.0083) {
                 upload = 1;
             }
         }
@@ -1260,19 +1635,31 @@ void vplayer_render(SDL_Renderer *ren, int win_w, int win_h) {
     int w = dec_w;
     int h = dec_h;
     int got_frame = 0;
+    if (first_shown && !paused && v_cnt < perf_v_cnt_min) perf_v_cnt_min = v_cnt;
     advance_video_clock_locked(&got_frame);
+    if (first_shown && !paused) {
+        perf_ren_calls++;
+        if (got_frame) perf_presented++;
+    }
 
     if (got_frame && last_yuv && last_yuv_cap >= frame_bytes) {
+        int sw = (vring[v_rd].w > 0) ? vring[v_rd].w : w;
+        int sh = (vring[v_rd].h > 0) ? vring[v_rd].h : h;
         uint8_t *old = vring[v_rd].data;
         vring[v_rd].data = last_yuv;
         last_yuv = old;
-        last_yuv_w = w;
-        last_yuv_h = h;
+        last_yuv_w = sw;
+        last_yuv_h = sh;
+        w = sw;
+        h = sh;
         frame_gen++;
         vring[v_rd].valid = 0;
         v_rd = (v_rd + 1) % VP_VRING_N;
         v_cnt--;
         pthread_cond_signal(&cv_vspace);
+    } else if (last_yuv_w > 0 && last_yuv_h > 0) {
+        w = last_yuv_w;
+        h = last_yuv_h;
     }
 
     if (video_eof && v_cnt == 0 && (audio_eof || (awr_pos - ard_pos) <= 0)) {
@@ -1347,6 +1734,7 @@ void vplayer_render(SDL_Renderer *ren, int win_w, int win_h) {
                 tex_recreated = (yuv_tex != NULL);
             }
             if (yuv_tex && (got_frame || tex_recreated)) {
+                double up_t0 = mono_now();
                 const uint8_t *y_ptr = ly;
                 const uint8_t *u_ptr = y_ptr + (size_t)w * (size_t)h;
                 const uint8_t *v_ptr = u_ptr + ((size_t)w * (size_t)h) / 4U;
@@ -1355,12 +1743,53 @@ void vplayer_render(SDL_Renderer *ren, int win_w, int win_h) {
                 } else {
                     SDL_UpdateYUVTexture(yuv_tex, NULL, y_ptr, w, u_ptr, w / 2, v_ptr, w / 2);
                 }
+                double up_dt = mono_now() - up_t0;
+                if (up_dt > 0.0) {
+                    pthread_mutex_lock(&mu);
+                    perf_upload_us += (uint64_t)(up_dt * 1e6);
+                    perf_upload_cnt++;
+                    pthread_mutex_unlock(&mu);
+                }
             }
             if (yuv_tex) {
                 SDL_RenderCopy(ren, yuv_tex, use_src ? &src : NULL, &dst);
             }
         }
     }
+
+    pthread_mutex_lock(&mu);
+    if (active && !paused && first_shown) {
+        double nm = mono_now();
+        if (perf_last_mono <= 0.0) {
+            perf_last_mono = nm;
+        } else if (nm - perf_last_mono >= 3.0) {
+            double dt = nm - perf_last_mono;
+            double ren_fps = (double)perf_ren_calls / dt;
+            double vid_fps = (double)perf_presented / dt;
+            double avg_copy = (perf_copy_cnt > 0) ? ((double)perf_copy_us / (double)perf_copy_cnt / 1000.0) : 0.0;
+            double avg_up = (perf_upload_cnt > 0) ? ((double)perf_upload_us / (double)perf_upload_cnt / 1000.0) : 0.0;
+            int vqm = (perf_v_cnt_min == 999) ? v_cnt : perf_v_cnt_min;
+            char mode_s[24];
+            snprintf(mode_s, sizeof(mode_s), "%s", g_dec_label[0] ? g_dec_label : "SW");
+            int drp = perf_dropped;
+            double err_ms = last_clk_err * 1000.0;
+            perf_last_mono = nm;
+            perf_ren_calls = 0;
+            perf_presented = 0;
+            perf_dropped = 0;
+            perf_v_cnt_min = 999;
+            perf_copy_us = 0;
+            perf_copy_cnt = 0;
+            perf_upload_us = 0;
+            perf_upload_cnt = 0;
+            pthread_mutex_unlock(&mu);
+            fprintf(stderr,
+                    "[vplayer] perf mode=%s %dx%d ren_fps=%.1f vid_fps=%.1f drop=%d vq_min=%d copy=%.2fms up=%.2fms err=%.1fms\n",
+                    mode_s, w, h, ren_fps, vid_fps, drp, vqm, avg_copy, avg_up, err_ms);
+            return;
+        }
+    }
+    pthread_mutex_unlock(&mu);
 }
 
 int vplayer_set_shader(const char *preset_path, char *err_out, size_t err_sz) {
@@ -1387,6 +1816,8 @@ void vplayer_get_state(VPlayerState *out) {
     out->dec_h = dec_h;
     out->audio_frames = aframes_play;
     out->audio_peak = audio_peak;
+    out->hw_active = g_hw_active;
+    snprintf(out->dec_label, sizeof(out->dec_label), "%s", g_dec_label);
     snprintf(out->error, sizeof(out->error), "%s", err_msg);
     pthread_mutex_unlock(&mu);
 }

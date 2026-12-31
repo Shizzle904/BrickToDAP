@@ -569,7 +569,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
-    if (bp_init(BP_INIT_ALL_UI) != 0) return 1;
+    if (bp_init(BP_INIT_ALL_UI | BP_INIT_LED) != 0) return 1;
     if (bu_gfx_init(s_bt_app ? "BrickToDAP Bluetooth" : "BrickToDAP DAC") != 0) { bp_shutdown(); return 1; }
     bu_gfx_set_frosted_modals(1);
 
@@ -615,6 +615,7 @@ int main(int argc, char **argv) {
         int timeout = bp_is_screen_off() ? 500 : dirty ? 1 : meters && s_st.receiving ? 33 : popup || held >= 0 ? 28 : 100;
         int n = bu_loop_wait(timeout, evs, 16, &dirty);
         uint32_t now = bp_now_ms();
+        bp_led_screen_follow("dac", 30, 1);
 
         int toast = bu_toast_is_active(now);
         if (toast != had_toast) dirty = 1;

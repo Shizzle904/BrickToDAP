@@ -278,6 +278,7 @@ void jf_app_settings_init(JfAppSettings *s) {
     s->scale_mode = 0;
     s->audio_delay_ms = 0;
     s->theme_override = 0;
+    s->hw_decode = 0;
     s->shader[0] = '\0';
 }
 
@@ -317,6 +318,8 @@ int jf_load_app_cfg(const char *path, JfAppSettings *s) {
             s->audio_delay_ms = jf_clamp_audio_delay_ms(v);
         } else if (sscanf(line, "theme_override=%d", &v) == 1) {
             s->theme_override = (v != 0) ? 1 : 0;
+        } else if (sscanf(line, "hw_decode=%d", &v) == 1) {
+            s->hw_decode = (v == 1) ? 1 : 0;
         } else if (strncmp(line, "shader=", 7) == 0) {
             sanitize_line_copy(s->shader, sizeof(s->shader), line + 7);
         }
@@ -335,6 +338,7 @@ int jf_save_app_cfg(const char *path, const JfAppSettings *s) {
     int sc = (s->scale_mode >= 0 && s->scale_mode < 3) ? s->scale_mode : 0;
     int ad = jf_clamp_audio_delay_ms(s->audio_delay_ms);
     int to = (s->theme_override != 0) ? 1 : 0;
+    int hw = (s->hw_decode == 1) ? 1 : 0;
 
     char buf[512];
     int len = snprintf(buf, sizeof(buf),
@@ -344,8 +348,9 @@ int jf_save_app_cfg(const char *path, const JfAppSettings *s) {
                        "scale_mode=%d\n"
                        "audio_delay_ms=%d\n"
                        "theme_override=%d\n"
+                       "hw_decode=%d\n"
                        "shader=%s\n",
-                       q, dm, sm, sc, ad, to, sh);
+                       q, dm, sm, sc, ad, to, hw, sh);
     if (len <= 0 || (size_t)len >= sizeof(buf)) return -1;
     return write_file_atomic_0600(path, buf, (size_t)len);
 }
@@ -767,6 +772,17 @@ static void parse_item_json(const cJSON *obj, JfItem *it) {
                 if (strcmp(stype, "Video") == 0 && it->video_w == 0) {
                     it->video_w = jint(st, "Width", 0);
                     it->video_h = jint(st, "Height", 0);
+                    const char *vp = jstr(st, "Profile");
+                    const char *pf = jstr(st, "PixelFormat");
+                    const char *vr = jstr(st, "VideoRange");
+                    if (codec) snprintf(it->video_codec, sizeof(it->video_codec), "%s", codec);
+                    if (vp)    snprintf(it->video_profile, sizeof(it->video_profile), "%s", vp);
+                    if (pf)    snprintf(it->video_pix_fmt, sizeof(it->video_pix_fmt), "%s", pf);
+                    if (vr)    snprintf(it->video_range, sizeof(it->video_range), "%s", vr);
+                    it->video_bit_depth = jint(st, "BitDepth", 0);
+                    double afps = jnum(st, "AverageFrameRate", 0.0);
+                    if (afps <= 0.0) afps = jnum(st, "RealFrameRate", 0.0);
+                    it->video_fps = (afps > 1.0 && afps <= 120.0) ? afps : 0.0;
                     const char *ar = jstr(st, "AspectRatio");
                     if (ar && ar[0]) {
                         double aw = 0.0, ah = 0.0;

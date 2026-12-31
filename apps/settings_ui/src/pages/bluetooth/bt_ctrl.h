@@ -20,6 +20,8 @@ void bt_ctrl_restart_bluealsa_async(void);
 void bt_ctrl_set_bt_power_async(int on);
 void bt_ctrl_reconnect_last_async(void);
 int  bt_ctrl_switch_codec(const char *codec);
+int  bt_ctrl_switch_device(const char *mac);
+int  bt_ctrl_disconnect_device(void);
 int  bt_ctrl_avrcp_max(void);
 int  bt_ctrl_preview_start(void);
 int  bt_ctrl_preview_stop(void);

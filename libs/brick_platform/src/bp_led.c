@@ -17,6 +17,8 @@
 #define LED_CONF_SD_DIR     "/mnt/SDCARD/System/bricktodap"
 #define LED_CONF_SD_PATH    "/mnt/SDCARD/System/bricktodap/led.conf"
 #define LED_CONF_TMP_PATH   "/tmp/bricktodap_led.conf"
+/* The stock top-bar ceiling while we hold it raised; survives an app that was killed. */
+#define LED_TOP_STOCK_FILE  "/tmp/brick_led_top_stock"
 
 static const char *LED_ZONES[4]     = { "m", "f1", "f2", "lr" };
 static const char *LED_ALL_ZONES[6] = { "m", "f1", "f2", "lr", "l", "r" };
@@ -138,6 +140,57 @@ void bp_led_release_owner(const char *owner_name) {
     g_owned_prio = 0;
 }
 
+static int rgb_read_scale(const char *node) {
+    char p[96], v[16] = "";
+    snprintf(p, sizeof(p), "/sys/class/led_anim/%s", node);
+    return bp_sysfs_read(p, v, sizeof(v)) ? atoi(v) : -1;
+}
+
+/* The top bar sits behind a darker diffuser than the other lamps: the stock ceiling of 14 (the
+ * others get 40) looks dim, and so does 40. 60 is the most the driver accepts, and the frame
+ * values get a further gain below. Returns the ceiling to raise to, or 0. */
+#define LED_TOP_CEILING  60
+#define LED_TOP_COUNT    8
+#define LED_TOP_GAIN_PCT 130
+
+static int rgb_top_target(int *out_cur) {
+    int top = rgb_read_scale("max_scale");
+    if (out_cur) *out_cur = top;
+    return top >= 0 && top < LED_TOP_CEILING ? LED_TOP_CEILING : 0;
+}
+
+/* Brighten one top-bar LED without changing its hue. */
+static void rgb_top_gain(uint8_t *r, uint8_t *g, uint8_t *b) {
+    int hi = *r > *g ? *r : *g;
+    if (*b > hi) hi = *b;
+    if (!hi) return;
+    int pct = hi * LED_TOP_GAIN_PCT > 25500 ? 25500 / hi : LED_TOP_GAIN_PCT;
+    *r = (uint8_t)(*r * pct / 100);
+    *g = (uint8_t)(*g * pct / 100);
+    *b = (uint8_t)(*b * pct / 100);
+}
+
+static void rgb_raise_top(void) {
+    int cur = -1;
+    int want = rgb_top_target(&cur);
+    if (!want || cur < 0) return;
+    if (access(LED_TOP_STOCK_FILE, F_OK) != 0) {
+        char tmp[96];
+        snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", LED_TOP_STOCK_FILE, (long)getpid());
+        FILE *f = fopen(tmp, "w");
+        if (!f) return;                 /* cannot remember the stock value: leave it alone */
+        int bad = (fprintf(f, "%d\n", cur) < 0);
+        if (fflush(f) != 0) bad = 1;
+        if (fclose(f) != 0 || bad || rename(tmp, LED_TOP_STOCK_FILE) != 0) {
+            unlink(tmp);
+            return;
+        }
+    }
+    char v[16];
+    snprintf(v, sizeof(v), "%d", want);
+    (void)bp_sysfs_write("/sys/class/led_anim/max_scale", v);
+}
+
 static void rgb_backup_once(void) {
     if (g_rgb_inited) return;
     char buf[16] = "";
@@ -185,6 +238,7 @@ static void rgb_disable_stock_fx(void) {
             (void)bp_sysfs_write(p, "40");
         }
     }
+    rgb_raise_top();
     (void)bp_sysfs_write(LED_CANARY_PATH, "1");
     g_rgb_canary_armed = 1;
     g_rgb_hw_owned = 1;
@@ -201,6 +255,7 @@ static int rgb_needs_reassert(void) {
     if (bp_sysfs_read("/sys/class/led_anim/effect_enable", buf, sizeof(buf)) && buf[0] != '0') return 1;
     if (bp_sysfs_read("/sys/class/led_anim/enable", buf, sizeof(buf)) && buf[0] == '0') return 1;
     if (g_rgb_canary_armed && bp_sysfs_read(LED_CANARY_PATH, buf, sizeof(buf)) && buf[0] == '0') return 1;
+    if (rgb_top_target(NULL)) return 1;
     return 0;
 }
 
@@ -213,6 +268,14 @@ void bp_led_shutdown(void) {
         if (g_rgb_canary_armed) {
             (void)bp_sysfs_write(LED_CANARY_PATH, "0");
             g_rgb_canary_armed = 0;
+        }
+        /* Another of our processes may have raised the top bar before this one looked. */
+        FILE *stock = fopen(LED_TOP_STOCK_FILE, "r");
+        if (stock) {
+            int v = -1;
+            if (fscanf(stock, "%d", &v) == 1 && v >= 0) g_rgb_saved_scale[0] = v;
+            fclose(stock);
+            unlink(LED_TOP_STOCK_FILE);
         }
         for (int i = 0; i < 3; i++) {
             if (g_rgb_saved_scale[i] >= 0) {
@@ -249,8 +312,14 @@ void bp_led_write_frame_14(const uint8_t r[BP_RGB_LED_COUNT],
     if (!r || !g || !b) return;
     if (access("/sys/class/led_anim/frame_hex", F_OK) != 0) return;
 
+    uint8_t or_[BP_RGB_LED_COUNT], og[BP_RGB_LED_COUNT], ob[BP_RGB_LED_COUNT];
+    memcpy(or_, r, sizeof or_);
+    memcpy(og, g, sizeof og);
+    memcpy(ob, b, sizeof ob);
+    for (int i = 0; i < LED_TOP_COUNT; i++) rgb_top_gain(&or_[i], &og[i], &ob[i]);
+
     char frame[256];
-    bp_led_format_frame_23(r, g, b, frame, sizeof(frame));
+    bp_led_format_frame_23(or_, og, ob, frame, sizeof(frame));
 
     rgb_backup_once();
     int same = (strcmp(frame, g_rgb_last_frame) == 0);
@@ -276,7 +345,21 @@ void bp_led_update_vu(uint8_t accent_r, uint8_t accent_g, uint8_t accent_b,
     }
 
     uint8_t r[BP_RGB_LED_COUNT], g[BP_RGB_LED_COUNT], b[BP_RGB_LED_COUNT];
-    float scale = low_power_dim ? 0.15f : 1.0f;
+    bp_led_vu_frame(accent_r, accent_g, accent_b, vu_l, vu_r, playing, r, g, b);
+    if (low_power_dim) {
+        for (int i = 0; i < BP_RGB_LED_COUNT; i++) {
+            r[i] = (uint8_t)((float)r[i] * 0.15f);
+            g[i] = (uint8_t)((float)g[i] * 0.15f);
+            b[i] = (uint8_t)((float)b[i] * 0.15f);
+        }
+    }
+    bp_led_write_frame_14(r, g, b);
+}
+
+void bp_led_vu_frame(uint8_t accent_r, uint8_t accent_g, uint8_t accent_b,
+                     float vu_l, float vu_r, int playing,
+                     uint8_t r[BP_RGB_LED_COUNT], uint8_t g[BP_RGB_LED_COUNT],
+                     uint8_t b[BP_RGB_LED_COUNT]) {
     float base = playing ? 0.20f : 0.12f;
 
     if (vu_l < 0.0f) vu_l = 0.0f;
@@ -295,12 +378,10 @@ void bp_led_update_vu(uint8_t accent_r, uint8_t accent_g, uint8_t accent_b,
             else             lv = 0.18f + 0.60f * ((vu_l + vu_r) * 0.5f);
         }
         if (lv > 1.0f) lv = 1.0f;
-        lv *= scale;
         r[i] = (uint8_t)((float)accent_r * lv);
         g[i] = (uint8_t)((float)accent_g * lv);
         b[i] = (uint8_t)((float)accent_b * lv);
     }
-    bp_led_write_frame_14(r, g, b);
 }
 
 void bp_led_internal_init(void)     { bp_led_init(); }
@@ -325,6 +406,7 @@ static const BpLedColorOpt k_led_colors[BP_LED_COLOR_COUNT] = {
 
 void bp_led_config_default(BpLedConfig *cfg) {
     if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
     cfg->mode = BP_RGB_STATIC;
     cfg->bright_pct = 50;
     cfg->color_idx = 0;
@@ -339,6 +421,28 @@ static void normalize_led_cfg(BpLedConfig *cfg) {
     if (cfg->bright_pct < 5) cfg->bright_pct = 5;
     if (cfg->bright_pct > 100) cfg->bright_pct = 100;
     if (cfg->color_idx < 0 || cfg->color_idx >= BP_LED_COLOR_COUNT) cfg->color_idx = 0;
+    for (int z = 0; z < BP_ZONE_COUNT; z++) {
+        if ((int)cfg->zone[z].fx < 0 || cfg->zone[z].fx >= BP_ZFX_COUNT) cfg->zone[z].fx = BP_ZFX_FOLLOW;
+        if (cfg->zone[z].color_idx < 0 || cfg->zone[z].color_idx >= BP_LED_COLOR_COUNT)
+            cfg->zone[z].color_idx = 0;
+    }
+    cfg->status = cfg->status ? 1 : 0;
+}
+
+static const char *const k_zone_keys[BP_ZONE_COUNT] = { "zone_top", "zone_shoulder", "zone_f" };
+static const char *const k_zone_fx[BP_ZFX_COUNT] = { "follow", "off", "static", "breathe", "run", "bat" };
+
+static void parse_zone_key(BpLedConfig *cfg, const char *k, const char *v) {
+    for (int z = 0; z < BP_ZONE_COUNT; z++) {
+        size_t n = strlen(k_zone_keys[z]);
+        if (strncmp(k, k_zone_keys[z], n) != 0) continue;
+        if (strcmp(k + n, "_color") == 0) {
+            cfg->zone[z].color_idx = atoi(v);
+        } else if (k[n] == '\0') {
+            for (int f = 0; f < BP_ZFX_COUNT; f++)
+                if (strcmp(v, k_zone_fx[f]) == 0) cfg->zone[z].fx = (BpZoneFx)f;
+        }
+    }
 }
 
 static void resolve_led_conf_path(const char *path, char *out, size_t n, int for_write) {
@@ -395,6 +499,17 @@ static BpRgbMode parse_rgb_mode(const char *val) {
     return BP_RGB_STATIC;
 }
 
+static int         g_led_cfg_cached = 0;
+static char        g_led_cfg_path[320];
+static dev_t       g_led_cfg_dev = 0;
+static ino_t       g_led_cfg_ino = 0;
+static time_t      g_led_cfg_mtime = 0;
+static long        g_led_cfg_mtime_ns = 0;
+static time_t      g_led_cfg_ctime = 0;
+static long        g_led_cfg_ctime_ns = 0;
+static off_t       g_led_cfg_size = 0;
+static BpLedConfig g_led_cfg_val;
+
 int bp_led_config_load(const char *path, BpLedConfig *cfg) {
     if (!cfg) return -1;
     bp_led_config_default(cfg);
@@ -402,19 +517,14 @@ int bp_led_config_load(const char *path, BpLedConfig *cfg) {
     char resolved[320];
     resolve_led_conf_path(path, resolved, sizeof(resolved), 0);
 
-    static int         s_cached = 0;
-    static char        s_cached_path[320];
-    static dev_t       s_dev = 0;
-    static ino_t       s_ino = 0;
-    static time_t      s_mtime = 0;
-    static off_t       s_size = 0;
-    static BpLedConfig s_cfg;
     struct stat sb;
     if (stat(resolved, &sb) == 0) {
-        if (s_cached && strcmp(resolved, s_cached_path) == 0 &&
-            sb.st_dev == s_dev && sb.st_ino == s_ino &&
-            sb.st_mtime == s_mtime && sb.st_size == s_size) {
-            *cfg = s_cfg;
+        if (g_led_cfg_cached && strcmp(resolved, g_led_cfg_path) == 0 &&
+            sb.st_dev == g_led_cfg_dev && sb.st_ino == g_led_cfg_ino &&
+            sb.st_mtime == g_led_cfg_mtime && sb.st_mtim.tv_nsec == g_led_cfg_mtime_ns &&
+            sb.st_ctime == g_led_cfg_ctime && sb.st_ctim.tv_nsec == g_led_cfg_ctime_ns &&
+            sb.st_size == g_led_cfg_size) {
+            *cfg = g_led_cfg_val;
             return 0;
         }
     }
@@ -447,18 +557,27 @@ int bp_led_config_load(const char *path, BpLedConfig *cfg) {
             cfg->bright_pct = atoi(v);
         } else if (strcmp(k, "color_idx") == 0) {
             cfg->color_idx = atoi(v);
+        } else if (strcmp(k, "status") == 0) {
+            cfg->status = atoi(v);
+        } else if (strcmp(k, "night_off") == 0) {
+            cfg->night_off = atoi(v) != 0;
+        } else {
+            parse_zone_key(cfg, k, v);
         }
     }
     fclose(f);
     normalize_led_cfg(cfg);
     if (stat(resolved, &sb) == 0) {
-        snprintf(s_cached_path, sizeof(s_cached_path), "%s", resolved);
-        s_dev = sb.st_dev;
-        s_ino = sb.st_ino;
-        s_mtime = sb.st_mtime;
-        s_size = sb.st_size;
-        s_cfg = *cfg;
-        s_cached = 1;
+        snprintf(g_led_cfg_path, sizeof(g_led_cfg_path), "%s", resolved);
+        g_led_cfg_dev = sb.st_dev;
+        g_led_cfg_ino = sb.st_ino;
+        g_led_cfg_mtime = sb.st_mtime;
+        g_led_cfg_mtime_ns = sb.st_mtim.tv_nsec;
+        g_led_cfg_ctime = sb.st_ctime;
+        g_led_cfg_ctime_ns = sb.st_ctim.tv_nsec;
+        g_led_cfg_size = sb.st_size;
+        g_led_cfg_val = *cfg;
+        g_led_cfg_cached = 1;
     }
     return 0;
 }
@@ -477,6 +596,12 @@ static int write_led_conf_atomic(const char *dst, const BpLedConfig *c) {
                      rgb_mode_to_str(c->mode),
                      c->bright_pct,
                      c->color_idx);
+    for (int z = 0; z < BP_ZONE_COUNT; z++) {
+        fprintf(f, "%s = %s\n%s_color = %d\n", k_zone_keys[z], k_zone_fx[c->zone[z].fx],
+                k_zone_keys[z], c->zone[z].color_idx);
+    }
+    fprintf(f, "status = %d\n", c->status);
+    fprintf(f, "night_off = %d\n", c->night_off ? 1 : 0);
     int ferr = ferror(f);
     if (fflush(f) != 0 || fsync(fileno(f)) != 0) ferr = 1;
     if (fclose(f) != 0 || ferr || rc < 0) {
@@ -487,6 +612,7 @@ static int write_led_conf_atomic(const char *dst, const BpLedConfig *c) {
         unlink(tmp);
         return -1;
     }
+    g_led_cfg_cached = 0;
     return 0;
 }
 

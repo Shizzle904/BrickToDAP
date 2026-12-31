@@ -271,22 +271,73 @@ void platform_led_shutdown(void) {
     bp_led_shutdown();
 }
 
+int platform_led_screen_off_live(void) {
+    return (g_led_mode == LED_MODE_VU || g_led_mode == LED_MODE_VU_ALL) &&
+           !platform_led_dark_on_screen_off() && !bp_led_night_off();
+}
+
+void platform_led_note_key(void) {
+    bp_led_note_key(bp_now_ms());
+    g_led_last_ms = 0;
+}
+
+int platform_led_key_fading(void) {
+    return g_led_mode == LED_MODE_OFF && bp_led_key_fading();
+}
+
 void platform_led_set_mode(LedMode mode) {
     if ((int)mode < 0 || mode >= LED_MODE_COUNT) mode = LED_MODE_VU;
     g_led_mode = mode;
-    if (g_led_mode == LED_MODE_OFF) bp_led_shutdown();
+    g_led_last_ms = 0;      /* draw the new choice on the next tick */
 }
 
 LedMode platform_led_get_mode(void) {
     return g_led_mode;
 }
 
+static BpLedStatus g_led_status;
+static char g_led_format[32], g_led_output[32];
+
+void platform_led_set_status(const BpLedStatus *st) {
+    snprintf(g_led_format, sizeof g_led_format, "%s", st->format ? st->format : "");
+    snprintf(g_led_output, sizeof g_led_output, "%s", st->output ? st->output : "");
+    g_led_status = *st;
+    g_led_status.format = g_led_format;
+    g_led_status.output = g_led_output;
+}
+
+/* The effect without its override flag. */
+static LedMode led_effect(void) {
+    return g_led_mode == LED_MODE_STATIC_ALL ? LED_MODE_STATIC
+         : g_led_mode == LED_MODE_VU_ALL ? LED_MODE_VU : g_led_mode;
+}
+
 const char *platform_led_mode_label(LedMode mode) {
     switch (mode) {
-    case LED_MODE_OFF:    return TR("关闭", "Off");
-    case LED_MODE_STATIC: return TR("主题常亮", "Static Accent");
-    case LED_MODE_VU:     return TR("立体声律动", "Stereo VU");
-    default:              return TR("立体声律动", "Stereo VU");
+    case LED_MODE_OFF: {
+        static char desk[80];
+        snprintf(desk, sizeof desk, TR("跟随桌面（%s）", "Desktop (%s)"),
+                 bp_led_mode_short(bp_led_desktop_mode(), g_ui_lang == LANG_ZH));
+        return desk;
+    }
+    case LED_MODE_STATIC: return TR("常亮·保留分区（封面色）", "Static, keep zones (art color)");
+    case LED_MODE_VU:     return TR("律动·保留分区（随音量）", "VU, keep zones (by level)");
+    case LED_MODE_STATIC_ALL: return TR("常亮·全部灯区（忽略分区）", "Static, all (ignore zones)");
+    case LED_MODE_VU_ALL:     return TR("律动·全部灯区（忽略分区）", "VU, all (ignore zones)");
+    default:              return TR("律动·保留分区（随音量）", "VU, keep zones (by level)");
+    }
+}
+
+const char *platform_led_mode_hint(LedMode mode) {
+    switch (mode) {
+    case LED_MODE_OFF:
+        return TR("灯光和桌面的设置一样", "Lights follow the desktop settings");
+    case LED_MODE_STATIC:
+    case LED_MODE_VU:
+        return TR("单独设过效果的灯区不变，其余灯区用本效果",
+                  "Zones with their own effect keep it");
+    default:
+        return TR("所有灯区都用本效果，忽略分区设置", "All zones use this, zone settings ignored");
     }
 }
 
@@ -307,51 +358,57 @@ void platform_led_update(SDL_Color accent, float vu_l, float vu_r, int playing,
         bp_led_release_owner("sonata");
         return;
     }
-    /* Screen-off dark wins over the ambient setting: with LED_MODE_OFF the early return below
-     * would hand the strip to the stock firmware effect, which stays lit, so the eco tier's
-     * forced-off would silently do nothing. Check screen-off first, for every mode. */
-    if (bp_is_screen_off() && platform_led_dark_on_screen_off()) {
+    /* Screen-off wins over the ambient setting: with LED_MODE_OFF the early return below
+     * would hand the strip to the stock firmware effect, which stays lit. All dark under an
+     * Eco tier; otherwise a faint glow, unless the ambient light is off. */
+    int low_bat = !charging && bat_pct > 0 && bat_pct <= 10;
+    if (bp_is_screen_off()) {
         /* Low battery while discharging: yield to the system's warning light */
-        if (!charging && bat_pct > 0 && bat_pct <= 10) {
+        if (low_bat) {
             bp_led_shutdown();
             return;
         }
-        /* Hold an all-zero frame instead of bp_led_shutdown(): shutdown hands the strip back
-         * to the stock firmware effect, which stays lit. Identical frames are deduplicated and
-         * re-asserted at most once a second if the stock effect sneaks back. */
-        if (bp_led_claim_owner("sonata", 40) < 0) return;
-        uint8_t z[BP_RGB_LED_COUNT];
-        memset(z, 0, sizeof(z));
-        bp_led_write_frame_14(z, z, z);
+        int dark = platform_led_dark_on_screen_off() || g_led_mode == LED_MODE_OFF;
+        if (!dark && playing && led_effect() == LED_MODE_VU)
+            bp_led_screen_vu("sonata", 40, accent.r, accent.g, accent.b, vu_l, vu_r);
+        else
+            bp_led_screen_off("sonata", 40, dark, accent.r, accent.g, accent.b);
         g_led_last_ms = 0;
         return;
     }
-    if (g_led_mode == LED_MODE_OFF) {
-        bp_led_shutdown();
-        return;
-    }
-
+    LedMode effect = led_effect();
     uint32_t now = bp_now_ms();
-    uint32_t min_iv = (g_led_mode == LED_MODE_STATIC || (low_power_dim && !playing)) ? 120u : 40u;
+    uint32_t min_iv = (effect == LED_MODE_STATIC || (low_power_dim && !playing)) ? 120u : 40u;
     if (g_led_last_ms && (now - g_led_last_ms) < min_iv) return;
     g_led_last_ms = now;
 
+    if ((effect == LED_MODE_VU || effect == LED_MODE_OFF) && low_bat) {
+        bp_led_shutdown();
+        return;
+    }
     if (bp_led_claim_owner("sonata", 40) < 0) return;
 
-    if (g_led_mode == LED_MODE_STATIC) {
-        float k = low_power_dim ? ((float)g_led_dim_pct / 100.0f) : 1.0f;
-        uint8_t r[BP_RGB_LED_COUNT], g[BP_RGB_LED_COUNT], b[BP_RGB_LED_COUNT];
-        uint8_t cr = (uint8_t)((float)accent.r * k);
-        uint8_t cg = (uint8_t)((float)accent.g * k);
-        uint8_t cb = (uint8_t)((float)accent.b * k);
-        for (int i = 0; i < BP_RGB_LED_COUNT; i++) {
-            r[i] = cr; g[i] = cg; b[i] = cb;
-        }
-        bp_led_write_frame_14(r, g, b);
-    } else {
-        bp_led_update_vu(accent.r, accent.g, accent.b,
-                         vu_l, vu_r, playing, low_power_dim, bat_pct, charging);
+    g_led_status.bat_pct = bat_pct;
+    g_led_status.charging = charging;
+    if (effect == LED_MODE_OFF) {
+        bp_led_write_desktop(&g_led_status, low_power_dim ? (float)g_led_dim_pct / 100.0f : 1.0f,
+                             accent.r, accent.g, accent.b);
+        return;
     }
+
+    uint8_t r[BP_RGB_LED_COUNT], g[BP_RGB_LED_COUNT], b[BP_RGB_LED_COUNT];
+    float dim = 1.0f;
+    if (effect == LED_MODE_STATIC) {
+        if (low_power_dim) dim = (float)g_led_dim_pct / 100.0f;
+        for (int i = 0; i < BP_RGB_LED_COUNT; i++) {
+            r[i] = accent.r; g[i] = accent.g; b[i] = accent.b;
+        }
+    } else {
+        if (low_power_dim) dim = 0.15f;
+        bp_led_vu_frame(accent.r, accent.g, accent.b, vu_l, vu_r, playing, r, g, b);
+    }
+    bp_led_write_composed(&g_led_status, g_led_mode == effect, dim,
+                          accent.r, accent.g, accent.b, r, g, b);
 }
 
 /* ---------------- CPU DVFS, Undervolting & Eco Mode ---------------- */

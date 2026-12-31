@@ -378,7 +378,7 @@ static void draw_power(void) {
 
     const char *names[7] = {
         TR("暗夜护眼模式", "Night Dim Mode"),
-        TR("全局氛围灯光", "Ambient RGB LED"),
+        TR("氛围灯光", "Ambient RGB LED"),
         TR("防休眠电源键接管", "Keep-Awake Power Key"),
         TR("息屏省电策略", "Screen-Off Eco Mode"),
         TR("亮屏 CPU 性能档位", "Active CPU Tier"),
@@ -388,7 +388,14 @@ static void draw_power(void) {
     char vals[7][96];
     int ka = g_cb.get_keep_awake ? g_cb.get_keep_awake() : 1;
     snprintf(vals[0], sizeof(vals[0]), "%s", platform_is_dim_mode() ? TR("开启", "ON") : TR("关闭", "OFF"));
-    snprintf(vals[1], sizeof(vals[1]), "%s", platform_led_get_override() ? TR("开启", "ON") : TR("关闭", "OFF"));
+    if (platform_led_get_override() == 2) {
+        snprintf(vals[1], sizeof(vals[1]), "%s", TR("律动·全部灯区（忽略分区）", "VU, all (ignore zones)"));
+    } else if (platform_led_get_override()) {
+        snprintf(vals[1], sizeof(vals[1]), "%s", TR("律动·保留分区（随音量）", "VU, keep zones (by level)"));
+    } else {
+        snprintf(vals[1], sizeof(vals[1]), TR("跟随桌面（%s）", "Desktop (%s)"),
+                 bp_led_mode_short(bp_led_desktop_mode(), bu_lang_get() == BU_LANG_ZH));
+    }
     snprintf(vals[2], sizeof(vals[2]), "%s", ka ? TR("开启", "ON") : TR("关闭", "OFF"));
     snprintf(vals[3], sizeof(vals[3]), "%s  \xE2\x80\xBA", platform_eco_mode_label(platform_eco_get_mode()));
     snprintf(vals[4], sizeof(vals[4]), "%s  \xE2\x80\xBA", platform_cpu_mode_label(platform_cpu_get_mode()));
@@ -635,10 +642,12 @@ static void step_power_row(int row, int d) {
         if (g_cb.set_dim_mode) g_cb.set_dim_mode(next);
         if (g_cb.show_toast) g_cb.show_toast(next ? "暗夜护眼模式已开启" : "暗夜护眼模式已关闭");
     } else if (row == 1) {
-        int next = !platform_led_get_override();
+        int next = (platform_led_get_override() + (d < 0 ? 2 : 1)) % 3;
         platform_led_set_override(next);
         if (g_cb.settings_save) g_cb.settings_save();
-        if (g_cb.show_toast) g_cb.show_toast(next ? "全局氛围灯光已开启" : "全局氛围灯光已关闭");
+        if (g_cb.show_toast) g_cb.show_toast(next == 2 ? TR("所有灯区都跟随音乐，忽略分区设置", "All zones follow the music") :
+                                         next ? TR("单独设过效果的灯区不变，其余跟随音乐", "Zones with their own effect keep it") :
+                                                TR("灯光和桌面的设置一样", "Lights follow the desktop settings"));
     } else if (row == 2) {
         if (g_cb.toggle_keep_awake) g_cb.toggle_keep_awake();
     } else if (row == 3) {

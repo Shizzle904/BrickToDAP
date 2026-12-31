@@ -18,40 +18,45 @@ static void on_quit_sig(int sig) {
     g_sig_quit = 1;
 }
 
-static SuPageId parse_initial_page(int argc, char **argv) {
-    for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "--page=", 7) == 0) {
-            const char *p = argv[i] + 7;
-            if (strcmp(p, "system") == 0 || strcmp(p, "general") == 0) return SU_PAGE_SYSTEM;
-            if (strcmp(p, "equalizer") == 0 || strcmp(p, "eq") == 0) return SU_PAGE_EQUALIZER;
-            if (strcmp(p, "bluetooth") == 0 || strcmp(p, "bt") == 0) return SU_PAGE_BLUETOOTH;
-            if (strcmp(p, "power") == 0 || strcmp(p, "powertuner") == 0) return SU_PAGE_POWER;
-            if (strcmp(p, "tailscale") == 0 || strcmp(p, "ts") == 0) return SU_PAGE_TAILSCALE;
-        }
-    }
-    return SU_PAGE_SYSTEM;
-}
-
-static void draw_page_tabs(const SuPage *pages[SU_PAGE_COUNT], SuPageId active, const BuTheme *th) {
-    int y = 72;
-    int h = 42;
+/* Top tabs, then the views of the current tab */
+static void draw_nav(int tab, int view, const BuTheme *th) {
     int pad = 28;
     int gap = 8;
-    int tab_w = (BU_SCREEN_W - 2 * pad - (SU_PAGE_COUNT - 1) * gap) / SU_PAGE_COUNT;
-
-    for (int i = 0; i < SU_PAGE_COUNT; i++) {
+    int tab_w = (BU_SCREEN_W - 2 * pad - (SU_TAB_COUNT - 1) * gap) / SU_TAB_COUNT;
+    for (int i = 0; i < SU_TAB_COUNT; i++) {
+        const SuTab *t = su_nav_tab(i);
         int x = pad + i * (tab_w + gap);
-        int is_act = (i == (int)active);
-        bu_fill_round_rect(x, y, tab_w, h, 10,
-                           is_act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, y, tab_w, h, 10, is_act ? 2 : 1,
-                              is_act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_S, pages[i]->title(), x + 8, y, h, tab_w - 16,
-                             BU_ALIGN_CENTER,
-                             is_act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
+        int act = (i == tab);
+        bu_fill_round_rect(x, 72, tab_w, 42, 10, th->colors[act ? BU_COL_CARD_SEL : BU_COL_CARD]);
+        bu_draw_round_outline(x, 72, tab_w, 42, 10, act ? 2 : 1,
+                              th->colors[act ? BU_COL_ACCENT : BU_COL_CARD_BORDER]);
+        bu_draw_text_vcenter(BU_FONT_S, bu_tr(t->zh, t->en), x + 8, 72, 42, tab_w - 16,
+                             BU_ALIGN_CENTER, th->colors[act ? BU_COL_TEXT : BU_COL_TEXT_SUB]);
+    }
+
+    const SuTab *t = su_nav_tab(tab);
+    int sw = (SU_CONTENT_W - (t->n - 1) * gap) / t->n;
+    if (sw > 190) sw = 190;
+    for (int i = 0; i < t->n; i++) {
+        int x = SU_CONTENT_X + i * (sw + gap);
+        int act = (i == view);
+        bu_fill_round_rect(x, SU_CONTENT_Y, sw, 38, 10, th->colors[act ? BU_COL_CARD_SEL : BU_COL_CARD]);
+        bu_draw_round_outline(x, SU_CONTENT_Y, sw, 38, 10, act ? 2 : 1,
+                              th->colors[act ? BU_COL_ACCENT : BU_COL_CARD_BORDER]);
+        bu_draw_text_vcenter(BU_FONT_XS, bu_tr(t->views[i].zh, t->views[i].en), x + 6, SU_CONTENT_Y, 38,
+                             sw - 12, BU_ALIGN_CENTER, th->colors[act ? BU_COL_TEXT : BU_COL_TEXT_SUB]);
     }
 }
 
+/* Leaves the page on screen and enters the one behind (tab, view) */
+static const SuPage *show_view(const SuPage *const *pages, const SuPage *from, int tab, int view) {
+    const SuView *v = &su_nav_tab(tab)->views[view];
+    const SuPage *to = pages[v->page];
+    if (from && from != to && from->on_leave) from->on_leave();
+    if (to->set_view) to->set_view(v->view);
+    if (from != to && to->on_enter && to->id != SU_PAGE_MAINT) to->on_enter();
+    return to;
+}
 int main(int argc, char **argv) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -73,15 +78,23 @@ int main(int argc, char **argv) {
         su_page_tailscale(),
         su_page_equalizer(),
         su_page_bluetooth(),
-        su_page_power()
+        su_page_power(),
+        su_page_maint()
     };
 
     for (int i = 0; i < SU_PAGE_COUNT; i++) {
         (void)pages[i]->init();
     }
 
-    SuPageId cur_page = parse_initial_page(argc, argv);
-    if (pages[cur_page]->on_enter) pages[cur_page]->on_enter();
+    const char *want_page = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--page=", 7) == 0) want_page = argv[i] + 7;
+    }
+    int cur_tab = 0, cur_view = 0;
+    su_nav_find(want_page, &cur_tab, &cur_view);
+    int view_of_tab[SU_TAB_COUNT] = {0}; /* L1/R1 returns to where each tab was left */
+    view_of_tab[cur_tab] = cur_view;
+    const SuPage *page = show_view(pages, NULL, cur_tab, cur_view);
 
     BpSysStatus sys_st;
     bp_poll_sys_status(&sys_st);
@@ -106,8 +119,9 @@ int main(int argc, char **argv) {
         BpInputEvent evs[16];
         uint32_t loop_now = bp_now_ms();
         /* Fast cadence only while actively moving: held D-pad, power previews, or active modal/progress */
-        int busy = held_dir >= 0 || cur_page == SU_PAGE_POWER ||
-                   (pages[cur_page]->is_modal_active && pages[cur_page]->is_modal_active());
+        int busy = held_dir >= 0 || page->id == SU_PAGE_POWER ||
+                   (page->id == SU_PAGE_SYSTEM && su_nav_tab(cur_tab)->views[cur_view].view == SYS_VIEW_KEYS) ||
+                   (page->is_modal_active && page->is_modal_active());
         /* A popup animation still in flight needs the next frame now; vsync paces it */
         int timeout = bp_is_screen_off() ? 500 : (dirty ? 1 : (busy ? 50 : 100));
         if (held_dir >= 0 && !bp_is_screen_off() && !pwr_modal.open) {
@@ -204,21 +218,24 @@ int main(int argc, char **argv) {
                 continue;
             }
 
-            if (ev->kind == BP_EV_PRESS && (ev->btn == BP_BTN_L1 || ev->btn == BP_BTN_R1) &&
-                !(pages[cur_page]->is_modal_active && pages[cur_page]->is_modal_active())) {
-                SuPageId nxt = (ev->btn == BP_BTN_L1)
-                    ? (SuPageId)((cur_page + SU_PAGE_COUNT - 1) % SU_PAGE_COUNT)
-                    : (SuPageId)((cur_page + 1) % SU_PAGE_COUNT);
-                if (pages[cur_page]->on_leave) pages[cur_page]->on_leave();
-                cur_page = nxt;
-                if (pages[cur_page]->on_enter) pages[cur_page]->on_enter();
+            if (ev->kind == BP_EV_PRESS &&
+                (ev->btn == BP_BTN_L1 || ev->btn == BP_BTN_R1 || ev->btn == BP_BTN_SELECT) &&
+                !(page->is_modal_active && page->is_modal_active())) {
+                if (ev->btn == BP_BTN_SELECT) {
+                    cur_view = (cur_view + 1) % su_nav_tab(cur_tab)->n;
+                    view_of_tab[cur_tab] = cur_view;
+                } else {
+                    cur_tab = (cur_tab + (ev->btn == BP_BTN_L1 ? SU_TAB_COUNT - 1 : 1)) % SU_TAB_COUNT;
+                    cur_view = view_of_tab[cur_tab];
+                }
+                page = show_view(pages, page, cur_tab, cur_view);
                 held_dir = -1;
                 dirty = 1;
                 continue;
             }
 
             int want_quit = 0;
-            int handled = pages[cur_page]->handle_input(ev, &want_quit);
+            int handled = page->handle_input(ev, &want_quit);
             if (want_quit) {
                 if (want_quit == 2 || want_quit == 3) quit_sys_action = want_quit;
                 running = 0;
@@ -237,19 +254,27 @@ int main(int argc, char **argv) {
             (int32_t)(now - next_repeat_ms) >= 0) {
             BpInputEvent rep = { .kind = BP_EV_DIR_PRESS, .btn = (BpButton)held_dir, .value = 1 };
             int wq = 0;
-            if (pages[cur_page]->handle_input(&rep, &wq)) dirty = 1;
-            if (wq) running = 0;
+            if (page->handle_input(&rep, &wq)) dirty = 1;
+            if (wq) {
+                if (wq == 2 || wq == 3) quit_sys_action = wq;
+                running = 0;
+            }
             if (!stressing) bi_powertuner_adapt_boost(1416000, 2000);
             next_repeat_ms = now + 65u;
         }
 
-        if (pages[cur_page]->update(now)) {
+        if (bp_is_screen_off()) {
+            (void)bp_led_screen_follow("settings_ui", 35, 1);
+            continue;
+        }
+        (void)bp_led_screen_follow("settings_ui", 35, 1);
+        if (page->update(now)) {
             dirty = 1;
-            if (cur_page == SU_PAGE_SYSTEM) {
+            if (page->id == SU_PAGE_SYSTEM) {
                 sys_st.wifi_up = bp_wifi_is_connected();
             }
         }
-        if (bp_is_screen_off() || !dirty) continue;
+        if (!dirty) continue;
         dirty = 0;
 
         const BuTheme *th = bu_theme_get_active();
@@ -261,7 +286,7 @@ int main(int argc, char **argv) {
 
         BuTopbarModel tb = {
             .title = bu_tr("系统设置", "System Settings"),
-            .subtitle = pages[cur_page]->title(),
+            .subtitle = bu_tr(su_nav_tab(cur_tab)->views[cur_view].zh, su_nav_tab(cur_tab)->views[cur_view].en),
             .bat_pct = sys_st.bat_pct,
             .charging = sys_st.charging,
             .wifi_up = sys_st.wifi_up,
@@ -273,15 +298,15 @@ int main(int argc, char **argv) {
             .hold_active = bp_input_is_hold_active()
         };
         bu_draw_topbar(&tb);
-        draw_page_tabs(pages, cur_page, th);
+        draw_nav(cur_tab, cur_view, th);
 
         /* Bottom bar first: page popups draw their backdrop over the whole frame, hints included */
         BuHintItem hints[6];
-        int nh = pages[cur_page]->get_hints(hints, 6);
+        int nh = page->get_hints(hints, 6);
         bu_draw_bottombar(hints, nh);
 
         (void)bu_anim_take_pending();
-        pages[cur_page]->render(now);
+        page->render(now);
 
         if (pwr_modal.open) bu_modal_render(&pwr_modal, now);
         bu_toast_render(now);
@@ -290,7 +315,7 @@ int main(int argc, char **argv) {
     }
 
     if (!quit_sys_action) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
-    if (pages[cur_page]->on_leave) pages[cur_page]->on_leave();
+    if (page->on_leave) page->on_leave();
     for (int i = 0; i < SU_PAGE_COUNT; i++) pages[i]->shutdown();
     bu_gfx_shutdown();
     bp_shutdown();

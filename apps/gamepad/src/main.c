@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
 
     /* Deliberately omit BP_INIT_INPUT so pad_input owns /dev/input/js0 exclusively. */
-    if (bp_init(BP_INIT_POWERKEY | BP_INIT_DISPLAY | BP_INIT_SIGNALS) != 0) return 1;
+    if (bp_init(BP_INIT_POWERKEY | BP_INIT_DISPLAY | BP_INIT_SIGNALS | BP_INIT_LED) != 0) return 1;
     if (bu_gfx_init("BrickGamepad") != 0) {
         bp_shutdown();
         return 1;
@@ -440,6 +440,7 @@ int main(int argc, char **argv) {
             held_awake = awake;
         }
         bi_powertuner_adapt(600000, 2, !bp_is_screen_off());
+        bp_led_screen_follow("gamepad", 30, 1);
 
         if ((uint32_t)(now - last_sys) >= 4000u) {
             last_sys = now;

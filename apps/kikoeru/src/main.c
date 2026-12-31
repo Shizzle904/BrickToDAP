@@ -12,6 +12,7 @@
 #include "brick_ui.h"
 #include "bu_dim.h"
 #include "brick_audio.h"
+#include "ba_fade.h"
 #include "ui_opt_popup.h"
 #include "scr_hw.h"
 #include "scr_sound.h"
@@ -411,7 +412,7 @@ static void settings_load(void) {
         if (sscanf(line, "snd_defaults=%d", &v) == 1) {
             has_app_defaults = v;
         } else if (sscanf(line, "led_override=%d", &v) == 1) {
-            platform_led_set_override(v != 0);
+            platform_led_set_override(v);
         } else if (sscanf(line, "cpu_uv_mode=%d", &v) == 1) {
             if (v >= 0 && v < CPU_UV_COUNT) {
                 has_uv_mode = 1;
@@ -497,7 +498,7 @@ static void settings_save(void) {
             "usb_link_enabled=%d\nusb_hi_res_32bit=%d\nusb_native_rate=%d\n"
             "usb_hotplug_mode=%d\nusb_dim_eq_preset=%d\nkeep_awake=%d\n"
             "ui_skin=%s\nui_pal=%s\nlyr_mode=%d\nlyr_lang=%d\nsnd_defaults=1\n",
-            platform_led_get_override() ? 1 : 0,
+            platform_led_get_override(),
             (int)platform_cpu_uv_get_mode(),
             (int)platform_cpu_get_mode(),
             (int)platform_eco_get_mode(),
@@ -1847,7 +1848,7 @@ static void format_sleep_status(char *buf, size_t sz, Uint32 now) {
     } else if (g_sleep_mode == SLEEP_END_QUEUE) {
         snprintf(buf, sz, "播完本作");
     } else {
-        int rem_s = (g_sleep_deadline_ms > now) ? (int)((g_sleep_deadline_ms - now + 999u) / 1000u) : 0;
+        int rem_s = ((int32_t)(g_sleep_deadline_ms - now) > 0) ? (int)((g_sleep_deadline_ms - now + 999u) / 1000u) : 0;
         snprintf(buf, sz, "%02d:%02d", rem_s / 60, rem_s % 60);
     }
 }
@@ -1890,7 +1891,7 @@ static void step_sleep_action(int delta) {
 }
 
 static void trigger_sleep_done(const char *pause_msg) {
-    engine_set_pause(1);
+    engine_pause_silent();
     engine_set_gain(1.0f);
     g_sleep_mode = SLEEP_OFF;
     g_sleep_deadline_ms = 0;
@@ -1907,19 +1908,22 @@ static void trigger_sleep_done(const char *pause_msg) {
     g_ui_dirty = 1;
 }
 
+/* Fading out: the loops tick faster so the level falls in small steps. */
+static int sleep_fading(Uint32 now) {
+    return g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M &&
+           g_sleep_deadline_ms != 0 && (int32_t)(g_sleep_deadline_ms - now) > 0 &&
+           g_sleep_deadline_ms - now <= BA_SLEEP_FADE_MS;
+}
+
 static void sleep_timer_tick(const EngineSnap *sn, Uint32 now) {
     if (g_sleep_mode == SLEEP_OFF) return;
 
     if (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M) {
-        if (now >= g_sleep_deadline_ms) {
+        if (g_sleep_deadline_ms != 0 && (int32_t)(g_sleep_deadline_ms - now) <= 0) {
             trigger_sleep_done("睡眠定时已到，已自动暂停");
-        } else {
+        } else if (g_sleep_deadline_ms != 0) {
             Uint32 rem = g_sleep_deadline_ms - now;
-            if (rem <= 15000u) {
-                engine_set_gain((float)rem / 15000.0f);
-            } else {
-                engine_set_gain(1.0f);
-            }
+            engine_set_gain(ba_sleep_fade_gain(rem));
         }
     } else if (g_sleep_mode == SLEEP_END_TRACK) {
         if (sn->valid && ((g_sleep_start_tidx >= 0 && sn->track_idx != g_sleep_start_tidx) || sn->ended)) {
@@ -2318,25 +2322,49 @@ static void draw_search_kbd(const BuKeyboard *kbd) {
     ui_fill_round(px, py, pw, ph, 16, g_st.modal_bg);
     ui_round_outline(px, py, pw, ph, 16, 2, g_st.focus_ring);
 
-    ui_draw_text(F_L, kbd->title, px + 28, py + 22, pw - 56, ALIGN_LEFT, g_st.text);
+    ui_draw_text(F_L, kbd->title, px + 28, py + 22, pw - 220, ALIGN_LEFT, g_st.text);
+    int fh_l = ui_font_height(F_L);
+    int fh_xs = ui_font_height(F_XS);
+    ui_draw_text(F_XS, TR("L1/R1: 移动光标", "L1/R1: Move Cursor"),
+                 px + pw - 28, py + 22 + (fh_l - fh_xs) / 2, 182, ALIGN_RIGHT, g_st.text_muted);
 
     /* Input preview box */
     int bx = px + 28, by = py + 76, bw = pw - 56, bh = 58;
     ui_fill_round(bx, by, bw, bh, 10, g_st.bg);
     ui_round_outline(bx, by, bw, bh, 10, 2, g_st.accent);
-    char disp[260];
+    int cpos = kbd->cursor_pos;
+    if (cpos < 0) cpos = 0;
+    if (cpos > kbd->len) cpos = kbd->len;
+    while (cpos > 0 && (((unsigned char)kbd->buf[cpos]) & 0xC0u) == 0x80u) cpos--;
+
+    char disp[520];
     if (kbd->mask_input) {
-        int n = kbd->len < 250 ? kbd->len : 250;
-        memset(disp, '*', (size_t)n);
-        disp[n] = '\0';
-    } else {
-        const char *src = kbd->buf;
-        while (*src && ui_text_width(F_M, src) + 24 > bw - 32) {
-            src++;
-            while (*src && (((unsigned char)*src) & 0xC0) == 0x80) src++;
+        int cp_before = 0, cp_total = 0;
+        for (int i = 0; i < kbd->len && i < 250; i++) {
+            if ((((unsigned char)kbd->buf[i]) & 0xC0u) != 0x80u) {
+                if (i < cpos) cp_before++;
+                cp_total++;
+            }
         }
-        if (src != kbd->buf) snprintf(disp, sizeof(disp), "...%s_", src);
-        else snprintf(disp, sizeof(disp), "%s_", src);
+        int out_n = 0;
+        for (int i = 0; i < cp_before && out_n < 250; i++) disp[out_n++] = '*';
+        disp[out_n++] = '|';
+        for (int i = cp_before; i < cp_total && out_n < 510; i++) disp[out_n++] = '*';
+        disp[out_n] = '\0';
+    } else {
+        char prefix[260];
+        if (cpos > (int)sizeof(prefix) - 1) cpos = (int)sizeof(prefix) - 1;
+        memcpy(prefix, kbd->buf, (size_t)cpos);
+        prefix[cpos] = '\0';
+        const char *src = prefix;
+        int limit_w = bw - 64;
+        if (limit_w < 80) limit_w = 80;
+        while (*src && ui_text_width(F_M, src) > limit_w) {
+            src++;
+            while (*src && (((unsigned char)*src) & 0xC0u) == 0x80u) src++;
+        }
+        const char *suffix = (cpos <= kbd->len) ? (kbd->buf + cpos) : "";
+        snprintf(disp, sizeof(disp), "%s%s|%s", (src != prefix) ? "..." : "", src, suffix);
     }
     int fh_m = ui_font_height(F_M);
     int fh_s = ui_font_height(F_S);
@@ -3021,7 +3049,7 @@ static void enter_bg(void) {
     ui_shutdown();
     unlink(KIKOERU_UI_PATH);
     (void)bi_send_ctl_cmd(KIKOERU_WAKE_PATH, "bg");   /* launch.sh polls once a second otherwise */
-    publish_player_state((uint64_t)bp_now_ms(), 1);
+    publish_player_state(bi_now_ms_monotonic(), 1);
 }
 
 static void leave_bg(void) {
@@ -3131,7 +3159,7 @@ static void open_bt_quick_screen(void) {
 
 static void apply_sleep_mode_exact(SleepMode next) {
     int delta = ((int)next - (int)g_sleep_mode + SLEEP_COUNT) % SLEEP_COUNT;
-    if (delta == 0) {
+    if (delta == 0 && !(next >= SLEEP_15M && next <= SLEEP_60M)) {
         g_sleep_mode = next;
         char msg[64];
         snprintf(msg, sizeof(msg), "睡眠定时: %s", sleep_mode_label(g_sleep_mode));
@@ -3654,15 +3682,15 @@ static void handle_press(int bt) {
             if (sn_pre.valid && sn_pre.paused) kikoeru_preempt_bg_streams();
             engine_toggle_pause();
             resume_capture_current(1);
-            publish_player_state(bp_now_ms(), 1);
+            publish_player_state(bi_now_ms_monotonic(), 1);
         } else if (act == BP_QK_NEXT_TRACK) {
             kikoeru_preempt_bg_streams();
             engine_next();
-            publish_player_state(bp_now_ms(), 1);
+            publish_player_state(bi_now_ms_monotonic(), 1);
         } else if (act == BP_QK_PREV_TRACK) {
             kikoeru_preempt_bg_streams();
             engine_prev();
-            publish_player_state(bp_now_ms(), 1);
+            publish_player_state(bi_now_ms_monotonic(), 1);
         } else if (act == BP_QK_DIM_TOGGLE) {
             g_dim_last_a_ms = 0;
             set_dim_mode_with_eq(1);
@@ -5117,7 +5145,8 @@ static void dim_model(BuDimModel *m, const PlatformStatus *st, const EngineSnap 
 
     /* minutes only: a seconds countdown would repaint the panel every second */
     status[0] = '\0';
-    if (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M && g_sleep_deadline_ms > now)
+    if (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M &&
+        g_sleep_deadline_ms != 0 && (int32_t)(g_sleep_deadline_ms - now) > 0)
         snprintf(status, sizeof(status), TR("定时 %u 分钟", "Sleep %u min"),
                  (unsigned)((g_sleep_deadline_ms - now + 59999u) / 60000u));
     else if (g_sleep_mode != SLEEP_OFF)
@@ -6085,7 +6114,7 @@ static void drain_ctl_commands(uint64_t now_ms) {
     if (mask & CTL_BIT_QUIT) {
         g_want_quit = 1;
     }
-    publish_player_state(now_ms, 1);
+    publish_player_state(bi_now_ms_monotonic(), 1);
     g_ui_dirty = 1;
 }
 
@@ -6372,7 +6401,7 @@ int main(int argc, char **argv) {
                 g_last_resume_save_ms = now;
                 resume_capture_current(1);
             }
-            publish_player_state((uint64_t)now, 0);
+            publish_player_state(bi_now_ms_monotonic(), 0);
 
             /* Paused for a minute: close the PCM so codec, amp and USB/BT link can power down.
              * Every resume path goes through kikoeru_preempt_bg_streams(), which re-opens it. */
@@ -6386,7 +6415,7 @@ int main(int argc, char **argv) {
                 g_bg_idle_since_ms = 0;
             }
 
-            int bg_wait = bg_idle ? 2000 : 500; /* Commands interrupt the wait through g_bg_wake */
+            int bg_wait = bg_idle ? 2000 : sleep_fading(now) ? 100 : 500; /* Commands interrupt the wait through g_bg_wake */
             if (g_bg_wake[0] >= 0) {
                 struct pollfd bfd = { .fd = g_bg_wake[0], .events = POLLIN, .revents = 0 };
                 if (poll(&bfd, 1, bg_wait) > 0 && (bfd.revents & POLLIN)) {
@@ -6770,7 +6799,7 @@ int main(int argc, char **argv) {
         EngineSnap sn;
         engine_snapshot(&sn);
         hold_audio_cpu(&sn);
-        publish_player_state((uint64_t)now, 0);
+        publish_player_state(bi_now_ms_monotonic(), 0);
         sleep_timer_tick(&sn, now);
         if (g_want_deep_sleep) {
             g_want_deep_sleep = 0;
@@ -6880,20 +6909,37 @@ int main(int argc, char **argv) {
         int is_playing = (sn.valid && !sn.paused && !sn.buffering && !sn.ended);
         int screen_off = platform_is_screen_off();
         int low_power_dim = (screen_off || platform_is_dim_mode());
-        int led_active_off = (platform_led_get_override() && pst.eco_mode != ECO_MODE_EXTREME);
         platform_sampler_set_view(g_scr == SCR_HW, screen_off);
-        engine_set_vu_enabled(!screen_off || led_active_off);
+        /* 熄屏时只有律动灯还要电平；灯全黑就不算 */
+        int led_live_off = screen_off && platform_led_get_override() &&
+                           pst.eco_mode == ECO_MODE_OFF && !bp_led_night_off();
+        engine_set_vu_enabled(!screen_off || led_live_off);
 
         float vu_l = 0.0f, vu_r = 0.0f;
         engine_get_vu(&vu_l, &vu_r);
+        static Uint32 led_status_ms;
+        if (!led_status_ms || now - led_status_ms >= 500u) {    /* for the status colours */
+            led_status_ms = now ? now : 1u;
+            EngineAudioInfo ai;
+            engine_get_audio_info(&ai);
+            int timed = g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M &&
+                        g_sleep_deadline_ms != 0 && (int32_t)(g_sleep_deadline_ms - now) > 0;
+            const BpLedStatus led_st = {
+                .format = ai.src_codec,
+                .output = ai.out_route == ENGINE_ROUTE_BT ? ai.bt_codec : "",
+                .sample_rate = ai.src_sample_rate,
+                .sleep_rem_ms = timed ? g_sleep_deadline_ms - now : 0u,
+                .charge_hold = access("/tmp/brick_charge_hold", F_OK) == 0
+            };
+            platform_led_set_status(&led_st);
+        }
         platform_led_update_vu(smooth_acc.r, smooth_acc.g, smooth_acc.b,
                                vu_l, vu_r, is_playing, pst.bat_pct, pst.charging);
 
         if (screen_off) {
             prev_screen_off = 1;
             /* The power key interrupts platform_idle_wait(), so waking up stays instant */
-            if (is_playing && led_active_off) bp_sleep_ms(45);
-            else platform_idle_wait(500);
+            platform_idle_wait((is_playing && led_live_off) ? BP_LED_SCREEN_OFF_VU_MS : (sleep_fading(now) ? 100 : 500));
             continue;
         }
         if (prev_screen_off) {
@@ -6998,6 +7044,7 @@ int main(int argc, char **argv) {
             if (g_scr == SCR_WORKS && !g_menu_open && !g_modal_open && !g_qpick_open && !opt_popup_is_open() &&
                 !platform_dir_is_held() && kk_prewarm_works() && wait_ms > 4)
                 wait_ms = 4;
+            if (wait_ms > 33 && bp_led_key_fading()) wait_ms = 33;
             platform_idle_wait(wait_ms); /* Returns early on any button press */
         }
     }

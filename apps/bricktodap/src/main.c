@@ -640,6 +640,16 @@ int main(int argc, char **argv) {
                               (uint32_t)(loop_now - last_key_ms) < 1600u)));
         int timeout = scr_off_cached ? 1000
                     : ((!anim_pending && !led_anim_now && !toast_active) ? 500 : 32);
+        if (!scr_off_cached && !low_bat_now) {
+            BpLedStatus zst = {
+                .sleep_rem_ms = 0,
+                .charge_hold = access("/tmp/brick_charge_hold", F_OK) == 0,
+                .bat_pct = sys_st.bat_pct,
+                .charging = sys_st.charging
+            };
+            uint32_t ziv = bp_led_zones_interval(&led_cfg, &zst);
+            if (ziv > 0 && (int)ziv < timeout) timeout = (int)ziv;
+        }
         if (home_frame_ms > 0 && home_frame_ms < timeout) timeout = home_frame_ms;
         if (mtp_pid > 0 && timeout > 100) timeout = 100;
         if (held_dir >= 0 && !scr_off_cached && !bp_dim_is_active()) {
@@ -749,6 +759,7 @@ int main(int argc, char **argv) {
             if (has_player != prev_has_player ||
                 route_st.effective != prev_route_st.effective ||
                 bt_st.connected != prev_bt_st.connected ||
+                bt_st.bat_pct != prev_bt_st.bat_pct ||
                 strcmp(bt_st.active_codec, prev_bt_st.active_codec) != 0 ||
                 ts_st.daemon_running != prev_ts_st.daemon_running ||
                 strcmp(ts_st.backend_state, prev_ts_st.backend_state) != 0 ||
@@ -901,6 +912,7 @@ int main(int argc, char **argv) {
                         if (mtp_pid > 0) bu_menu_set_item_value(&quick_menu, QACT_MTP, "...");
                     } else if (act == QACT_SETTINGS) {
                         quick_menu.open = 0;
+                        held_dir = -1;
                         wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_settings_ui("system", 0, &dirty, &led_cfg, &last_led_ms, &mtp_active);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
@@ -909,6 +921,8 @@ int main(int argc, char **argv) {
                         }
                         if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                             hc_build(home_cards, apps, app_count);
+                        dirty = 1;
+                        break; /* discard stale events queued before app handoff */
                     } else if (act == QACT_ALL_APPS) {
                         quick_menu.open = 0;
                         all_apps_open = 1;
@@ -989,6 +1003,7 @@ int main(int argc, char **argv) {
                     } else if (ev->btn == BP_BTN_A && all_apps_sel >= app_count) {
                         toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
                     } else if (ev->btn == BP_BTN_A) {
+                        held_dir = -1;
                         wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_app(&apps[all_apps_sel], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
@@ -998,6 +1013,8 @@ int main(int argc, char **argv) {
                         if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                             hc_build(home_cards, apps, app_count);
                         desk_reselect(&all_apps_sel, app_count);
+                        dirty = 1;
+                        break; /* discard stale events queued before app handoff */
                     }
                     dirty = 1;
                 }
@@ -1061,6 +1078,8 @@ int main(int argc, char **argv) {
                     }
                     if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                         hc_build(home_cards, apps, app_count);
+                    dirty = 1;
+                    break; /* discard stale events queued before app handoff */
                 } else if (btn == BP_BTN_Y && has_player) {
                     (void)bi_player_send_cmd(play_st.player, "toggle");
                 } else if (btn == BP_BTN_L1 && has_player) {
@@ -1071,6 +1090,7 @@ int main(int argc, char **argv) {
                     const char *pid_name = (play_st.player == BI_PLAYER_SONATA) ? "SonataBrick" : "Kikoeru";
                     int idx = app_registry_find_by_id(apps, app_count, pid_name);
                     if (idx >= 0) {
+                        held_dir = -1;
                         wait_usbmusic_pid(&mtp_pid, &mtp_active);
                         int lrc = perform_launch_app(&apps[idx], &dirty, &led_cfg, &last_led_ms);
                         if (lrc == -2 || access("/tmp/bricktodap_stock_mode", F_OK) == 0) {
@@ -1079,6 +1099,8 @@ int main(int argc, char **argv) {
                         }
                         if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                             hc_build(home_cards, apps, app_count);
+                        dirty = 1;
+                        break; /* discard stale events queued before app handoff */
                     }
                 } else if (btn == BP_BTN_A && home_sel >= 0 && home_sel < HV_ITEM_COUNT) {
                     const HvCard *card = &home_cards[home_sel];
@@ -1092,6 +1114,8 @@ int main(int argc, char **argv) {
                         }
                         if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                             hc_build(home_cards, apps, app_count);
+                        dirty = 1;
+                        break; /* discard stale events queued before app handoff */
                     } else if (card->kind == HV_K_MTP) {
                         toggle_mtp_async(&mtp_active, &mtp_pid, &mtp_want_on);
                     } else if (card->kind == HV_K_ALL_APPS) {
@@ -1109,6 +1133,8 @@ int main(int argc, char **argv) {
                             }
                             if (app_registry_rescan_if_changed(apps, 32, &app_count, &apps_dir_mtime))
                                 hc_build(home_cards, apps, app_count);
+                            dirty = 1;
+                            break; /* discard stale events queued before app handoff */
                         } else {
                             char m[160];
                             snprintf(m, sizeof(m), "%s %s", home_view_card_title(card),
@@ -1160,13 +1186,23 @@ int main(int argc, char **argv) {
         /* Drive physical 14-LEDs strictly from SettingsUI led.conf (30Hz for animations, 0.5Hz for static) */
         int low_bat = (!sys_st.charging && sys_st.bat_pct > 0 && sys_st.bat_pct <= 10);
         int scr_off = scr_off_cached;
+        const BpLedStatus led_st = {
+            .format = has_player ? play_st.format : NULL,
+            .output = has_player ? play_st.output : NULL,
+            .sample_rate = has_player ? play_st.sample_rate : 0,
+            .playing = has_player && play_st.status == BI_PLAY_PLAYING,
+            .charge_hold = access("/tmp/brick_charge_hold", F_OK) == 0,
+            .bat_pct = sys_st.bat_pct,
+            .charging = sys_st.charging
+        };
+        uint32_t zone_iv = (!scr_off && !low_bat) ? bp_led_zones_interval(&led_cfg, &led_st) : 0;
         int led_needs_anim = (!scr_off && !low_bat &&
                               (led_cfg.mode == BP_RGB_VU ||
                                led_cfg.mode == BP_RGB_MARQUEE ||
                                led_cfg.mode == BP_RGB_CHASER ||
                                (led_cfg.mode == BP_RGB_KEY_REACTIVE && last_key_ms != 0 &&
                                 (uint32_t)(now - last_key_ms) < 1600u)));
-        uint32_t led_iv = led_needs_anim ? 33u : 2000u;
+        uint32_t led_iv = led_needs_anim ? 33u : zone_iv ? zone_iv : 2000u;
         if (low_bat) {
             if (!led_low_bat_off) {
                 bp_led_shutdown();
@@ -1201,6 +1237,8 @@ int main(int argc, char **argv) {
                         uint8_t tb = th_led ? th_led->colors[BU_COL_ACCENT].b : 250;
                         uint8_t r[BP_RGB_LED_COUNT], g[BP_RGB_LED_COUNT], b[BP_RGB_LED_COUNT];
                         bp_led_eval_effect(&led_cfg, now, last_key_ms, sys_st.bat_pct, tr, tg, tb, r, g, b);
+                        bp_led_apply_zones(&led_cfg, now, sys_st.bat_pct, tr, tg, tb, r, g, b);
+                        bp_led_apply_status(&led_cfg, &led_st, now, r, g, b);
                         bp_led_write_frame_14(r, g, b);
                     }
                 }
@@ -1274,6 +1312,14 @@ int main(int argc, char **argv) {
         if (route_st.effective == BI_ROUTE_USB) route_lbl = "USB";
         else if (route_st.effective == BI_ROUTE_BT) route_lbl = bu_tr("蓝牙", "BT");
 
+        char bt_lbl[48];
+        if (bt_st.connected && bt_st.bat_pct >= 0) {
+            snprintf(bt_lbl, sizeof(bt_lbl), "%s %d%%",
+                     bt_st.active_codec[0] ? bt_st.active_codec : "BT", bt_st.bat_pct);
+        } else {
+            snprintf(bt_lbl, sizeof(bt_lbl), "%s",
+                     bt_st.active_codec[0] ? bt_st.active_codec : "BT");
+        }
         BuTopbarModel tb = {
             .title = "BrickToDAP",
             .subtitle = tte_str,
@@ -1281,7 +1327,7 @@ int main(int argc, char **argv) {
             .charging = sys_st.charging,
             .wifi_up = sys_st.wifi_up,
             .bt_connected = bt_st.connected || sys_st.bt_up,
-            .bt_codec = bt_st.active_codec[0] ? bt_st.active_codec : "BT",
+            .bt_codec = bt_lbl,
             .route_label = route_lbl,
             .tailscale_up = (ts_st.daemon_running && strcmp(ts_st.backend_state, "Running") == 0),
             .clock_str = sys_st.clock_str,

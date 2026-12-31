@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-v0.1.6-ff8a65" />
+  <img alt="version" src="https://img.shields.io/badge/version-v0.2.0-ff8a65" />
   <img alt="platform" src="https://img.shields.io/badge/TrimUI%20Brick-Stock%20OS%201.1.0%20%7C%201.1.1-37474f" />
   <img alt="abi" src="https://img.shields.io/badge/aarch64-GLIBC%20%E2%89%A4%202.27-546e7a" />
   <img alt="lang" src="https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-78909c" />
@@ -26,7 +26,7 @@ BrickToDAP 以「原版系统覆盖包」安装：**不刷机、不改分区**�
 
 - **桌面 `bricktodap`**：应用启动、正在播放栏、快捷菜单、Wi-Fi 与 USB 传歌。
 - **三大影音应用**：Sonata（本地无损 / DSD）、Kikoeru（局域网音声）、Jellyfin（串流与离线影库）。
-- **系统设置与工具**：系统、Wi-Fi、蓝牙、EQ、Tailscale、电源，以及独立工具「开机加速」。
+- **系统设置与工具**：系统、Wi-Fi、蓝牙、EQ、Tailscale、电源、开机加速、存储清理与诊断包。
 - **四大常驻服务**：`usbaudio`、`btaudio`、`powertuner`（含主题 OSD 与悬浮控制中心）、`tailscale`（可选）。
 
 > 本仓库合并自原 7 个独立项目（SonataBrick / KikoeruBrick / JellyfinBrick / UsbAudioBrick / BtAudioBrick / PowerTunerBrick / TailscaleBrick）。**仅发布整合覆盖包**；`build/build_standalone.sh` 未经验证，旧独立仓库已停止更新。
@@ -81,10 +81,10 @@ BrickToDAP 以「原版系统覆盖包」安装：**不刷机、不改分区**�
 
 ### ✨ 核心特性
 
-- **桌面与主题**：5 套布局 × 8 套全局配色自由组合，正在播放栏、卡片自定义与长按连发。
-- **影音与无线**：Sonata 本地无损 / DSD、Kikoeru 局域网音声、Jellyfin 串流，以及 DAC 模式、蓝牙接收 / 手柄。
-- **音频与电源**：USB DAC / 蓝牙 HD / 扬声器自动仲裁，悬浮音效面板（`MENU + START`），主题 OSD 弹窗与安全休眠。
-- **系统工具**：统一系统设置（异步 `wpa_ctrl` Wi-Fi 配网与状态弹窗）与独立「开机加速」工具（可逆关闭冗余原厂服务）。
+- **桌面与主题**：5 套布局 × 8 套全局配色自由组合，正在播放栏、卡片自定义与长按连发；三区 RGB LED 独立灯效与状态灯语。
+- **影音与无线**：Sonata 本地无损 / DSD（智能歌单与拼音检索）、Kikoeru 局域网音声、Jellyfin 串流（全志 Cedar 硬件解码），以及 DAC 模式、蓝牙接收 / 手柄。
+- **音频与电源**：USB DAC / 蓝牙 HD（多设备快切与电量探测）/ 扬声器自动仲裁，悬浮音效面板（`MENU + START`），主题 OSD 弹窗与安全休眠。
+- **系统工具**：5 页签统一系统设置（异步 `wpa_ctrl` Wi-Fi 配网与状态弹窗），内含「开机加速」、存储清理与一键脱敏诊断报告。
 
 <details>
 <summary>🎨 <strong>桌面、主题与按键定制详情</strong></summary>
@@ -100,9 +100,9 @@ BrickToDAP 以「原版系统覆盖包」安装：**不刷机、不改分区**�
 <details>
 <summary>🎵 <strong>影音应用、DAC / 蓝牙模式与音效面板详情</strong></summary>
 
-- **Sonata**（本地音乐）：FFmpeg 进程内解码，USB DAC 直通 `S32_LE` 至 384 kHz，原生 DSD64/128/256，11 种超采样，10 段 EQ，胆味模拟（H2），同步歌词，标签编辑，MTP 传歌，整轨 CUE 分轨（不含 APE / WV）。
-- **Kikoeru**（对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 页签浏览、离线下载与断点续传、双语字幕、睡眠定时（含深度休眠）、暗夜床头模式。
-- **Jellyfin**：Quick Connect 或账号登录、服务端转码串流（含字幕烧录）、离线缓存、RetroArch GLSL 滤镜。
+- **Sonata**（本地音乐）：FFmpeg 进程内解码，USB DAC 直通 `S32_LE` 至 384 kHz（支持避开 352.8 kHz 开关），原生 DSD64/128/256，11 种超采样，10 段 EQ，胆味模拟（H2），同步多编码长歌词滚动，标签编辑，MTP 传歌，整轨 CUE 分轨（不含 APE / WV），本地播放统计与「智能」动态歌单、中文拼音首字母检索及 30 秒平滑睡眠渐弱。
+- **Kikoeru**（对接 [kikoeru-express](https://github.com/Number178/kikoeru-express)）：6 页签浏览、弱网精准时间戳续播与离线下载队列、双语字幕、睡眠定时（含 30 秒渐弱与深度休眠）、暗夜床头模式、护卡主封面缓存。
+- **Jellyfin**：Quick Connect 或账号异步登录、多服务器快切、全志 Cedar H.264/HEVC 8-bit 硬件解码（自动回退软解、NEON 4K 降采样、VSync+PLL 控帧）、服务端转码串流（含字幕烧录）、离线缓存管理、RetroArch GLSL 滤镜。
 - **DAC 模式**（开发中，尚未完成真机验收）：底部 USB-C 接电脑作为 USB 声卡（44.1–384 kHz，16/24/32 位），经 EQ/胆味/Crossfeed/超采样后输出；支持「DAC + 控制」与「仅控制」免驱模式，默认采样率/位深为「自动」。使用期间底部 adb 与 USB 传歌暂停，退出后恢复；>192 kHz 时停止电平表动画防干扰；长滤波器延迟约 0.4–0.8 秒。
 - **蓝牙接收**：手机经 SBC / AAC / aptX / aptX HD 推送声音到掌机并经音效处理播放，按键可反向控制（部分播放器如 YouTube Music 无曲目信息）。
 - **蓝牙手柄**：无线手柄 / 键盘 / 媒体遥控，免驱（仅 Windows 实测，标准布局暂未适配）。
@@ -117,16 +117,16 @@ BrickToDAP 以「原版系统覆盖包」安装：**不刷机、不改分区**�
 - **蓝牙 HD**：bluealsa 支持 LDAC / aptX HD / AAC / SBC-XQ，AVRCP 音量接管与断连自动暂停。
 - **闲置休眠**：默认 5 分钟暗屏、再 10 分钟深度休眠（时长可改含永不，可交还原厂）；播放和传输期间不休眠。
 - **主题 OSD 弹窗**：音量、亮度、充电、低电量、外设插拔与 Wi-Fi 状态均由 `brick_osd` 按当前主题绘制，替代原厂 `trimui_osdd`（创建空文件 `System/bricktodap/use_stock_osd` 可切回原厂）。
-- **开机加速（`BrickBootBoost`）**：独立图形应用，可逐项关闭冗余原厂开机服务（`fontconfig`、`avahi`、`dnsmasq`、`stock_mtp`、`adbd`）、修复 `wpa_supplicant` 启动空等 bug、以及仅在 BrickToDAP 模式下跳过 `musicserver` / `trimui_btmanager` / `trimui_scened`；原件备份在 `/usr/trimui/bootboost_orig/` 并带 SHA256 校验，随时一键复原。
+- **开机加速**（系统设置 → 高级与维护）：可逐项关闭冗余原厂开机服务（`fontconfig`、`avahi`、`dnsmasq`、`stock_mtp`、`adbd`）、修复 `wpa_supplicant` 启动空等 bug、以及仅在 BrickToDAP 模式下跳过 `musicserver` / `trimui_btmanager` / `trimui_scened`；原件备份在 `/usr/trimui/bootboost_orig/` 并带 SHA256 校验，随时一键复原。
 - **电源键与安全启动**：短按安全息屏（不断音乐与下载），长按 1.5s 关机确认；开机按住 `L2 + R2` 临时进原厂，桌面连续崩溃 2 次或 SD 卡缺失文件时自动回退原厂。
 
 </details>
 
 ### 📦 安装（原版系统覆盖包）
 
-适用 TrimUI Brick 原厂系统（`1.1.0` 与 `1.1.1` 已真机验证；`1.1.1` 使用 v0.1.5 包验证）。
+适用 TrimUI Brick 原厂系统（`1.1.0` 与 `1.1.1` 已真机验证；`1.1.1` 使用 v0.2.0 验证）。
 
-1. 从 [Releases](../../releases) 下载 `BrickToDAP_v0.1.6_StockOverlay.zip`（可用同名 `.sha256` 校验）。
+1. 从 [Releases](../../releases) 下载 `BrickToDAP_v0.2.0_StockOverlay.zip`（可用同名 `.sha256` 校验）。
 2. 解压到 **TF 卡根目录**（直接得到 `System/`、`Apps/`、`README_BrickToDAP.txt`，勿多套一层目录）。
 3. 插卡开机，在原厂「应用」中运行 **「安装 BrickToDAP」**（成功约 2 秒后自动重启进入；失败原因见 `System/bricktodap/install.log`）。
 4. 进入「系统设置」连接 Wi-Fi，按下方配置表设置各应用。
@@ -137,7 +137,7 @@ BrickToDAP 以「原版系统覆盖包」安装：**不刷机、不改分区**�
 <summary>🔄 <strong>升级注意事项与安装器行为说明</strong></summary>
 
 - **覆盖升级**：直接解压覆盖即可，不会覆盖 `MainUI.stock`；主题、卡片与应用配置均保留。
-- 从 v0.1.1 或更早版本升级：请重新运行一次「安装 BrickToDAP」。
+- 从 v0.1.6 或更早版本升级：建议重新运行一次「安装 BrickToDAP」，以更新 `/usr/trimui/bin/MainUI` 启动包装脚本（获得关机/重启前优雅停进程与干净卸载 SD 卡保护）；安装时屏幕会显示步骤清单并提前校验备份。
 - 从 v0.1.5 升级：若改过 DAC 模式设置，请在菜单中改回「自动」；用过蓝牙手柄请在电脑端取消配对后重配。
 - 想重置 Sonata 默认键位或主题配置：删除 `buttons.ini` 或 `themes.ini` 后重开。
 - **安装器做了什么**：备份 `/usr/trimui/bin/MainUI` 为 `MainUI.stock` 并写入启动包装脚本；停用冲突旧自启脚本（`ledmode / cpumax / btaudio / usbaudio / tailscale_boot.sh` 改名为 `.disabled`，恢复原厂时改回）；所有运行时 `.pid` / `.ctl` / 状态文件仅写 `/tmp`，不写 FAT32 卡。
@@ -235,7 +235,7 @@ docker run --rm -v "$PWD:/work" \
 | 目录 | 内容 |
 | :--- | :--- |
 | `libs/` | `brick_platform` / `brick_ui` / `brick_audio` / `brick_ipc` 静态库 |
-| `apps/` | `bricktodap`、`settings_ui`、`sonata`、`kikoeru`、`jellyfin`、`dac`、`gamepad`、`bootboost` |
+| `apps/` | `bricktodap`、`settings_ui`、`sonata`、`kikoeru`、`jellyfin`、`dac`、`gamepad` |
 | `kernel/` | DAC 模式 USB 声卡与按键内核模块 |
 | `daemons/` | `usbaudio`、`btaudio`、`powertuner`、`tailscale` |
 | `shared/` | 字体、根证书、主题、启动/安装脚本、`overlay/` 安装器 |
@@ -243,7 +243,7 @@ docker run --rm -v "$PWD:/work" \
 
 </details>
 
-### ⚠️ 已知问题（v0.1.6）
+### ⚠️ 已知问题（v0.2.0）
 
 - **USB 传歌安全退出**：写入先缓冲在内存中，请先在掌机关闭「USB 传歌」再拔线、取卡或关机，避免文件损坏。
 - **Wi-Fi 7 / WPA3 兼容性**：板载 XR829 仅支持 2.4GHz 802.11b/g/n 与 WPA2-PSK，不支持纯 WPA3（SAE）或强制 PMF；部分 Wi-Fi 7 路由器 2.4G 混合热点在 HT40 / TWT / U-APSD 下可能卡顿断连。建议设为 **20MHz 频宽、关闭强制 PMF 与 2.4G Wi-Fi 7 / TWT**，或使用专用 2.4G IoT SSID。
@@ -252,26 +252,30 @@ docker run --rm -v "$PWD:/work" \
 <details>
 <summary><strong>展开全部已知问题</strong></summary>
 
-- 安装器无屏幕进度，仅以指示灯和 `install.log` 反馈；固件 1.1.1 上测试时未观察到指示灯变色，请以自动重启与日志为准。
 - 覆盖包不自带 SSH（1.1.1 原厂自带，1.1.0 需 BrickTools）。
 - 残留旧 GPT 表头的 SD 卡不被原厂系统挂载（见「排错」）。
+- 音频独占抢占同步阶梯在极端失败路径下最坏约 `1.66 s`/对端（保留 `EBUSY` 独占语义）。
+- `bluetoothd` AVRCP 绝对音量补丁按特征字节匹配（1.1.1 固件不含 GNU Build-ID）。
 - 下载队列失败记录最多保留 16 条（留最早的）；Jellyfin 队列不记录服务器地址，换服前请先清空。
 - Jellyfin 目前仅跟随全局配色，尚无布局主题。
-- Sonata 输出 ≥352.8 kHz 24/32-bit PCM 至 USB DAC 时，动画期间可能轻微断流/咔哒声，建议改用 DSD 或 ×4 及以下倍率（详见 [`apps/sonata/CHANGELOG.md`](apps/sonata/CHANGELOG.md)）。
+- Sonata 输出 ≥352.8 kHz 24/32-bit PCM 至 USB DAC 时，动画期间可能轻微断流/咔哒声，建议开启「避开 352.8 kHz」或改用 DSD / ×4 及以下倍率（详见 [`apps/sonata/CHANGELOG.md`](apps/sonata/CHANGELOG.md)）。
 - DSD256 + SoXR：开播头几秒有少量断音计数，仅单台 USB DAC 测过。
-- 蓝牙音量记忆仅以 WF-1000XM4 测过；耳机端调音、第二副耳机、与 USB DAC 切换、重启重连及软件音量模式未测。
+- 蓝牙音量记忆与电量探测仅以少量耳机测过；第二副耳机快切、软件音量模式及更多品牌耳机仍待补充实测。
 - DAC 控制模式下 `F1` 默认为亮度键，需先在「系统设置」改键后才会发给电脑。
-- **未上机测过**：Jellyfin / Sonata 下载、Kikoeru 重启/断网续传、蓝牙接收多播放器与反向控制、手柄重配摇杆扳机、DAC `F1` / `F2`、v0.1.6 整包安装流程。
-- **未充分实测**：DAC IR 卷积、Kikoeru 新风格与 IR 卷积、自适应降频长时播放、充电长时深度休眠、其他型号 USB DAC。
+- **未充分实测**：新版安装器屏幕进度画面、Jellyfin / Sonata 下载、蓝牙接收多播放器与反向控制、手柄重配摇杆扳机、DAC `F1` / `F2` 与 IR 卷积、Kikoeru 新风格与 IR 卷积、其他型号 USB DAC。
 
 </details>
 
 ### 📝 版本记录
 
-- **v0.1.6**（2026-12-26）：新增 Sonata 整轨 CUE 分轨、下载队列重启续传、DAC 断连提示与 `F1`/`F2` 控制支持；DAC 采样率/位深默认「自动」；修复蓝牙接收标题截断/多播放器缺信息、手柄摇杆/扳机范围、Kikoeru 退出误删半成品、Sonata 单声道电平表不动；USB 传歌提速至约 13 MB/s，自适应降频下调频点。
+完整变更说明见 [`CHANGELOG.md`](CHANGELOG.md)。
+
+- **v0.2.0**（2026-12-31）：新增 Jellyfin 全志 Cedar H.264/HEVC 8-bit 硬件解码（VSync+PLL 控帧、NEON 4K 降采样、自动回退软解）、5 页签系统设置重整、三区 RGB LED 状态灯语、Sonata 智能歌单/拼音检索/异步长歌词滚动、存储清理与脱敏诊断报告、安装器步骤进度画面、蓝牙快切/退避重连/电量探测、暂停/切歌淡入淡出；完成两轮全库可靠性审计修复与实机护电 ≥60%/息屏/蓝牙/USB DAC 验收。
 
 <details>
-<summary><strong>查看历史版本记录（v0.1.0 – v0.1.5）</strong></summary>
+<summary><strong>查看历史版本记录（v0.1.0 – v0.1.6）</strong></summary>
+
+- **v0.1.6**（2026-12-26）：新增 Sonata 整轨 CUE 分轨、下载队列重启续传、DAC 断连提示与 `F1`/`F2` 控制支持；DAC 采样率/位深默认「自动」；修复蓝牙接收标题截断/多播放器缺信息、手柄摇杆/扳机范围、Kikoeru 退出误删半成品、Sonata 单声道电平表不动；USB 传歌提速至约 13 MB/s，自适应降频下调频点。
 
 - **v0.1.5**（2026-12-25）：新增音效面板风格页、IR 卷积、Crossfeed、DAC 模式、蓝牙接收/手柄、启动/退出过渡动画、充电上限、自适应降频、曲库排序、自动封面与蓝牙分设备音量记忆；`MENU + START` 改为音效面板，`MENU + SELECT` 为控制中心；修复内置声卡 44.1k 快 8%、蓝牙突跳音量、EQ 预设名滞后、Jellyfin 切分辨率闪退、SoXR DSD 丢数据、长歌词换行等；大幅优化超采样/DSD 计算。
 - **v0.1.4**（2026-12-21）：重构磁带透明水晶壳主题与 CD 盒透视翻盖；同步唱机/CD 桌面焦点动画；修复 `BuMenu` 首帧闪烁、`F1`/`F2` 分发、杂志遮罩与 Jellyfin 电源菜单预设读取。
@@ -304,17 +308,17 @@ BrickToDAP installs as a **stock OS overlay**: no flashing, no repartitioning, a
 
 - **Desktop `bricktodap`**: app launcher, now-playing bar, quick menu, Wi-Fi and USB music transfer.
 - **Three media apps**: Sonata (local lossless / DSD), Kikoeru (LAN voice works) and Jellyfin (streaming & offline cache).
-- **Settings & tools**: unified Settings (async `wpa_ctrl` Wi-Fi with themed pop-ups) and standalone **Boot Boost** (`BrickBootBoost`).
+- **Settings & tools**: unified Settings (async `wpa_ctrl` Wi-Fi with themed pop-ups), including **Boot Boost**, storage cleanup and a redacted diagnostics report.
 - **Four resident services**: `usbaudio`, `btaudio`, `powertuner` (themed OSD & overlay panel) and `tailscale` (optional).
 
 > This monorepo merges the formerly separate SonataBrick, KikoeruBrick, JellyfinBrick, UsbAudioBrick, BtAudioBrick, PowerTunerBrick and TailscaleBrick projects. **Only the integrated overlay is released**; `build/build_standalone.sh` is unverified and the old standalone repos are frozen.
 
 ### ✨ Features
 
-- **Desktop & themes**: 5 layouts × 8 global palettes, spinning now-playing bar, 5 editable home cards, hold-repeat navigation.
-- **Media & wireless**: Sonata lossless/DSD, Kikoeru LAN client, Jellyfin streaming, plus DAC mode, BT receiver and BT gamepad.
-- **Audio & power**: auto routing (USB DAC > BT > speaker), sound panel (`MENU + START`), themed OSD pop-ups, idle dimming/deep sleep.
-- **System tools**: unified Settings and reversible **Boot Boost** utility to disable unused stock boot services.
+- **Desktop & themes**: 5 layouts × 8 global palettes, spinning now-playing bar, 5 editable home cards, hold-repeat navigation, 3-zone RGB LED effects & status language.
+- **Media & wireless**: Sonata lossless/DSD (smart playlists & pinyin search), Kikoeru LAN client, Jellyfin streaming (Allwinner Cedar HW decode), plus DAC mode, BT receiver and BT gamepad.
+- **Audio & power**: auto routing (USB DAC > BT quick-switch & battery probe > speaker), sound panel (`MENU + START`), themed OSD pop-ups, idle dimming/deep sleep.
+- **System tools**: 5-tab unified Settings (async `wpa_ctrl` Wi-Fi with themed pop-ups), reversible **Boot Boost**, storage cleanup and a redacted diagnostics report.
 
 <details>
 <summary>🎨 <strong>Desktop, themes & media app details</strong></summary>
@@ -325,15 +329,15 @@ BrickToDAP installs as a **stock OS overlay**: no flashing, no repartitioning, a
 - **DAC mode** (in development, not yet hardware-accepted): bottom USB-C becomes a USB sound card (44.1–384 kHz, 16/24/32-bit) through EQ/tube/crossfeed/oversampling; includes "DAC + control" and "Control only" driver-free modes, defaulting to "Auto" rate/depth (adb/MTP paused while active; long filters add 0.4–0.8 s delay).
 - **Bluetooth receiver / gamepad**: phone playback through SBC/AAC/aptX/aptX HD with track controls; wireless gamepad/keyboard/media remote (Windows-tested only; non-standard controller layout).
 - **Sound panel (`MENU + START`)**: one style at a time (tube/tape/vinyl/12-bit sampler), EQ, crossfeed, oversampling, IR convolver (`System/bricktodap/ir/`, up to ~1.5 s WAV; bypassed for DSD and >192 kHz).
-- **Boot Boost (`BrickBootBoost`)**: standalone themed UI to toggle unused stock services (`fontconfig`, `avahi`, `dnsmasq`, `stock_mtp`, `adbd`), fix the `wpa_supplicant` 5×500 ms boot wait bug, and skip `musicserver`/`trimui_btmanager`/`trimui_scened` under BrickToDAP only; SHA256-verified backups in `/usr/trimui/bootboost_orig/`, auto-restored with Stock UI.
+- **Boot Boost** (Settings → Advanced): toggle unused stock services (`fontconfig`, `avahi`, `dnsmasq`, `stock_mtp`, `adbd`), fix the `wpa_supplicant` 5×500 ms boot wait bug, and skip `musicserver`/`trimui_btmanager`/`trimui_scened` under BrickToDAP only; SHA256-verified backups in `/usr/trimui/bootboost_orig/`, auto-restored with Stock UI.
 
 </details>
 
 ### 📦 Installation (stock OS overlay)
 
-Verified on TrimUI Brick stock firmware `1.1.0` and `1.1.1` (the latter with v0.1.5).
+Verified on TrimUI Brick stock firmware `1.1.0` and `1.1.1` (the latter with v0.2.0).
 
-1. Download `BrickToDAP_v0.1.6_StockOverlay.zip` from [Releases](../../releases) (verify with `.sha256`).
+1. Download `BrickToDAP_v0.2.0_StockOverlay.zip` from [Releases](../../releases) (verify with `.sha256`).
 2. Extract to the **SD card root** (`System/`, `Apps/`, `README_BrickToDAP.txt` — no extra wrapper folder).
 3. Boot the stock UI and run **"Install BrickToDAP"** from Apps (reboots automatically on success; check `System/bricktodap/install.log` on failure).
 4. Join Wi-Fi in Settings and configure the apps below.
@@ -343,7 +347,7 @@ Verified on TrimUI Brick stock firmware `1.1.0` and `1.1.1` (the latter with v0.
 <details>
 <summary>🔄 <strong>Upgrading notes</strong></summary>
 
-Extract the new overlay on top to keep themes, home cards and configs. From v0.1.1 or earlier, re-run the installer once. From v0.1.5: set DAC mode rate/depth back to "Auto" if previously changed, and re-pair the Bluetooth gamepad on your computer.
+Extract the new overlay on top to keep themes, home cards and configs. From v0.1.6 or earlier, re-run "Install BrickToDAP" once to update the `/usr/trimui/bin/MainUI` boot wrapper (clean shutdown & SD unmount guard); the installer now displays step progress on screen. From v0.1.5: set DAC mode rate/depth back to "Auto" if previously changed, and re-pair the Bluetooth gamepad on your computer.
 
 </details>
 
@@ -389,7 +393,7 @@ Two large untracked binaries are optional (warned if missing): static arm64 `ffm
 
 </details>
 
-### ⚠️ Known issues (v0.1.6)
+### ⚠️ Known issues (v0.2.0)
 
 - **USB music transfer**: writes buffer in memory — turn USB transfer off on the handheld before unplugging or powering off.
 - **Wi-Fi 7 / WPA3 compatibility**: the XR829 radio supports 2.4GHz 802.11b/g/n and WPA2-PSK only (no pure WPA3/SAE or required PMF). Some Wi-Fi 7 routers on a 2.4GHz mixed SSID with HT40 / TWT / U-APSD can trigger TX queue stalls or drops; set 2.4GHz to **20MHz, disable required PMF and 2.4GHz Wi-Fi 7/TWT**, or use a dedicated 2.4GHz IoT SSID.
@@ -397,24 +401,28 @@ Two large untracked binaries are optional (warned if missing): static arm64 `ffm
 <details>
 <summary><strong>Show all known issues</strong></summary>
 
-- Installer shows no screen progress; on 1.1.1 no LED colour change was observed — rely on auto-reboot and `install.log`.
 - Stale GPT headers prevent mounting by stock OS.
+- Exclusive audio preemption retry ladder takes up to ~1.66 s per peer in worst-case failure paths (intentional `EBUSY` exclusivity design).
+- The `bluetoothd` AVRCP absolute-volume patch matches firmware bytes (the 1.1.1 binary has no GNU Build-ID).
 - Download queues keep at most 16 failed entries (oldest kept); Jellyfin's queue does not store the server address.
 - Jellyfin follows the global palette only (no layout themes yet).
-- Sonata ≥352.8 kHz 24/32-bit PCM to USB DAC may produce small dropouts while animating (use DSD or ≤×4).
+- Sonata ≥352.8 kHz 24/32-bit PCM to USB DAC may produce small dropouts while animating (enable "Avoid 352.8 kHz" or use DSD / ≤×4).
 - DSD256 + SoXR: a few dropouts counted in the first seconds (single DAC tested).
-- BT volume memory tested with WF-1000XM4 only. DAC control mode keeps `F1` mapped to brightness by default.
-- **Not hardware-tested**: Jellyfin/Sonata downloads, Kikoeru resume after reboot/network loss, multi-player BT receiver & remote control, gamepad sticks/triggers after re-pairing, DAC `F1`/`F2`, installing this package.
-- **Not fully tested**: DAC IR convolver, new Kikoeru styles/convolver, long adaptive-clock sessions, long deep sleep while charging, other USB DACs.
+- BT volume memory & battery probing tested with limited headphones; multi-headphone switching and software volume mode need more testing. DAC control mode keeps `F1` mapped to brightness by default.
+- **Not fully hardware-tested**: new installer screen UI, Jellyfin/Sonata downloads, multi-player BT receiver & remote control, gamepad sticks/triggers after re-pairing, DAC `F1`/`F2` & IR convolver, new Kikoeru styles/convolver, other USB DACs.
 
 </details>
 
 ### 📝 Changelog
 
-- **v0.1.6** (2026-12-26): CUE sheets in Sonata; resumable download queues; DAC disconnect alerts & `F1`/`F2` control (default "Auto" rate/depth); BT receiver title/multi-player fixes, gamepad range fix, Kikoeru partial-file fix, Sonata mono meter fix; ~13 MB/s USB transfer and tuned adaptive clocks.
+Full notes: [`CHANGELOG.md`](CHANGELOG.md).
+
+- **v0.2.0** (2026-12-31): Allwinner Cedar H.264/HEVC 8-bit HW decode in Jellyfin (VSync+PLL pacing, NEON 4K downscale, automatic SW fallback), 5-tab Settings overhaul, 3-zone RGB LED status language, Sonata smart playlists/pinyin search/async lyrics scroll, storage cleanup & redacted diagnostics report, installer step-progress UI, BT quick-switch/backoff/battery probing, fade-in/out; two rounds of reliability audit fixes and on-device charge-limit (≥60%)/screen-off/BT/USB DAC verification.
 
 <details>
-<summary><strong>Show earlier releases (v0.1.0 – v0.1.5)</strong></summary>
+<summary><strong>Show earlier releases (v0.1.0 – v0.1.6)</strong></summary>
+
+- **v0.1.6** (2026-12-26): CUE sheets in Sonata; resumable download queues; DAC disconnect alerts & `F1`/`F2` control (default "Auto" rate/depth); BT receiver title/multi-player fixes, gamepad range fix, Kikoeru partial-file fix, Sonata mono meter fix; ~13 MB/s USB transfer and tuned adaptive clocks.
 
 - **v0.1.5** (2026-12-25): style page, IR convolver, crossfeed, DAC mode, BT receiver & gamepad, launch/exit transitions, charge limit, adaptive clocking, library sorting, generated covers, per-headphone BT volume memory; `MENU + START` sound panel, `MENU + SELECT` control center; 44.1k rate/BT jump/EQ/Jellyfin/DSD/lyric-wrap fixes and DSP speedups.
 - **v0.1.4** (2026-12-21): transparent crystal Cassette redesign, Jewel CD flip lid, synced focus transitions, `BuMenu`/hotkey/scrim fixes.

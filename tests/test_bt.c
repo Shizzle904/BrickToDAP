@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "bt_common.h"
+#include "bt_reconn.h"
 #include "bt_vol.h"
 
 #include <assert.h>
@@ -23,6 +24,7 @@ static void test_settings_defaults_and_roundtrip(void) {
     assert(s.sbc_quality == SBC_QUAL_XQPLUS);
     assert(s.aac_afterburner == 1);
     assert(s.a2dp_volume == 1);
+    assert(s.hfp_battery == 0);
     assert(s.silence_printk == 1);
     assert(s.cpu_floor_mhz == 600);
 
@@ -100,6 +102,12 @@ static void test_write_args_env_and_rates(void) {
     assert(strstr(buf, "-c -LDAC -c -aptX-HD -c -aptX -c -AAC -c SBC") != NULL);
     assert(strstr(buf, "--sbc-quality=xq+") != NULL);
     assert(strstr(buf, "--a2dp-volume") == NULL);
+    assert(strstr(buf, "hfp-ag") == NULL);
+
+    s.hfp_battery = 1;
+    assert(bt_write_args_env(&s) == 0);
+    read_env_str(buf, sizeof(buf));
+    assert(strstr(buf, "-p hfp-ag --xapl-resp-name=BrickToDAP") != NULL);
 
     unlink(BTAUDIO_ARGS_ENV_PATH);
 
@@ -142,7 +150,20 @@ static void test_snapshot_roundtrip(void) {
     st.channels = 2;
     st.vol_l = 95;
     st.vol_r = 95;
+    st.bat_pct = 85;
 
+    assert(bt_snapshot_write_json(path, &st) == 0);
+    assert(bt_snapshot_read_json(path, &out) == 0);
+    assert(out.bat_pct == 85);
+
+    {
+        FILE *fp = fopen(path, "wb");
+        assert(fp != NULL);
+        fputs("{\"connected\":true}", fp);
+        fclose(fp);
+        assert(bt_snapshot_read_json(path, &out) == 0);
+        assert(out.bat_pct == -1);
+    }
     assert(bt_snapshot_write_json(path, &st) == 0);
     assert(bt_snapshot_read_json(path, &out) == 0);
     assert(out.daemon_running == 1);
@@ -306,6 +327,37 @@ static void test_volume_memory_and_outputs(void) {
     printf("[pass] test_volume_memory_and_outputs\n");
 }
 
+static void test_reconn_backoff(void) {
+    BtReconnState rs;
+    memset(&rs, 0, sizeof(rs));
+    char mac[24], lbl[64];
+
+    bt_reconn_arm(&rs, "AA:BB:CC:DD:EE:FF", "XM4", 100u);
+    assert(rs.active == 1);
+    assert(!bt_reconn_poll_due(&rs, 104u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(bt_reconn_poll_due(&rs, 105u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(strcmp(mac, "AA:BB:CC:DD:EE:FF") == 0 && strcmp(lbl, "XM4") == 0);
+    assert(rs.attempts_done == 1 && rs.active == 1);
+
+    assert(!bt_reconn_poll_due(&rs, 119u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(bt_reconn_poll_due(&rs, 120u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(rs.attempts_done == 2);
+
+    assert(!bt_reconn_poll_due(&rs, 149u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(bt_reconn_poll_due(&rs, 150u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(rs.attempts_done == 3);
+
+    assert(!bt_reconn_poll_due(&rs, 209u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(bt_reconn_poll_due(&rs, 210u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    assert(rs.attempts_done == 4 && rs.active == 0);
+    assert(!bt_reconn_poll_due(&rs, 500u, mac, sizeof(mac), lbl, sizeof(lbl)));
+
+    bt_reconn_arm(&rs, "AA:BB:CC:DD:EE:FF", "XM4", 10u);
+    bt_reconn_cancel(&rs);
+    assert(!rs.active && !bt_reconn_poll_due(&rs, 999u, mac, sizeof(mac), lbl, sizeof(lbl)));
+    printf("[pass] test_reconn_backoff\n");
+}
+
 int main(void) {
     test_volume_connect_and_buttons();
     test_volume_memory_and_outputs();
@@ -313,6 +365,7 @@ int main(void) {
     test_write_args_env_and_rates();
     test_snapshot_roundtrip();
     test_mac_and_dbus_helpers();
+    test_reconn_backoff();
     printf("ALL test_bt TESTS PASSED\n");
     return 0;
 }

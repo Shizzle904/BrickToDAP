@@ -70,7 +70,7 @@ static const char *resolve_script_path(void) {
     const char *env = getenv("BOOTBOOST_SCRIPT");
     if (env && env[0]) return env;
     if (access("./bootboost.sh", R_OK) == 0) return "./bootboost.sh";
-    return "/mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh";
+    return "/mnt/SDCARD/Apps/SettingsUI/bootboost.sh";
 }
 
 static int run_script(const char *arg1, const char *arg2, const char *arg3,

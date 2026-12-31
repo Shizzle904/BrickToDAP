@@ -31,7 +31,7 @@ static const BtFallbackAppRule g_fallback_rules[] = {
     { "BrickDAC",      "DAC 模式",     BT_CAT_MEDIA,  4  },
     { "BrickBT",       "蓝牙接收",     BT_CAT_MEDIA,  5  },
     { "BrickGamepad",  "蓝牙手柄",     BT_CAT_TOOL,   6  },
-    { "BrickBootBoost","开机加速",     BT_CAT_TOOL,   14 },
+    { "BrickBootBoost","开机加速",     BT_CAT_HIDDEN, 99 },
     { "SettingsUI",    "系统设置",     BT_CAT_HIDDEN, 5  },
     { "PowerTuner",    "PowerTuner",   BT_CAT_TOOL,   10 },
     { "BtAudio",       "BT Audio HD",  BT_CAT_TOOL,   11 },

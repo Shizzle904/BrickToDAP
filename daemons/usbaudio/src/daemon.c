@@ -4,6 +4,7 @@
 #include <hp_balance.h>
 #include "brick_ipc.h"
 #include "cJSON.h"
+#include "usb_logic.h"
 
 #include <alloca.h>
 #include <alsa/asoundlib.h>
@@ -36,26 +37,51 @@ static void on_sig(int sig) {
     g_running = 0;
 }
 
-static void log_msg(const char *fmt, ...) {
-    struct stat st;
-    if (stat(USBEQ_DAEMON_LOG, &st) == 0 && st.st_size > 131072) {
-        FILE *fp = fopen(USBEQ_DAEMON_LOG, "w");
-        if (fp) fclose(fp);
+static FILE  *g_log_fp = NULL;
+static size_t g_log_bytes = 0;
+
+static void log_close(void) {
+    if (g_log_fp) {
+        fflush(g_log_fp);
+        fclose(g_log_fp);
+        g_log_fp = NULL;
+        g_log_bytes = 0;
     }
-    FILE *fp = fopen(USBEQ_DAEMON_LOG, "a");
-    if (!fp) return;
+}
+
+static void log_msg(const char *fmt, ...) {
+    if (g_log_fp && g_log_bytes > 131072) {
+        fclose(g_log_fp);
+        g_log_fp = fopen(USBEQ_DAEMON_LOG, "w");
+        g_log_bytes = 0;
+        if (g_log_fp) setvbuf(g_log_fp, NULL, _IOLBF, 0);
+    }
+    if (!g_log_fp) {
+        struct stat st;
+        if (stat(USBEQ_DAEMON_LOG, &st) == 0 && st.st_size > 131072) {
+            g_log_fp = fopen(USBEQ_DAEMON_LOG, "w");
+            g_log_bytes = 0;
+        } else {
+            g_log_fp = fopen(USBEQ_DAEMON_LOG, "a");
+            g_log_bytes = (stat(USBEQ_DAEMON_LOG, &st) == 0 && st.st_size > 0) ? (size_t)st.st_size : 0;
+        }
+        if (!g_log_fp) return;
+        setvbuf(g_log_fp, NULL, _IOLBF, 0);
+    }
     time_t now = time(NULL);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
     char tbuf[32];
     strftime(tbuf, sizeof(tbuf), "%m-%d %H:%M:%S", &tm_now);
-    fprintf(fp, "[%s] ", tbuf);
+    int n1 = fprintf(g_log_fp, "[%s] ", tbuf);
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(fp, fmt, ap);
+    int n2 = vfprintf(g_log_fp, fmt, ap);
     va_end(ap);
-    fputc('\n', fp);
-    fclose(fp);
+    fputc('\n', g_log_fp);
+    if (n1 > 0) g_log_bytes += (size_t)n1;
+    if (n2 > 0) g_log_bytes += (size_t)n2;
+    g_log_bytes += 1;
 }
 
 static int read_self_rss_kb(void) {
@@ -850,16 +876,39 @@ static int score_selem_name(const char *nm) {
     return 50;
 }
 
-static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_curve, DaemonState *st) {
+typedef struct {
+    int               card_idx;
+    snd_mixer_t      *mixer;
+    snd_mixer_elem_t *best_vol;
+    snd_mixer_elem_t *sw_elem;
+    char              card_name[128];
+    char              mixer_name[64];
+    long              hw_min;
+    long              hw_max;
+    int               has_hw_vol;
+    int               has_hw_db;
+    long              dmin;
+    long              dmax;
+    double            db_min;
+    double            db_max;
+} UsbMixerCache;
+
+static UsbMixerCache g_usb_mx = { .card_idx = -1 };
+
+static void usb_mx_close(void) {
+    if (g_usb_mx.mixer) {
+        snd_mixer_close(g_usb_mx.mixer);
+    }
+    memset(&g_usb_mx, 0, sizeof(g_usb_mx));
+    g_usb_mx.card_idx = -1;
+}
+
+static int usb_mx_ensure(int card_idx) {
+    if (g_usb_mx.mixer && g_usb_mx.card_idx == card_idx) return 0;
+    usb_mx_close();
+
     char hw_dev[32];
     snprintf(hw_dev, sizeof(hw_dev), "hw:%d", card_idx);
-
-    st->connected = 1;
-    st->card_idx = card_idx;
-    st->sys_vol = sys_vol;
-    st->muted = muted;
-    st->vol_curve = vol_curve;
-    get_card_name(card_idx, st->card_name, sizeof(st->card_name));
 
     snd_mixer_t *mixer = NULL;
     if (snd_mixer_open(&mixer, 0) < 0) return -1;
@@ -876,7 +925,6 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
     snd_mixer_elem_t *best_vol = NULL;
     int best_score = 999;
     snd_mixer_elem_t *sw_elem = NULL;
-
     for (snd_mixer_elem_t *el = snd_mixer_first_elem(mixer); el; el = snd_mixer_elem_next(el)) {
         if (snd_mixer_selem_has_playback_volume(el)) {
             int sc = score_selem_name(snd_mixer_selem_get_name(el));
@@ -893,32 +941,77 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
         }
     }
 
+    g_usb_mx.card_idx = card_idx;
+    g_usb_mx.mixer = mixer;
+    g_usb_mx.best_vol = best_vol;
+    g_usb_mx.sw_elem = sw_elem;
+    get_card_name(card_idx, g_usb_mx.card_name, sizeof(g_usb_mx.card_name));
+
     if (best_vol) {
-        snprintf(st->mixer_name, sizeof(st->mixer_name), "%s", snd_mixer_selem_get_name(best_vol));
-        long pmin = 0, pmax = 0;
-        snd_mixer_selem_get_playback_volume_range(best_vol, &pmin, &pmax);
+        snprintf(g_usb_mx.mixer_name, sizeof(g_usb_mx.mixer_name), "%s",
+                 snd_mixer_selem_get_name(best_vol));
+        snd_mixer_selem_get_playback_volume_range(best_vol, &g_usb_mx.hw_min, &g_usb_mx.hw_max);
+        g_usb_mx.has_hw_vol = (g_usb_mx.hw_max > g_usb_mx.hw_min) ? 1 : 0;
+        long dmin = 0, dmax = 0;
+        g_usb_mx.has_hw_db = (snd_mixer_selem_get_playback_dB_range(best_vol, &dmin, &dmax) == 0 && dmax > dmin);
+        g_usb_mx.dmin = dmin;
+        g_usb_mx.dmax = dmax;
+        if (g_usb_mx.has_hw_db) {
+            g_usb_mx.db_min = (double)dmin / 100.0;
+            g_usb_mx.db_max = (double)dmax / 100.0;
+        } else {
+            g_usb_mx.db_min = -60.0;
+            g_usb_mx.db_max = 0.0;
+        }
+    } else {
+        snprintf(g_usb_mx.mixer_name, sizeof(g_usb_mx.mixer_name), "Software Fallback");
+        g_usb_mx.hw_min = 0;
+        g_usb_mx.hw_max = 100;
+        g_usb_mx.db_min = -45.0;
+        g_usb_mx.db_max = 0.0;
+    }
+    return 0;
+}
+
+static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_curve, DaemonState *st) {
+    st->connected = 1;
+    st->card_idx = card_idx;
+    st->sys_vol = sys_vol;
+    st->muted = muted;
+    st->vol_curve = vol_curve;
+
+    if (usb_mx_ensure(card_idx) != 0) {
+        get_card_name(card_idx, st->card_name, sizeof(st->card_name));
+        return -1;
+    }
+
+    snprintf(st->card_name, sizeof(st->card_name), "%s", g_usb_mx.card_name);
+    snd_mixer_elem_t *best_vol = g_usb_mx.best_vol;
+    snd_mixer_elem_t *sw_elem = g_usb_mx.sw_elem;
+    int io_err = 0;
+
+    if (best_vol) {
+        long pmin = g_usb_mx.hw_min;
+        long pmax = g_usb_mx.hw_max;
+        long dmin = g_usb_mx.dmin;
+        long dmax = g_usb_mx.dmax;
+        int has_db = g_usb_mx.has_hw_db;
+
+        snprintf(st->mixer_name, sizeof(st->mixer_name), "%s", g_usb_mx.mixer_name);
         st->hw_min = pmin;
         st->hw_max = pmax;
-        st->has_hw_vol = (pmax > pmin) ? 1 : 0;
-
-        long dmin = 0, dmax = 0;
-        int has_db = (snd_mixer_selem_get_playback_dB_range(best_vol, &dmin, &dmax) == 0 && dmax > dmin);
+        st->has_hw_vol = g_usb_mx.has_hw_vol;
         st->has_hw_db = has_db;
-        if (has_db) {
-            st->db_min = (double)dmin / 100.0;
-            st->db_max = (double)dmax / 100.0;
-        } else {
-            st->db_min = -60.0;
-            st->db_max = 0.0;
-        }
+        st->db_min = g_usb_mx.db_min;
+        st->db_max = g_usb_mx.db_max;
 
         if (muted || sys_vol <= 0) {
-            if (sw_elem) snd_mixer_selem_set_playback_switch_all(sw_elem, 0);
-            if (st->has_hw_vol) snd_mixer_selem_set_playback_volume_all(best_vol, pmin);
+            if (sw_elem && snd_mixer_selem_set_playback_switch_all(sw_elem, 0) < 0) io_err = 1;
+            if (st->has_hw_vol && snd_mixer_selem_set_playback_volume_all(best_vol, pmin) < 0) io_err = 1;
             st->hw_cur = pmin;
             st->db_cur = st->db_min;
         } else {
-            if (sw_elem) snd_mixer_selem_set_playback_switch_all(sw_elem, 1);
+            if (sw_elem && snd_mixer_selem_set_playback_switch_all(sw_elem, 1) < 0) io_err = 1;
 
             if (vol_curve != VOL_CURVE_LINEAR && has_db && st->has_hw_vol) {
                 double target_db;
@@ -934,14 +1027,14 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
                 long target_mb = (long)llround(target_db * 100.0);
                 if (target_mb < dmin) target_mb = dmin;
                 if (target_mb > dmax) target_mb = dmax;
-                snd_mixer_selem_set_playback_dB_all(best_vol, target_mb, 0);
+                if (snd_mixer_selem_set_playback_dB_all(best_vol, target_mb, 0) < 0) io_err = 1;
             } else if (st->has_hw_vol) {
                 long raw = pmin + (pmax - pmin) * sys_vol / 20;
-                snd_mixer_selem_set_playback_volume_all(best_vol, raw);
+                if (snd_mixer_selem_set_playback_volume_all(best_vol, raw) < 0) io_err = 1;
             }
 
             long cur_v = pmin;
-            snd_mixer_selem_get_playback_volume(best_vol, SND_MIXER_SCHN_FRONT_LEFT, &cur_v);
+            if (snd_mixer_selem_get_playback_volume(best_vol, SND_MIXER_SCHN_FRONT_LEFT, &cur_v) < 0) io_err = 1;
             st->hw_cur = cur_v;
             long cur_db = 0;
             if (has_db && snd_mixer_selem_get_playback_dB(best_vol, SND_MIXER_SCHN_FRONT_LEFT, &cur_db) == 0) {
@@ -949,6 +1042,10 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
             } else if (pmax > pmin) {
                 st->db_cur = st->db_min + ((double)(cur_v - pmin) / (double)(pmax - pmin)) * (st->db_max - st->db_min);
             }
+        }
+        if (io_err) {
+            usb_mx_close();
+            return -1;
         }
         st->sw_vol_fallback = 0;
         eq_shm_set_sw_vol(0, 1.0f);
@@ -962,7 +1059,10 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
         st->hw_max = 100;
         st->db_min = -45.0;
         st->db_max = 0.0;
-        if (sw_elem) snd_mixer_selem_set_playback_switch_all(sw_elem, (muted || sys_vol <= 0) ? 0 : 1);
+        if (sw_elem && snd_mixer_selem_set_playback_switch_all(sw_elem, (muted || sys_vol <= 0) ? 0 : 1) < 0) {
+            usb_mx_close();
+            return -1;
+        }
         float gain = 0.0f;
         if (!muted && sys_vol > 0) {
             double db = -45.0 + ((double)(sys_vol - 1) / 19.0) * 45.0;
@@ -976,23 +1076,28 @@ static int apply_usb_card_volume(int card_idx, int sys_vol, int muted, int vol_c
         eq_shm_set_sw_vol(1, gain);
     }
 
-    snd_mixer_close(mixer);
     return 0;
 }
 
-static int file_contains_marker(const char *path, const char *marker) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) return 0;
+static void scan_asound_markers(int *has_eq, int *has_dmix_eq, int *has_bt_eq) {
+    *has_eq = 0;
+    *has_dmix_eq = 0;
+    *has_bt_eq = 0;
+    FILE *fp = fopen("/etc/asound.conf", "r");
+    if (!fp) return;
     char line[256];
-    int found = 0;
     while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, marker)) { found = 1; break; }
+        if (!*has_eq && strstr(line, "BEGIN USBAUDIO_EQ")) *has_eq = 1;
+        if (!*has_dmix_eq && strstr(line, "pcm.!Playback")) *has_dmix_eq = 1;
+        if (!*has_bt_eq && strstr(line, "pcm.!bluealsa_direct")) *has_bt_eq = 1;
+        if (*has_eq && *has_dmix_eq && *has_bt_eq) break;
     }
     fclose(fp);
-    return found;
 }
 
 static void write_state_json(const DaemonState *st) {
+    int asound_hooked = 0, dmix_eq_hooked = 0, bt_eq_hooked = 0;
+    scan_asound_markers(&asound_hooked, &dmix_eq_hooked, &bt_eq_hooked);
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject(root, "daemon_running", 1);
     cJSON_AddNumberToObject(root, "daemon_pid", (int)getpid());
@@ -1012,7 +1117,7 @@ static void write_state_json(const DaemonState *st) {
     cJSON_AddNumberToObject(root, "vol_curve", st->vol_curve);
     cJSON_AddBoolToObject(root, "sw_vol_fallback", st->sw_vol_fallback ? 1 : 0);
     cJSON_AddBoolToObject(root, "eq_plugin_installed", access(USBEQ_PLUGIN_DST, F_OK) == 0 ? 1 : 0);
-    cJSON_AddBoolToObject(root, "asound_hooked", file_contains_marker("/etc/asound.conf", "BEGIN USBAUDIO_EQ") ? 1 : 0);
+    cJSON_AddBoolToObject(root, "asound_hooked", asound_hooked);
     cJSON_AddStringToObject(root, "appdir", g_appdir);
     cJSON *rates_arr = cJSON_CreateArray();
     for (int i = 0; i < st->num_supported_rates; i++) {
@@ -1038,11 +1143,9 @@ static void write_state_json(const DaemonState *st) {
     cJSON_AddBoolToObject(root, "hp_plugged", st->hp_plugged ? 1 : 0);
     cJSON_AddBoolToObject(root, "eq_enabled", st->usb_eq_enabled ? 1 : 0);
     cJSON_AddBoolToObject(root, "builtin_eq_enabled", st->builtin_eq_enabled ? 1 : 0);
-    cJSON_AddBoolToObject(root, "builtin_dmix_eq_hooked",
-                          file_contains_marker("/etc/asound.conf", "pcm.!Playback") ? 1 : 0);
+    cJSON_AddBoolToObject(root, "builtin_dmix_eq_hooked", dmix_eq_hooked);
     cJSON_AddBoolToObject(root, "bt_eq_enabled", st->bt_eq_enabled ? 1 : 0);
-    cJSON_AddBoolToObject(root, "bt_eq_hooked",
-                          file_contains_marker("/etc/asound.conf", "pcm.!bluealsa_direct") ? 1 : 0);
+    cJSON_AddBoolToObject(root, "bt_eq_hooked", bt_eq_hooked);
 
     char *out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -1061,14 +1164,33 @@ static void write_state_json(const DaemonState *st) {
     free(out);
 }
 
+typedef struct {
+    UsbAudioSettings *cfg;
+    DaemonState      *st;
+    int               changed;
+} UsbCmdCtx;
+
+static int handle_usbaudio_cmd(char *line, UsbAudioSettings *cfg, DaemonState *st);
+
+static void on_usbaudio_cmd_line(const char *line, void *userdata) {
+    UsbCmdCtx *ctx = (UsbCmdCtx *)userdata;
+    char tmp[USB_LINEBUF_CAP];
+    size_t len = strlen(line);
+    if (len >= sizeof(tmp)) return;
+    memcpy(tmp, line, len + 1);
+    if (handle_usbaudio_cmd(tmp, ctx->cfg, ctx->st)) ctx->changed = 1;
+}
+
+static UsbLineBuf g_cmd_lb;
+
 #define USBEQ_CMD_FIFO "/tmp/usbaudio_cmd"
 static int g_cmd_rd = -1;
 static int g_cmd_wr = -1;
 
 static void cmd_fifo_init(void) {
     unlink(USBEQ_CMD_FIFO);
-    if (mkfifo(USBEQ_CMD_FIFO, 0666) == 0 || errno == EEXIST) {
-        chmod(USBEQ_CMD_FIFO, 0666);
+    if (mkfifo(USBEQ_CMD_FIFO, 0600) == 0 || errno == EEXIST) {
+        chmod(USBEQ_CMD_FIFO, 0600);
         g_cmd_rd = open(USBEQ_CMD_FIFO, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         g_cmd_wr = open(USBEQ_CMD_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     }
@@ -1306,10 +1428,9 @@ int main(int argc, char **argv) {
     }
 
     /* Multi-click state machine for KEY_PLAYPAUSE (1x=toggle, 2x=next, 3x=prev) */
-    const int64_t k_multiclick_ms = 380;
-    int     pp_clicks = 0;
-    int64_t pp_deadline_ms = 0;
-    char    pp_dev[32] = "";
+    UsbMultiClick pp_mc;
+    usb_mc_reset(&pp_mc);
+    usb_linebuf_init(&g_cmd_lb);
 
     int skip_refresh = 0;
     int64_t last_full_ms = 0;
@@ -1346,38 +1467,42 @@ int main(int argc, char **argv) {
         else if (bt_rc < 0) { bt_ok = 0; memset(&bt_st, 0, sizeof(bt_st)); }
         int bt_avail = (bt_ok && bt_st.daemon_running && bt_st.connected);
         int usb_avail = (card_idx >= 0) || usbdsd_active;
-        BiAudioRoute auto_r = usb_avail ? BI_ROUTE_USB : (bt_avail ? BI_ROUTE_BT : BI_ROUTE_BUILTIN);
-
+        BiAudioRoute auto_r = BI_ROUTE_BUILTIN;
         BiAudioRoute eff_r = BI_ROUTE_BUILTIN;
         int was_usb_route = 0;
         {
             int route_lfd = bi_audio_route_lock();
-            BiAudioRouteState disk_route;
-            if (bi_audio_route_read(&disk_route, &route_cache) == 0) {
-                cur_route = disk_route;
-            }
-            int manual_ok = (cur_route.manual_route == BI_ROUTE_BUILTIN) ||
-                            (cur_route.manual_route == BI_ROUTE_USB && usb_avail) ||
-                            (cur_route.manual_route == BI_ROUTE_BT  && bt_avail);
-            eff_r = (cur_route.manual_override && manual_ok) ? cur_route.manual_route : auto_r;
-            was_usb_route = (route_initialized && prev_eff_route == BI_ROUTE_USB);
-            if (!route_initialized || eff_r != cur_route.effective || auto_r != cur_route.auto_route) {
-                cur_route.effective = eff_r;
-                cur_route.auto_route = auto_r;
-                cur_route.updated_ms = (uint64_t)monotonic_ms();
-                bi_audio_route_write(&cur_route);
-                if (route_initialized && prev_eff_route == BI_ROUTE_BT && eff_r != BI_ROUTE_BT) {
-                    force_sync = 1;
+            if (route_lfd < 0) {
+                log_msg("WARN: audio_route.lock busy, skipping route write this tick");
+                usb_arbitrate_route(usb_avail, bt_avail, cur_route.manual_override,
+                                    cur_route.manual_route, &auto_r, &eff_r);
+                was_usb_route = (route_initialized && prev_eff_route == BI_ROUTE_USB);
+            } else {
+                BiAudioRouteState disk_route;
+                if (bi_audio_route_read(&disk_route, &route_cache) == 0) {
+                    cur_route = disk_route;
                 }
-                if (route_initialized && prev_eff_route != eff_r) {
-                    log_msg("[ROUTE] effective=%s (auto=%s, manual=%d:%s)",
-                            bi_audio_route_name(eff_r), bi_audio_route_name(auto_r),
-                            cur_route.manual_override, bi_audio_route_name(cur_route.manual_route));
+                usb_arbitrate_route(usb_avail, bt_avail, cur_route.manual_override,
+                                    cur_route.manual_route, &auto_r, &eff_r);
+                was_usb_route = (route_initialized && prev_eff_route == BI_ROUTE_USB);
+                if (!route_initialized || eff_r != cur_route.effective || auto_r != cur_route.auto_route) {
+                    cur_route.effective = eff_r;
+                    cur_route.auto_route = auto_r;
+                    cur_route.updated_ms = (uint64_t)monotonic_ms();
+                    bi_audio_route_write(&cur_route);
+                    if (route_initialized && prev_eff_route == BI_ROUTE_BT && eff_r != BI_ROUTE_BT) {
+                        force_sync = 1;
+                    }
+                    if (route_initialized && prev_eff_route != eff_r) {
+                        log_msg("[ROUTE] effective=%s (auto=%s, manual=%d:%s)",
+                                bi_audio_route_name(eff_r), bi_audio_route_name(auto_r),
+                                cur_route.manual_override, bi_audio_route_name(cur_route.manual_route));
+                    }
+                    prev_eff_route = eff_r;
+                    route_initialized = 1;
                 }
-                prev_eff_route = eff_r;
-                route_initialized = 1;
+                bi_audio_route_unlock(route_lfd);
             }
-            bi_audio_route_unlock(route_lfd);
         }
 
         int shm_vol = -1;
@@ -1410,6 +1535,9 @@ int main(int argc, char **argv) {
         int muted = (access("/tmp/system/muted", F_OK) == 0) || (sys_vol <= 0);
 
         int card_changed = (!usbdsd_active && card_idx != last_card);
+        if (usbdsd_active || card_idx < 0 || (g_usb_mx.card_idx >= 0 && g_usb_mx.card_idx != card_idx)) {
+            usb_mx_close();
+        }
         int vol_sync_due = (eff_r != BI_ROUTE_BT) && (force_sync || sys_vol != last_vol || muted != last_muted || card_changed);
         if (card_changed || vol_sync_due) {
             if (eff_r != BI_ROUTE_BT) force_sync = 0;
@@ -1587,14 +1715,13 @@ int main(int argc, char **argv) {
             if (g_volkey_fd < 0 || in_vol_burst) poll_timeout = 60;
             else if (usbdsd_active)              poll_timeout = 250;
         }
-        if (pp_clicks > 0) {
-            int64_t rem = pp_deadline_ms - monotonic_ms();
-            if (rem < 0) rem = 0;
-            if (rem < poll_timeout) poll_timeout = (int)rem;
+        int64_t mc_rem = usb_mc_remaining_ms(&pp_mc, monotonic_ms());
+        if (mc_rem >= 0 && mc_rem < poll_timeout) {
+            poll_timeout = (int)mc_rem;
         }
 
         int pr = poll(fds, nfds, poll_timeout);
-        if (pr == 0 && poll_timeout <= 60 && pp_clicks == 0 && !force_sync && !state_dirty) {
+        if (pr == 0 && poll_timeout <= 60 && pp_mc.clicks == 0 && !force_sync && !state_dirty) {
             /*
              * The 60 ms tick exists only to mirror keymon's shared-memory volume onto the DAC.
              * Rescanning cards, locking the route file and reading the mixer 16x per second was pure
@@ -1630,7 +1757,12 @@ int main(int argc, char **argv) {
                     ssize_t off = 0;
                     while (off < n) {
                         struct inotify_event *ie = (struct inotify_event *)(ibuf + off);
-                        if (ie->wd == wd_tmp && ie->len > 0) {
+                        if (ie->mask & IN_Q_OVERFLOW) {
+                            log_msg("WARN: inotify queue overflow, forcing full resync");
+                            force_sync = 1;
+                            relevant_tmp = 1;
+                            need_hid_rescan = 1;
+                        } else if (ie->wd == wd_tmp && ie->len > 0) {
                             if (strcmp(ie->name, HP_BAL_RELOAD_NAME) == 0) {
                                 unlink(HP_BAL_RELOAD);
                                 hp_bal_load();
@@ -1668,21 +1800,23 @@ int main(int argc, char **argv) {
             if (cmd_slot >= 0 && (fds[cmd_slot].revents & POLLIN)) {
                 other_events = 1;
                 char cbuf[512];
-                ssize_t nr = read(g_cmd_rd, cbuf, sizeof(cbuf) - 1);
-                if (nr > 0) {
-                    cbuf[nr] = '\0';
-                    char *saveptr = NULL;
-                    int cmd_changed = 0;
-                    for (char *tok = strtok_r(cbuf, "\n", &saveptr); tok; tok = strtok_r(NULL, "\n", &saveptr)) {
-                        if (handle_usbaudio_cmd(tok, &cfg, &st)) cmd_changed = 1;
+                UsbCmdCtx cctx = { &cfg, &st, 0 };
+                for (;;) {
+                    ssize_t nr = read(g_cmd_rd, cbuf, sizeof(cbuf));
+                    if (nr > 0) {
+                        usb_linebuf_feed(&g_cmd_lb, cbuf, (size_t)nr, on_usbaudio_cmd_line, &cctx);
+                    } else if (nr < 0 && errno == EINTR) {
+                        continue;
+                    } else {
+                        break;
                     }
-                    if (cmd_changed) {
-                        st.builtin_card_idx = find_builtin_card_index();
-                        st.hp_plugged = g_hp_plugged;
-                        refresh_state_hid_info(&st);
-                        write_state_json(&st);
-                        state_dirty = 0;
-                    }
+                }
+                if (cctx.changed) {
+                    st.builtin_card_idx = find_builtin_card_index();
+                    st.hp_plugged = g_hp_plugged;
+                    refresh_state_hid_info(&st);
+                    write_state_json(&st);
+                    state_dirty = 0;
                 }
             }
 
@@ -1749,8 +1883,7 @@ int main(int argc, char **argv) {
                 if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
                     other_events = 1;
                     hid_close_slot(i);
-                    pp_clicks = 0;
-                    pp_deadline_ms = 0;
+                    usb_mc_reset(&pp_mc);
                     state_dirty = 1;
                     continue;
                 }
@@ -1800,15 +1933,9 @@ int main(int argc, char **argv) {
                             force_sync = 1;
                             state_dirty = 1;
                         } else if (code == KEY_PLAYPAUSE && val == 1) {
-                            pp_clicks++;
-                            snprintf(pp_dev, sizeof(pp_dev), "%s", g_hids[i].dev_name);
-                            if (pp_clicks >= 3) {
-                                fire_media_action("prev", "3x PLAY/PAUSE (PREV)", "DAC: 上一曲", pp_dev, &st);
-                                pp_clicks = 0;
-                                pp_deadline_ms = 0;
+                            if (usb_mc_press(&pp_mc, monotonic_ms(), g_hids[i].dev_name) == USB_MC_PREV) {
+                                fire_media_action("prev", "3x PLAY/PAUSE (PREV)", "DAC: 上一曲", pp_mc.dev, &st);
                                 state_dirty = 1;
-                            } else {
-                                pp_deadline_ms = monotonic_ms() + k_multiclick_ms;
                             }
                         } else if ((code == KEY_PLAY || code == KEY_PAUSE ||
                                     code == KEY_STOPCD || code == KEY_NEXTSONG || code == KEY_PREVIOUSSONG) &&
@@ -1836,30 +1963,30 @@ int main(int argc, char **argv) {
                 }
                 if (nr == 0 || (nr < 0 && errno != EAGAIN && errno != EINTR)) {
                     hid_close_slot(i);
-                    pp_clicks = 0;
-                    pp_deadline_ms = 0;
+                    usb_mc_reset(&pp_mc);
                     state_dirty = 1;
                 }
             }
             if (!other_events && !relevant_tmp && !need_hid_rescan &&
-                !force_sync && !state_dirty && pp_clicks == 0) {
+                !force_sync && !state_dirty && pp_mc.clicks == 0) {
                 skip_refresh = 1;
             }
         }
 
         /* Flush pending KEY_PLAYPAUSE multi-click once window expires */
-        if (pp_clicks > 0 && monotonic_ms() >= pp_deadline_ms) {
-            if (pp_clicks == 1) {
-                fire_media_action("toggle", "1x PLAY/PAUSE", "DAC: 播放 / 暂停", pp_dev, &st);
-            } else {
-                fire_media_action("next", "2x PLAY/PAUSE (NEXT)", "DAC: 下一曲", pp_dev, &st);
+        {
+            UsbMultiClickAction mca = usb_mc_poll(&pp_mc, monotonic_ms());
+            if (mca == USB_MC_TOGGLE) {
+                fire_media_action("toggle", "1x PLAY/PAUSE", "DAC: 播放 / 暂停", pp_mc.dev, &st);
+                state_dirty = 1;
+            } else if (mca == USB_MC_NEXT) {
+                fire_media_action("next", "2x PLAY/PAUSE (NEXT)", "DAC: 下一曲", pp_mc.dev, &st);
+                state_dirty = 1;
             }
-            pp_clicks = 0;
-            pp_deadline_ms = 0;
-            state_dirty = 1;
         }
     }
 
+    usb_mx_close();
     cmd_fifo_close();
     volkey_close();
     jack_close();
@@ -1869,5 +1996,6 @@ int main(int argc, char **argv) {
     if (inotify_fd >= 0) close(inotify_fd);
     unlink(USBEQ_DAEMON_PID);
     log_msg("usbaudio_daemon stopped");
+    log_close();
     return 0;
 }

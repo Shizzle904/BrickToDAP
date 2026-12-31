@@ -12,6 +12,7 @@ CFLAGS := $(BASE_CFLAGS) \
 	-I$(MOD_DIR)/src/pages/equalizer \
 	-I$(MOD_DIR)/src/pages/bluetooth \
 	-I$(MOD_DIR)/src/pages/power \
+	-I$(MOD_DIR)/src/pages/maint \
 	-I$(ROOT_DIR)/daemons/btaudio/src \
 	-I$(ROOT_DIR)/libs/brick_platform/include \
 	-I$(ROOT_DIR)/libs/brick_ui/include \
@@ -25,6 +26,11 @@ UI_LIBS := $(OUT_DIR)/lib/libbrick_ui.a \
 
 SRCS := \
 	$(MOD_DIR)/src/main.c \
+	$(MOD_DIR)/src/storage.c \
+	$(MOD_DIR)/src/diag.c \
+	$(MOD_DIR)/src/nav.c \
+	$(MOD_DIR)/src/bootboost_ctl.c \
+	$(MOD_DIR)/src/pages/maint/page_maint.c \
 	$(MOD_DIR)/src/pages/system/page_system.c \
 	$(MOD_DIR)/src/pages/system/wifi_mgr.c \
 	$(MOD_DIR)/src/pages/tailscale/page_tailscale.c \
@@ -69,7 +75,8 @@ package: $(SET_BIN)
 	@cp $(MOD_DIR)/pkg/launch.sh $(DIST_DIR)/launch.sh
 	@cp $(MOD_DIR)/pkg/config.json $(DIST_DIR)/config.json
 	@cp $(MOD_DIR)/pkg/icon.png $(DIST_DIR)/icon.png
-	@chmod +x $(DIST_DIR)/settings_ui $(DIST_DIR)/launch.sh
+	@cp $(MOD_DIR)/pkg/bootboost.sh $(DIST_DIR)/bootboost.sh
+	@chmod +x $(DIST_DIR)/settings_ui $(DIST_DIR)/launch.sh $(DIST_DIR)/bootboost.sh
 	@echo "[PKG] Staged $(DIST_DIR)"
 
 clean:

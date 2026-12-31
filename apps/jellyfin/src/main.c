@@ -5,6 +5,7 @@
 #include "brick_ipc.h"
 #include "jellyfin.h"
 #include "vplayer.h"
+#include "cedar_dec.h"
 #include "shader.h"
 #include "download.h"
 #include "cache_mgr.h"
@@ -797,6 +798,7 @@ static int    g_detail_row       = 0;
 static JfItem   g_play_item;
 static int      g_play_audio_idx   = -1;
 static int      g_play_sub_idx     = -1;
+static int      g_play_force_sw    = 0;
 static int      g_play_quality     = JF_QUAL_540P;
 static int      g_play_is_local    = 0;
 static int      g_play_from_eps    = 0;
@@ -848,6 +850,7 @@ typedef enum {
     MI_SCALE,
     MI_SHADER,
     MI_DL_MODE,
+    MI_HW_DECODE,
     MI_AV_DELAY,
     MI_THEME,
     MI_LANG,
@@ -1216,7 +1219,10 @@ typedef enum {
     JF_JOB_TAB,
     JF_JOB_FOLDER,
     JF_JOB_SERIES,
-    JF_JOB_EPISODES
+    JF_JOB_EPISODES,
+    JF_JOB_DETAIL,
+    JF_JOB_QC_INIT,
+    JF_JOB_QC_POLL
 } JfApiJobKind;
 
 typedef struct {
@@ -1230,6 +1236,8 @@ typedef struct {
     char         search[128];
     char         series_id[48];
     char         season_id[48];
+    char         item_id[48];
+    char         qc_secret[128];
 } JfApiReq;
 
 static pthread_mutex_t g_api_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1248,6 +1256,11 @@ static JfItemList      g_api_res_items2 = {0};
 static JfLibrary       g_api_res_libs[JF_MAX_LIBS];
 static int             g_api_res_lib_cnt = 0;
 static JfSession       g_api_res_sess = {0};
+static JfItem          g_api_res_detail = {0};
+static char            g_api_res_qc_code[16] = "";
+static char            g_api_res_qc_secret[128] = "";
+static int             g_api_res_qc_fallback_login = 0;
+static int             g_api_res_qc_authed = 0;
 static int             g_api_res_rc = 0;
 static int             g_api_res_rc2 = 0;
 static char            g_api_res_err[128] = "";
@@ -1288,9 +1301,15 @@ static void *jf_api_worker(void *arg) {
         JfItemList items2 = {0};
         JfLibrary libs[JF_MAX_LIBS];
         JfSession login_sess = sess;
+        JfItem detail_item;
+        char qc_code[16] = "";
+        char qc_secret[128] = "";
+        int qc_fallback_login = 0;
+        int qc_authed = 0;
         int lib_cnt = 0;
         int rc = 0, rc2 = 0;
         char err[128] = "";
+        memset(&detail_item, 0, sizeof(detail_item));
 
         if (req.kind == JF_JOB_AUTO_LOGIN) {
             if (!cfg.server[0]) {
@@ -1313,6 +1332,30 @@ static void *jf_api_worker(void *arg) {
             } else {
                 snprintf(err, sizeof(err), "请使用 Quick Connect 授权或填写 config.ini");
                 rc = -1;
+            }
+        } else if (req.kind == JF_JOB_QC_INIT) {
+            if (jf_check_public_info(&cfg, &login_sess, err, sizeof(err)) < 0) {
+                rc = -1;
+            } else if (login_sess.quick_connect_enabled) {
+                if (jf_qc_initiate(&cfg, &login_sess, qc_code, sizeof(qc_code),
+                                   qc_secret, sizeof(qc_secret), err, sizeof(err)) < 0) {
+                    rc = -1;
+                }
+            } else {
+                qc_fallback_login = 1;
+            }
+        } else if (req.kind == JF_JOB_QC_POLL) {
+            int authed = 0;
+            int qrc = jf_qc_poll(&cfg, &login_sess, req.qc_secret, &authed, err, sizeof(err));
+            if (qrc < 0) {
+                rc = -1;
+            } else if (authed) {
+                if (jf_qc_authenticate(&cfg, &login_sess, req.qc_secret, err, sizeof(err)) == 0) {
+                    jf_save_session("session.ini", &login_sess);
+                    qc_authed = 1;
+                } else {
+                    rc = -1;
+                }
             }
         } else if (!online) {
             rc = -1;
@@ -1340,6 +1383,8 @@ static void *jf_api_worker(void *arg) {
             } else if (req.kind == JF_JOB_EPISODES) {
                 rc = jf_get_episodes(&cfg, &sess, req.series_id, req.season_id,
                                      &items, err, sizeof(err));
+            } else if (req.kind == JF_JOB_DETAIL) {
+                rc = jf_get_item_detail(&cfg, &sess, req.item_id, &detail_item, err, sizeof(err));
             }
         }
 
@@ -1350,9 +1395,16 @@ static void *jf_api_worker(void *arg) {
             g_api_res_req = req;
             g_api_res_items = items;
             g_api_res_items2 = items2;
-            if (req.kind == JF_JOB_AUTO_LOGIN) {
+            if (req.kind == JF_JOB_AUTO_LOGIN || req.kind == JF_JOB_QC_INIT || req.kind == JF_JOB_QC_POLL) {
                 g_api_res_sess = login_sess;
             }
+            if (req.kind == JF_JOB_DETAIL) {
+                g_api_res_detail = detail_item;
+            }
+            snprintf(g_api_res_qc_code, sizeof(g_api_res_qc_code), "%s", qc_code);
+            snprintf(g_api_res_qc_secret, sizeof(g_api_res_qc_secret), "%s", qc_secret);
+            g_api_res_qc_fallback_login = qc_fallback_login;
+            g_api_res_qc_authed = qc_authed;
             if (req.kind == JF_JOB_TAB && req.tab == TAB_LIBRARIES) {
                 memcpy(g_api_res_libs, libs, sizeof(g_api_res_libs));
                 g_api_res_lib_cnt = lib_cnt;
@@ -1493,6 +1545,7 @@ static void load_tab_data_ex(UiTab t, int force) {
 }
 
 static void enter_online_home(void);
+static void try_auto_login_async(int startup_fallback);
 
 static void load_tab_data(UiTab t) {
     load_tab_data_ex(t, 1);
@@ -1510,9 +1563,16 @@ static int jf_api_poll_results(void) {
     JfLibrary  libs[JF_MAX_LIBS];
     int        lib_cnt = g_api_res_lib_cnt;
     JfSession  login_sess = g_api_res_sess;
+    JfItem     detail_item = g_api_res_detail;
+    char       qc_code[16];
+    char       qc_secret[128];
+    int        qc_fallback_login = g_api_res_qc_fallback_login;
+    int        qc_authed = g_api_res_qc_authed;
     int        rc      = g_api_res_rc;
     int        rc2     = g_api_res_rc2;
     char       err[128];
+    snprintf(qc_code, sizeof(qc_code), "%s", g_api_res_qc_code);
+    snprintf(qc_secret, sizeof(qc_secret), "%s", g_api_res_qc_secret);
     snprintf(err, sizeof(err), "%s", g_api_res_err);
     memset(&g_api_res_items, 0, sizeof(g_api_res_items));
     memset(&g_api_res_items2, 0, sizeof(g_api_res_items2));
@@ -1671,6 +1731,55 @@ static int jf_api_poll_results(void) {
             g_ep_sel = 0;
             g_ep_scroll = 0;
         }
+    } else if (req.kind == JF_JOB_DETAIL) {
+        jf_item_list_free(&items);
+        jf_item_list_free(&items2);
+        if (rc == 0 && g_scr == SCR_DETAIL && detail_item.id[0] &&
+            strcmp(g_detail_item.id, detail_item.id) == 0) {
+            g_detail_item = detail_item;
+            g_detail_audio_pos = 0;
+            int def_a = jf_pick_default_audio(&g_detail_item);
+            for (int i = 0; i < g_detail_item.audio_count; i++) {
+                if (g_detail_item.audios[i].index == def_a) { g_detail_audio_pos = i; break; }
+            }
+            g_detail_sub_pos = -1;
+            int def_s = jf_pick_default_sub(&g_detail_item, g_cfg.sub_lang);
+            for (int i = 0; i < g_detail_item.sub_count; i++) {
+                if (g_detail_item.subs[i].index == def_s) { g_detail_sub_pos = i; break; }
+            }
+        }
+    } else if (req.kind == JF_JOB_QC_INIT) {
+        jf_item_list_free(&items);
+        jf_item_list_free(&items2);
+        if (rc < 0) {
+            snprintf(g_login_err, sizeof(g_login_err), "%s", err[0] ? err : "Quick Connect error");
+        } else if (qc_fallback_login) {
+            pthread_mutex_lock(&g_auth_mu);
+            g_sess = login_sess;
+            pthread_mutex_unlock(&g_auth_mu);
+            try_auto_login_async(0);
+        } else {
+            pthread_mutex_lock(&g_auth_mu);
+            g_sess = login_sess;
+            pthread_mutex_unlock(&g_auth_mu);
+            snprintf(g_qc_code, sizeof(g_qc_code), "%s", qc_code);
+            snprintf(g_qc_secret, sizeof(g_qc_secret), "%s", qc_secret);
+            g_qc_last_poll = bp_now_ms();
+        }
+    } else if (req.kind == JF_JOB_QC_POLL) {
+        jf_item_list_free(&items);
+        jf_item_list_free(&items2);
+        if (rc < 0) {
+            snprintf(g_login_err, sizeof(g_login_err), "%s", err[0] ? err : "Quick Connect error");
+            g_qc_code[0] = '\0';
+            g_qc_secret[0] = '\0';
+        } else if (qc_authed) {
+            pthread_mutex_lock(&g_auth_mu);
+            g_sess = login_sess;
+            pthread_mutex_unlock(&g_auth_mu);
+            enter_online_home();
+            show_toast_tone(bu_tr("Quick Connect 登录成功", "Quick Connect signed in"), BU_TOAST_OK);
+        }
     } else {
         jf_item_list_free(&items);
         jf_item_list_free(&items2);
@@ -1734,13 +1843,6 @@ static void try_auto_login_async(int startup_fallback) {
 
 static void load_detail_item(const JfItem *src, int from_eps, int ep_idx) {
     g_detail_item = *src;
-    if (g_online && src->audio_count == 0 && !src->overview[0]) {
-        JfItem full;
-        char err[128];
-        if (jf_get_item_detail(&g_cfg, &g_sess, src->id, &full, err, sizeof(err)) == 0) {
-            g_detail_item = full;
-        }
-    }
     g_detail_audio_pos = 0;
     int def_a = jf_pick_default_audio(&g_detail_item);
     for (int i = 0; i < g_detail_item.audio_count; i++) {
@@ -1755,6 +1857,13 @@ static void load_detail_item(const JfItem *src, int from_eps, int ep_idx) {
     g_detail_row = 0;
     g_play_from_eps = from_eps;
     g_play_ep_idx = ep_idx;
+    if (g_online && src->audio_count == 0 && !src->overview[0] && src->id[0]) {
+        JfApiReq r;
+        memset(&r, 0, sizeof(r));
+        r.kind = JF_JOB_DETAIL;
+        snprintf(r.item_id, sizeof(r.item_id), "%s", src->id);
+        jf_api_post_req(&r);
+    }
 }
 
 static void open_detail_for(const JfItem *src, int from_eps, int ep_idx) {
@@ -1867,8 +1976,49 @@ static int start_video_at(double pos_sec) {
 
     (void)bi_player_preempt_others(BI_PLAYER_NONE);
 
-    if (vplayer_start(source, is_http, client_seek,
-                      dw, dh, fps, exact_scale, actual_start, seek_sec, g_play_item.duration_sec) < 0) {
+    VPlayerStartParams vp_params;
+    memset(&vp_params, 0, sizeof(vp_params));
+    vp_params.audio_map_idx = -1;
+    if (new_is_local || g_play_quality == JF_QUAL_DIRECT) {
+        for (int i = 0; i < g_play_item.audio_count; i++) {
+            if (g_play_item.audios[i].index == g_play_audio_idx) {
+                vp_params.audio_map_idx = i;
+                break;
+            }
+        }
+    }
+    int use_hw_selected = 0;
+    if (!g_play_force_sw && !g_app_cfg.hw_decode) {
+        int is_hls = (!new_is_local && g_play_quality != JF_QUAL_DIRECT);
+        CedarVideoMeta meta = {
+            .codec = g_play_item.video_codec,
+            .profile = g_play_item.video_profile,
+            .pix_fmt = g_play_item.video_pix_fmt,
+            .video_range = g_play_item.video_range,
+            .bit_depth = g_play_item.video_bit_depth,
+            .width = is_hls ? dw : (g_play_item.video_w > 0 ? g_play_item.video_w : dw),
+            .height = is_hls ? dh : (g_play_item.video_h > 0 ? g_play_item.video_h : dh)
+        };
+        CedarPolicy pol;
+        cedar_select_policy(&meta, is_hls, g_app_cfg.hw_decode, cedar_hw_available(), &pol);
+        fprintf(stderr, "[jellyfin] dec policy: use_hw=%d codec=%d sd=%d (%s)\n",
+                pol.use_hw, pol.codec_id, pol.scale_ratio, pol.reason);
+        if (pol.use_hw) {
+            use_hw_selected = 1;
+            vp_params.hw_codec = pol.codec_id;
+            vp_params.src_w = meta.width;
+            vp_params.src_h = meta.height;
+            vp_params.scale_ratio = pol.scale_ratio;
+            int rf = (int)(g_play_item.video_fps + 0.5);
+            if (rf >= 10 && rf <= 60) {
+                fps = rf;
+            }
+        }
+    }
+
+    if (vplayer_start_ex(source, is_http, client_seek,
+                         dw, dh, fps, exact_scale, actual_start, seek_sec,
+                         g_play_item.duration_sec, &vp_params) < 0) {
         if (new_hls[0]) remove(new_hls);
         if (new_psid[0]) stop_encoding_async(new_psid);
         if (!old_is_local && old_psid[0]) stop_encoding_async(old_psid);
@@ -1893,12 +2043,31 @@ static int start_video_at(double pos_sec) {
     g_next_countdown = 0;
     close_all_menus();
     if (g_scr != SCR_PLAYER) nav_push(SCR_PLAYER);
+    if (!new_is_local && g_play_quality == JF_QUAL_DIRECT) {
+        char warn[160];
+        if (!use_hw_selected && g_play_item.video_w >= 1280) {
+            snprintf(warn, sizeof(warn),
+                     bu_tr("原画(%s %dbit)无硬解，建议切 720p 转码",
+                           "DirectPlay (%s %dbit) has no HW decode; try 720p"),
+                     g_play_item.video_codec[0] ? g_play_item.video_codec : "SW",
+                     g_play_item.video_bit_depth > 0 ? g_play_item.video_bit_depth : 8);
+            show_toast_tone(warn, BU_TOAST_WARN);
+        } else if (g_play_item.bitrate > 22000000) {
+            int mbps = (g_play_item.bitrate + 500000) / 1000000;
+            snprintf(warn, sizeof(warn),
+                     bu_tr("原画码率 %dM 超出 2.4G Wi-Fi，建议切 720p 转码",
+                           "DirectPlay %d Mbps exceeds 2.4G Wi-Fi; try 720p"),
+                     mbps);
+            show_toast_tone(warn, BU_TOAST_WARN);
+        }
+    }
     report_async("start", &g_play_item, actual_start, 0, g_play_quality == JF_QUAL_DIRECT, g_play_session_id);
     return 0;
 }
 
 static int launch_detail_playback(void) {
     g_play_item = g_detail_item;
+    g_play_force_sw = 0;
     g_play_audio_idx = (g_detail_audio_pos >= 0 && g_detail_audio_pos < g_detail_item.audio_count)
                        ? g_detail_item.audios[g_detail_audio_pos].index : -1;
     g_play_sub_idx = (g_detail_sub_pos >= 0 && g_detail_sub_pos < g_detail_item.sub_count)
@@ -2313,6 +2482,10 @@ static void open_global_menu(void) {
     bu_menu_add_choice(&g_menu, MI_DL_MODE, 0, bu_tr("下载模式", "Download Mode"),
                        dl_opts, 2, g_cfg.download_mode == JF_DL_DIRECT ? 1 : 0);
 
+    const char *hw_opts[2] = { bu_tr("自动 (Cedar)", "Auto (Cedar)"), bu_tr("仅软解", "SW Only") };
+    bu_menu_add_choice(&g_menu, MI_HW_DECODE, 0, bu_tr("硬件解码", "HW Decode"),
+                       hw_opts, 2, g_app_cfg.hw_decode == 1 ? 1 : 0);
+
     char avd[32];
     fmt_av_delay(vplayer_get_audio_delay_ms(), avd, sizeof(avd));
     bu_menu_add_item(&g_menu, MI_AV_DELAY, 0, bu_tr("音画同步延迟", "A/V Sync Delay"), avd);
@@ -2387,6 +2560,10 @@ static void open_player_menu(void) {
     fmt_av_delay(vplayer_get_audio_delay_ms(), avd, sizeof(avd));
     bu_menu_add_item(&g_menu, MI_AV_DELAY, 0, bu_tr("音画同步延迟", "A/V Sync Delay"), avd);
 
+    const char *hw_opts_p[2] = { bu_tr("自动 (Cedar)", "Auto (Cedar)"), bu_tr("仅软解", "SW Only") };
+    bu_menu_add_choice(&g_menu, MI_HW_DECODE, 0, bu_tr("硬件解码", "HW Decode"),
+                       hw_opts_p, 2, g_app_cfg.hw_decode == 1 ? 1 : 0);
+
     bu_menu_add_item(&g_menu, MI_EXIT_APP, 0, bu_tr("退出 Jellyfin", "Exit Jellyfin"), "");
 
     bu_menu_add_item(&g_menu, MI_ROUTE_SUB, 1, bu_tr("音频路由 / DAC", "Audio Route / DAC"),
@@ -2434,6 +2611,13 @@ static void handle_menu_activated(int id) {
                                   ? JF_DL_DIRECT : JF_DL_TRANSCODE;
             pthread_mutex_unlock(&g_auth_mu);
             settings_save();
+            break;
+        case MI_HW_DECODE:
+            g_app_cfg.hw_decode = (bu_menu_get_item_choice(&g_menu, MI_HW_DECODE) == 1) ? 1 : 0;
+            settings_save();
+            show_toast(g_app_cfg.hw_decode
+                       ? bu_tr("已切换为仅软解 (下次起播/续播生效)", "SW decode only (next start)")
+                       : bu_tr("已开启 Cedar 硬解自动加速", "Cedar HW decode enabled"));
             break;
         case MI_AV_DELAY:
             step_av_delay(-1);
@@ -2955,6 +3139,9 @@ static void render_login(void) {
         if (g_login_err[0]) {
             bu_draw_text_wrap(BU_FONT_XS, g_login_err, 160, py + 72, 704, 48,
                               BU_ALIGN_CENTER, COL_ERR);
+        } else if (g_api_busy && (g_ui_busy_kind == JF_JOB_AUTO_LOGIN || g_ui_busy_kind == JF_JOB_QC_INIT)) {
+            jf_text_box(BU_FONT_XS, bu_tr("正在连接服务器...", "Connecting to server..."),
+                        160, py + 76, 704, 32, BU_ALIGN_CENTER, COL_ACCENT);
         } else {
             jf_text_box(BU_FONT_XS, bu_tr("选择操作或使用虚拟键盘配置服务器凭据",
                                           "Select an action or edit server credentials"),
@@ -3537,11 +3724,12 @@ static void render_player(void) {
         int title_x = jf_osd_mark();
         jf_text_box(BU_FONT_S, top, title_x, 0, 744 - title_x, 54, BU_ALIGN_LEFT, COL_WHITE);
 
-        char tag[64];
-        snprintf(tag, sizeof(tag), "%s · %s",
+        char tag[96];
+        snprintf(tag, sizeof(tag), "%s · [%s] · %s",
                  route_short_label(),
+                 vp.dec_label[0] ? vp.dec_label : "SW",
                  g_play_is_local ? bu_tr("本地", "Local") : jf_quality_label(g_play_quality));
-        jf_text_box(BU_FONT_XS, tag, WIN_W - 260, 0, 236, 54, BU_ALIGN_RIGHT, COL_ACCENT);
+        jf_text_box(BU_FONT_XS, tag, WIN_W - 320, 0, 296, 54, BU_ALIGN_RIGHT, COL_ACCENT);
 
         bu_fill_rect(0, WIN_H - 96, WIN_W, 96, osd_bg);
         double cur = g_seek_pending ? g_seek_target : vp.position_sec;
@@ -3760,6 +3948,8 @@ int main(void) {
     int needs_redraw = 1;
     int running = 1;
     int do_poweroff = 0;
+    uint32_t last_present_ms = 0;
+    uint32_t last_present_dur = 16;
 
     while (running && !g_sig_quit && !g_want_quit) {
         now = bp_now_ms();
@@ -3848,34 +4038,16 @@ int main(void) {
             last_dl_poll = now;
         }
 
-        /* Quick Connect polling */
-        if (g_scr == SCR_LOGIN && g_qc_secret[0] && (int32_t)(now - g_qc_last_poll) >= 2000) {
+        /* Quick Connect polling (async via jf_api_worker) */
+        if (g_scr == SCR_LOGIN && g_qc_secret[0] && !g_api_busy &&
+            (int32_t)(now - g_qc_last_poll) >= 2000) {
             g_qc_last_poll = now;
             needs_redraw = 1;
-            int authed = 0;
-            char err[128];
-            JfConfig cfg;
-            JfSession sess;
-            auth_snapshot(&cfg, &sess, NULL);
-            int qrc = jf_qc_poll(&cfg, &sess, g_qc_secret, &authed, err, sizeof(err));
-            if (qrc < 0) {
-                snprintf(g_login_err, sizeof(g_login_err), "%s", err[0] ? err : "Quick Connect error");
-                g_qc_code[0] = '\0';
-                g_qc_secret[0] = '\0';
-            } else if (authed) {
-                if (jf_qc_authenticate(&cfg, &sess, g_qc_secret, err, sizeof(err)) == 0) {
-                    pthread_mutex_lock(&g_auth_mu);
-                    g_sess = sess;
-                    pthread_mutex_unlock(&g_auth_mu);
-                    jf_save_session("session.ini", &sess);
-                    enter_online_home();
-                    show_toast_tone(bu_tr("Quick Connect 登录成功", "Quick Connect signed in"), BU_TOAST_OK);
-                } else {
-                    snprintf(g_login_err, sizeof(g_login_err), "%s", err);
-                    g_qc_code[0] = '\0';
-                    g_qc_secret[0] = '\0';
-                }
-            }
+            JfApiReq r;
+            memset(&r, 0, sizeof(r));
+            r.kind = JF_JOB_QC_POLL;
+            snprintf(r.qc_secret, sizeof(r.qc_secret), "%s", g_qc_secret);
+            jf_api_post_req(&r);
         }
 
         /* Player periodic updates: seek debounce, progress reporting, natural EOF */
@@ -3890,6 +4062,12 @@ int main(void) {
             }
             VPlayerState vp;
             vplayer_get_state(&vp);
+            if (vplayer_take_hw_fallback() && !g_play_force_sw) {
+                g_play_force_sw = 1;
+                show_toast(bu_tr("硬解不支持该视频，已自动切换软解", "HW decode unsupported, falling back to SW"));
+                start_video_at(vp.position_sec > 0.5 ? vp.position_sec : g_play_base_sec);
+                vplayer_get_state(&vp);
+            }
             if (vp.active && !vp.paused && (int32_t)(now - g_last_rep_tick) >= 15000) {
                 g_last_rep_tick = now;
                 report_async("progress", &g_play_item, vp.position_sec, 0,
@@ -3926,10 +4104,17 @@ int main(void) {
         } else if (g_scr == SCR_PLAYER && bp_dim_is_active() && !g_menu.open) {
             wait_ms = 80; /* same cadence as screen-off: frames are only consumed, not drawn */
         } else if (g_scr == SCR_PLAYER) {
-            /* Paused picture is static: no need to re-present it 80 times per second */
+            /* Paused picture is static; active playback lets SDL_RenderPresent(VSYNC) pace cleanly */
             VPlayerState vp_idle;
             vplayer_get_state(&vp_idle);
-            wait_ms = (vp_idle.active && vp_idle.paused && !g_seek_pending && !g_menu.open) ? 50 : 12;
+            if (vp_idle.active && vp_idle.paused && !g_seek_pending && !g_menu.open) {
+                wait_ms = 50;
+            } else if (last_present_dur >= 8u) {
+                wait_ms = 0;
+            } else {
+                int rem = 16 - (int)(now - last_present_ms);
+                wait_ms = (rem > 0) ? rem : 0;
+            }
         } else {
             /* Buttons wake bu_loop_wait() immediately, so an idle list may sleep longer */
             int moving = held_dir >= 0 || needs_redraw || g_menu.open || g_modal.open || g_kbd.open ||
@@ -3939,6 +4124,16 @@ int main(void) {
         int nev = bu_loop_wait(wait_ms, evs, 32, &dirty);
         if (dirty) needs_redraw = 1;
         now = bp_now_ms();
+        {
+            static BpEcoMode s_eco = BP_ECO_OFF;
+            static uint32_t s_eco_ms = 0;
+            if (!s_eco_ms || (uint32_t)(now - s_eco_ms) >= 1000u) {
+                s_eco_ms = now ? now : 1u;
+                current_power_modes(NULL, &s_eco);
+            }
+            if (bp_led_screen_follow("jellyfin", 30, s_eco != BP_ECO_OFF))
+                bp_led_claim_owner("jellyfin", 30);
+        }
 
         /* ffmpeg keeps decoding the picture behind a dark panel: screen-off eco must not starve it */
         int floor_khz = 0;
@@ -4226,6 +4421,7 @@ int main(void) {
             if (g_scr == SCR_LOGIN) {
                 if (g_qc_secret[0]) {
                     if (btn == BP_BTN_B) {
+                        jf_api_cancel_pending();
                         g_qc_code[0] = '\0';
                         g_qc_secret[0] = '\0';
                         g_login_err[0] = '\0';
@@ -4235,6 +4431,7 @@ int main(void) {
                 } else if (btn == BP_BTN_DOWN && g_login_row < 5) {
                     g_login_row++;
                 } else if ((btn == BP_BTN_L1 || btn == BP_BTN_R1) && g_cfg.server_count > 1) {
+                    jf_api_cancel_pending();
                     pthread_mutex_lock(&g_auth_mu);
                     jf_config_cycle_server(&g_cfg, btn == BP_BTN_L1 ? -1 : 1);
                     JfConfig cfg = g_cfg;
@@ -4242,6 +4439,7 @@ int main(void) {
                     jf_save_config("config.ini", &cfg);
                     try_auto_login_async(0);
                 } else if (g_login_row == 2 && (btn == BP_BTN_LEFT || btn == BP_BTN_RIGHT) && g_cfg.server_count > 1) {
+                    jf_api_cancel_pending();
                     pthread_mutex_lock(&g_auth_mu);
                     jf_config_cycle_server(&g_cfg, btn == BP_BTN_LEFT ? -1 : 1);
                     JfConfig cfg = g_cfg;
@@ -4250,27 +4448,21 @@ int main(void) {
                     show_toast(cfg.server);
                 } else if (btn == BP_BTN_A) {
                     if (g_login_row == 0) {
-                        char err[128];
-                        JfConfig cfg;
-                        JfSession sess;
-                        auth_snapshot(&cfg, &sess, NULL);
-                        if (jf_check_public_info(&cfg, &sess, err, sizeof(err)) < 0) {
-                            snprintf(g_login_err, sizeof(g_login_err), "%s", err);
-                        } else if (sess.quick_connect_enabled) {
-                            pthread_mutex_lock(&g_auth_mu);
-                            g_sess = sess;
-                            pthread_mutex_unlock(&g_auth_mu);
-                            if (jf_qc_initiate(&cfg, &sess, g_qc_code, sizeof(g_qc_code),
-                                               g_qc_secret, sizeof(g_qc_secret), err, sizeof(err)) < 0) {
-                                snprintf(g_login_err, sizeof(g_login_err), "%s", err);
-                            } else {
-                                g_qc_last_poll = now;
-                            }
+                        if (g_api_busy && (g_ui_busy_kind == JF_JOB_AUTO_LOGIN || g_ui_busy_kind == JF_JOB_QC_INIT)) {
+                            show_toast(bu_tr("正在连接，请稍候...", "Connecting, please wait..."));
+                        } else {
+                            g_login_err[0] = '\0';
+                            JfApiReq r;
+                            memset(&r, 0, sizeof(r));
+                            r.kind = JF_JOB_QC_INIT;
+                            jf_api_post_req(&r);
+                        }
+                    } else if (g_login_row == 1) {
+                        if (g_api_busy && (g_ui_busy_kind == JF_JOB_AUTO_LOGIN || g_ui_busy_kind == JF_JOB_QC_INIT)) {
+                            show_toast(bu_tr("正在连接，请稍候...", "Connecting, please wait..."));
                         } else {
                             try_auto_login_async(0);
                         }
-                    } else if (g_login_row == 1) {
-                        try_auto_login_async(0);
                     } else if (g_login_row == 2) {
                         g_kbd_target = KBD_LOGIN_SERVER;
                         bu_kbd_init(&g_kbd, bu_tr("服务器地址 (http://...)", "Server URL"),
@@ -4675,7 +4867,11 @@ int main(void) {
         if (g_modal.open) bu_modal_render(&g_modal, now);
         bu_toast_render(now);
 
+        uint32_t pt0 = bp_now_ms();
         bu_gfx_present();
+        uint32_t pt1 = bp_now_ms();
+        last_present_dur = pt1 - pt0;
+        last_present_ms = pt1;
     }
 
     if (!do_poweroff) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);

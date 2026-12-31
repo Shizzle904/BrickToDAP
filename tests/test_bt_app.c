@@ -61,6 +61,7 @@ void bp_shutdown(void) {}
 void bp_keep_awake_acquire(const char *t) { (void)t; }
 void bp_keep_awake_release(const char *t) { (void)t; }
 int  bp_is_screen_off(void) { return 0; }
+int  bp_led_screen_follow(const char *owner, int prio, int dark) { (void)owner; (void)prio; (void)dark; return 0; }
 int  bp_dim_is_active(void) { return 0; }
 int  bp_input_is_hold_active(void) { return 0; }
 void bp_input_set_qk_suppress(unsigned int mask) { qk_suppress_mask = mask; }

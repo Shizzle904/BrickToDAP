@@ -95,6 +95,12 @@ typedef struct {
     int  video_w;
     int  video_h;
     double video_dar;
+    char video_codec[24];
+    char video_profile[32];
+    char video_pix_fmt[24];
+    char video_range[24];
+    int  video_bit_depth;
+    double video_fps;
     int  audio_count;
     JfStreamInfo audios[JF_MAX_STREAMS];
     int  sub_count;
@@ -114,6 +120,7 @@ typedef struct {
     int  scale_mode;     /* 0=fit, 1=fill, 2=stretch */
     int  audio_delay_ms; /* -300 .. 0 ms, step 25 */
     int  theme_override; /* 0=system, 1=dark */
+    int  hw_decode;      /* 0=auto (Cedar HW), 1=sw_only */
     char shader[128];
 } JfAppSettings;
 

@@ -841,6 +841,15 @@ void engine_set_pause(int p) {
     engine_apply_pause();
 }
 
+void engine_pause_silent(void) {
+    pthread_mutex_lock(&g_eng.mu);
+    g_eng.paused = 1;
+    g_eng.fade.g = 0.0f;
+    dsp_clear_vu();
+    pthread_mutex_unlock(&g_eng.mu);
+    engine_apply_pause();
+}
+
 void engine_toggle_pause(void) {
     pthread_mutex_lock(&g_eng.mu);
     int p = !g_eng.paused;

@@ -7,6 +7,7 @@ MOD_DIR  := $(ROOT_DIR)/apps/kikoeru
 
 CFLAGS := $(BASE_CFLAGS) \
 	-I$(MOD_DIR)/src \
+	-I$(ROOT_DIR)/libs/brick_http \
 	-I$(ROOT_DIR)/libs/brick_platform/include \
 	-I$(ROOT_DIR)/libs/brick_ui/include \
 	-I$(ROOT_DIR)/libs/brick_audio/include \
@@ -32,12 +33,11 @@ SRCS := \
 	$(MOD_DIR)/src/sound.c \
 	$(MOD_DIR)/src/snd_ovr.c \
 	$(MOD_DIR)/src/audio_ipc.c \
-	$(MOD_DIR)/src/http.c \
 	$(MOD_DIR)/src/kikoeru.c \
 	$(MOD_DIR)/src/engine.c \
 	$(MOD_DIR)/src/download.c
 
-OBJS := $(patsubst $(MOD_DIR)/src/%.c,$(OBJ_DIR)/%.o,$(SRCS))
+OBJS := $(patsubst $(MOD_DIR)/src/%.c,$(OBJ_DIR)/%.o,$(SRCS)) $(OBJ_DIR)/http.o
 
 LIB_DEPS := \
 	$(OUT_DIR)/lib/libbrick_audio.a \
@@ -56,6 +56,10 @@ $(APP_BIN): $(OBJS) $(LIB_DEPS)
 	@echo "[ELF] Built $@"
 
 $(OBJ_DIR)/%.o: $(MOD_DIR)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/http.o: $(ROOT_DIR)/libs/brick_http/http.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

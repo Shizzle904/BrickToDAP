@@ -29,6 +29,7 @@ extern "C" {
 
 void        bi_set_runtime_dir(const char *dir); /* Default "/tmp"; tests may override */
 const char *bi_get_runtime_dir(void);
+uint64_t    bi_now_ms_monotonic(void);
 
 typedef enum {
     BI_ASSET_FONT_PRIMARY = 0, /* $BRICK_FONT_DIR/font.otf -> /mnt/SDCARD/System/fonts/font.otf -> /usr/trimui/res/full.ttf */
@@ -194,6 +195,8 @@ typedef struct {
     int  sample_rate;
     int  vol_pct;
     int  soft_volume;
+    int  delay_tenth_ms; /* BlueALSA A2DP delay in 0.1 ms units (0 if unknown) */
+    int  bat_pct;       /* -1 = unavailable, 0..100 = headset battery percentage */
     BiBtPairedDev paired[BI_BT_MAX_PAIRED];
     int  paired_count;
 } BiBtState;

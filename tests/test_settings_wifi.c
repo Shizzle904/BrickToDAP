@@ -48,7 +48,12 @@ void bu_draw_pill(int x, int y, int w, int h, BuColor bg, BuColor border,
     if (text && text[0]) bu_draw_text_vcenter(font, text, x + 8, y, h, w - 16, BU_ALIGN_CENTER, text_col);
 }
 
-void bu_modal_open(BuModal *m, BuModalKind kind, const char *title, const char *body,
+int bu_text_width(BuFontSlot slot, const char *utf8) {
+    (void)slot;
+    return utf8 ? (int)strlen(utf8) * 10 : 0;
+}
+
+void bu_modal_open(BuModal *m,BuModalKind kind, const char *title, const char *body,
                    const char *primary_label, const char *secondary_label) {
     memset(m, 0, sizeof(*m));
     m->open = 1;
@@ -92,6 +97,8 @@ void bu_kbd_init(BuKeyboard *kbd, const char *title, const char *initial,
     kbd->open = 1;
     snprintf(kbd->title, sizeof(kbd->title), "%s", title ? title : "");
     if (initial && initial[0]) snprintf(kbd->buf, sizeof(kbd->buf), "%s", initial);
+    kbd->len = (int)strlen(kbd->buf);
+    kbd->cursor_pos = kbd->len;
     kbd->max_len = max_len;
     kbd->mask_input = mask_input;
 }
@@ -154,6 +161,8 @@ static void reset_calls(void) {
     g_forget_id = -99;
 }
 
+int bp_led_config_load(const char *path, BpLedConfig *c) { (void)path; memset(c, 0, sizeof(*c)); return 0; }
+
 int main(void) {
     ui_theme_init();
     memset(&mock_snap, 0, sizeof(mock_snap));
@@ -191,7 +200,7 @@ int main(void) {
 
     pg_init();
     pg_on_enter();
-    key(BP_BTN_SELECT);
+    pg_set_view(SYS_VIEW_WIFI);
     assert(g_sys.sub_tab == SYS_SUB_NET);
 
     /* 1. Status card shows SSID, IP and dBm */

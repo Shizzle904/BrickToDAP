@@ -74,6 +74,7 @@ void bt_settings_default(BtSettings *s) {
     s->sbc_quality     = SBC_QUAL_XQPLUS;
     s->aac_afterburner = 1;
     s->a2dp_volume     = 1; /* Native AVRCP 1.6 hardware absolute volume (unlocked by BlueZ 5.54 hook) */
+    s->hfp_battery     = 0; /* Opt-in experimental HFP battery reporting */
     s->silence_printk  = 1;
     s->cpu_floor_mhz   = 600;
 }
@@ -162,6 +163,7 @@ int bt_settings_load(const char *path, BtSettings *s) {
     if (s->sbc_quality < 0 || s->sbc_quality >= SBC_QUAL_COUNT) s->sbc_quality = SBC_QUAL_XQPLUS;
     s->aac_afterburner = jget_bool(root, "aac_afterburner", s->aac_afterburner);
     s->a2dp_volume     = jget_bool(root, "a2dp_volume", s->a2dp_volume);
+    s->hfp_battery     = jget_bool(root, "hfp_battery", s->hfp_battery);
     s->silence_printk  = jget_bool(root, "silence_printk", s->silence_printk);
     s->cpu_floor_mhz   = jget_int(root, "cpu_floor_mhz", s->cpu_floor_mhz);
     if (s->cpu_floor_mhz != 0 && s->cpu_floor_mhz != 600 &&
@@ -184,6 +186,7 @@ int bt_settings_save(const char *path, const BtSettings *s) {
     cJSON_AddNumberToObject(root, "sbc_quality", s->sbc_quality);
     cJSON_AddBoolToObject(root, "aac_afterburner", s->aac_afterburner != 0);
     cJSON_AddBoolToObject(root, "a2dp_volume", s->a2dp_volume != 0);
+    cJSON_AddBoolToObject(root, "hfp_battery", s->hfp_battery != 0);
     cJSON_AddBoolToObject(root, "silence_printk", s->silence_printk != 0);
     cJSON_AddNumberToObject(root, "cpu_floor_mhz", s->cpu_floor_mhz);
 
@@ -323,13 +326,14 @@ int bt_write_args_env(const BtSettings *s) {
 
     char buf[512];
     int n = snprintf(buf, sizeof(buf),
-        "EXTRA_ARGS=\"%s --ldac-quality=%s%s --sbc-quality=%s%s%s\"\n",
+        "EXTRA_ARGS=\"%s --ldac-quality=%s%s --sbc-quality=%s%s%s%s\"\n",
         codecs,
         bt_ldac_qual_arg(s->ldac_quality),
         s->ldac_abr ? " --ldac-abr" : "",
         bt_sbc_qual_arg(s->sbc_quality),
         s->aac_afterburner ? " --aac-afterburner" : "",
-        s->a2dp_volume ? " --a2dp-volume" : "");
+        s->a2dp_volume ? " --a2dp-volume" : "",
+        s->hfp_battery ? " -p hfp-ag --xapl-resp-name=BrickToDAP" : "");
     if (n <= 0 || (size_t)n >= sizeof(buf)) return -1;
     return bt_write_file_atomic(BTAUDIO_ARGS_ENV_PATH, buf, (size_t)n);
 }
@@ -378,6 +382,7 @@ int bt_snapshot_write_json(const char *path, const BtSnapshot *st) {
     cJSON_AddNumberToObject(root, "vol_l", st->vol_l);
     cJSON_AddNumberToObject(root, "vol_r", st->vol_r);
     cJSON_AddBoolToObject(root, "soft_volume", st->soft_volume != 0);
+    cJSON_AddNumberToObject(root, "bat_pct", st->bat_pct);
 
     cJSON_AddBoolToObject(root, "wifi_up", st->wifi_up != 0);
     cJSON_AddNumberToObject(root, "cpu_mhz", st->cpu_mhz);
@@ -462,6 +467,8 @@ int bt_snapshot_read_json(const char *path, BtSnapshot *st) {
     st->vol_l          = jget_int(root, "vol_l", 0);
     st->vol_r          = jget_int(root, "vol_r", 0);
     st->soft_volume    = jget_bool(root, "soft_volume", 0);
+    st->bat_pct        = jget_int(root, "bat_pct", -1);
+    if (st->bat_pct < -1 || st->bat_pct > 100) st->bat_pct = -1;
 
     st->wifi_up         = jget_bool(root, "wifi_up", 0);
     st->cpu_mhz         = jget_int(root, "cpu_mhz", 0);

@@ -117,6 +117,7 @@ void       engine_start_queue(const EngineTrack *tracks, int count, int start_id
 void       engine_stop(void);
 void       engine_toggle_pause(void);
 void       engine_set_pause(int paused);
+void       engine_pause_silent(void);
 void       engine_next(void);
 void       engine_prev(void);
 void       engine_seek(double delta_sec);

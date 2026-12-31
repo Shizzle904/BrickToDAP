@@ -9,16 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_PNG
-#define STBI_NO_STDIO
-#include "stb_image.h"
-
 #define DEFER_TEX_CAP   256
 #define R_FILL_RAD      32
 #define R_OUTLINE_CACHE 24
-#define MAX_IMG_DIM     2048
 
 static SDL_Window   *g_win = NULL;
 static SDL_Renderer *g_ren = NULL;
@@ -407,7 +400,7 @@ int bu_loop_wait(int timeout_ms, BpInputEvent *out_ev, int max_ev, int *out_dirt
         if (out_dirty) *out_dirty = 1;
     }
 
-    if (timeout_ms < 1) timeout_ms = 16;
+    if (timeout_ms < 0) timeout_ms = 16;
     /* Buttons, FN/F1/F2 and the power key all wake poll() below, so long idle waits stay responsive */
     if (timeout_ms > 1000) timeout_ms = 1000;
 
@@ -418,7 +411,7 @@ int bu_loop_wait(int timeout_ms, BpInputEvent *out_ev, int max_ev, int *out_dirt
         cnt += bp_js0_poll_fg(out_ev + cnt, max_ev - cnt);
     }
 
-    if (cnt == 0) {
+    if (cnt == 0 && timeout_ms > 0) {
         (void)bp_input_wait_timeout(timeout_ms);
         pump_sdl_events(out_ev, max_ev, &cnt);
         if (out_ev && cnt < max_ev) {
@@ -742,65 +735,8 @@ void bu_draw_nine_slice(SDL_Texture *tex, int x, int y, int w, int h,
 }
 
 /* =========================================================================
- * CPU-Only Image Decoding (capped at MAX_IMG_DIM to protect 1 GB RAM)
+ * Texture Upload Helper (image decode lives in SDL-free bu_image.c)
  * ========================================================================= */
-
-uint8_t *bu_decode_image_rgba(const uint8_t *buf, size_t len, int target_size, int round_r,
-                               int *out_w, int *out_h, BuColor *out_accent) {
-    if (!buf || len == 0 || len > 16 * 1024 * 1024) return NULL;
-    int iw = 0, ih = 0, ic = 0;
-    if (!stbi_info_from_memory(buf, (int)len, &iw, &ih, &ic)) return NULL;
-    if (iw <= 0 || ih <= 0 || iw > MAX_IMG_DIM || ih > MAX_IMG_DIM) return NULL;
-
-    uint8_t *raw = stbi_load_from_memory(buf, (int)len, &iw, &ih, &ic, 4);
-    if (!raw) return NULL;
-
-    if (out_accent) {
-        uint64_t sr = 0, sg = 0, sb = 0, cnt = 0;
-        for (int y = 0; y < ih; y += 4) {
-            for (int x = 0; x < iw; x += 4) {
-                const uint8_t *p = raw + ((size_t)y * (size_t)iw + (size_t)x) * 4;
-                sr += p[0]; sg += p[1]; sb += p[2]; cnt++;
-            }
-        }
-        if (cnt > 0) {
-            out_accent->r = (uint8_t)(sr / cnt);
-            out_accent->g = (uint8_t)(sg / cnt);
-            out_accent->b = (uint8_t)(sb / cnt);
-            out_accent->a = 255;
-        }
-    }
-
-    if (target_size <= 0) {
-        if (out_w) *out_w = iw;
-        if (out_h) *out_h = ih;
-        return raw;
-    }
-
-    uint8_t *dst = malloc((size_t)target_size * (size_t)target_size * 4);
-    if (!dst) { stbi_image_free(raw); return NULL; }
-
-    for (int y = 0; y < target_size; y++) {
-        int sy = (y * ih) / target_size;
-        for (int x = 0; x < target_size; x++) {
-            int sx = (x * iw) / target_size;
-            const uint8_t *sp = raw + ((size_t)sy * (size_t)iw + (size_t)sx) * 4;
-            uint8_t *dp = dst + ((size_t)y * (size_t)target_size + (size_t)x) * 4;
-            dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3];
-            if (round_r > 0) {
-                int cx = (x < round_r) ? (round_r - 1 - x) : ((x >= target_size - round_r) ? (x - (target_size - round_r)) : -1);
-                int cy = (y < round_r) ? (round_r - 1 - y) : ((y >= target_size - round_r) ? (y - (target_size - round_r)) : -1);
-                if (cx >= 0 && cy >= 0 && (cx * cx + cy * cy > round_r * round_r)) {
-                    dp[3] = 0;
-                }
-            }
-        }
-    }
-    stbi_image_free(raw);
-    if (out_w) *out_w = target_size;
-    if (out_h) *out_h = target_size;
-    return dst;
-}
 
 SDL_Texture *bu_tex_from_rgba(const uint8_t *rgba, int w, int h) {
     if (!g_ren || !rgba || w <= 0 || h <= 0) return NULL;

@@ -1231,7 +1231,7 @@ static int is_aborted(int gen) {
 
 static void wait_space(int ms) { /* mu must be held */
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     ts.tv_sec += ms / 1000;
     ts.tv_nsec += (long)(ms % 1000) * 1000000L;
     if (ts.tv_nsec >= 1000000000L) {
@@ -2357,6 +2357,14 @@ int engine_init(void) {
     pthread_mutex_init(&mu, &ma);
     pthread_mutexattr_destroy(&ma);
 
+    /* Configure cv_space with CLOCK_MONOTONIC so wall-clock jumps cannot stall timed waits */
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_destroy(&cv_space);
+    pthread_cond_init(&cv_space, &ca);
+    pthread_condattr_destroy(&ca);
+
     ring_buf = calloc(1, RING_BYTES);
     if (!ring_buf) return -1;
 
@@ -2671,6 +2679,13 @@ void engine_set_pause(int p) {
     if (need_kill) {
         kill_child();
     }
+}
+
+void engine_pause_silent(void) {
+    pthread_mutex_lock(&mu);
+    paused = 1;
+    s_fade.g = 0.0f;
+    pthread_mutex_unlock(&mu);
 }
 
 void engine_toggle_pause(void) {

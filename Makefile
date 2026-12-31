@@ -37,7 +37,7 @@ CROSS_INC := -I$(SYSROOT)/usr/include/SDL2
 endif
 
 LIB_NAMES := brick_platform brick_ui brick_audio brick_ipc
-APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad bootboost
+APP_NAMES := bricktodap sonata settings_ui jellyfin kikoeru dac gamepad
 DAEMON_NAMES := usbaudio btaudio powertuner tailscale
 
 .PHONY: testbanner all libs app apps daemon daemons host-tests check-headers verify-glibc package-bundle package-standalone clean $(addprefix lib-,$(LIB_NAMES))
@@ -322,8 +322,8 @@ host-tests:
 	@$(OUT_DIR)/tests/test_wifi_mgr
 	@echo "[HOST_CC] tests/test_bootboost.c -> $(OUT_DIR)/tests/test_bootboost"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/bootboost/src \
-		tests/test_bootboost.c apps/bootboost/src/bootboost_ctl.c \
+		-Iapps/settings_ui/src \
+		tests/test_bootboost.c apps/settings_ui/src/bootboost_ctl.c \
 		-o $(OUT_DIR)/tests/test_bootboost
 	@$(OUT_DIR)/tests/test_bootboost
 	@echo "[HOST_CC] tests/test_btparse.c -> $(OUT_DIR)/tests/test_btparse"
@@ -352,35 +352,94 @@ host-tests:
 		apps/sonata/src/library/library_scan.c apps/sonata/src/library/cue_parser.c apps/sonata/src/library/orphan.c \
 		-o $(OUT_DIR)/tests/test_cue
 	@$(OUT_DIR)/tests/test_cue
+	@echo "[HOST_CC] tests/test_play_stats.c -> $(OUT_DIR)/tests/test_play_stats"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/sonata/src -Iapps/sonata/src/library -Ilibs/brick_ipc/include \
+		tests/test_play_stats.c apps/sonata/src/library/play_stats.c \
+		-o $(OUT_DIR)/tests/test_play_stats
+	@$(OUT_DIR)/tests/test_play_stats
+	@echo "[HOST_CC] tests/test_storage_scan.c -> $(OUT_DIR)/tests/test_storage_scan"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/settings_ui/src tests/test_storage_scan.c apps/settings_ui/src/storage.c \
+		-o $(OUT_DIR)/tests/test_storage_scan
+	@$(OUT_DIR)/tests/test_storage_scan
+	@echo "[HOST_CC] tests/test_diag.c -> $(OUT_DIR)/tests/test_diag"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/settings_ui/src tests/test_diag.c apps/settings_ui/src/diag.c \
+		-o $(OUT_DIR)/tests/test_diag
+	@$(OUT_DIR)/tests/test_diag
+	@echo "[HOST_CC] tests/test_led_zones.c -> $(OUT_DIR)/tests/test_led_zones"
+	@$(HOST_CC) $(HOST_CFLAGS) -Ilibs/brick_platform/include -Ilibs/brick_platform/src -Ilibs/brick_ipc/include \
+		tests/test_led_zones.c libs/brick_platform/src/*.c libs/brick_ipc/src/*.c \
+		-o $(OUT_DIR)/tests/test_led_zones -lm -lpthread
+	@$(OUT_DIR)/tests/test_led_zones
+	@echo "[HOST_CC] tests/test_settings_nav.c -> $(OUT_DIR)/tests/test_settings_nav"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/settings_ui/src tests/test_settings_nav.c apps/settings_ui/src/nav.c \
+		-o $(OUT_DIR)/tests/test_settings_nav
+	@$(OUT_DIR)/tests/test_settings_nav
+	@echo "[HOST_CC] tests/test_brick_ui_extras.c -> $(OUT_DIR)/tests/test_brick_ui_extras"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security -DBRICK_UI_NO_SDL \
+		-Ilibs/brick_ui/include -Ilibs/brick_ui/src -Ilibs/brick_platform/include -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
+		tests/test_brick_ui_extras.c libs/brick_ui/src/bu_kbd_core.c libs/brick_ui/src/bu_image.c \
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_brick_ui_extras -lz -lm
+	@$(OUT_DIR)/tests/test_brick_ui_extras
 	@echo "[HOST_CC] apps/jellyfin/src/test_api.c -> $(OUT_DIR)/tests/test_jellyfin_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/jellyfin/src -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
+		-Iapps/jellyfin/src -Ilibs/brick_http -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		apps/jellyfin/src/test_api.c \
-		apps/jellyfin/src/http.c \
+		libs/brick_http/http.c \
 		apps/jellyfin/src/jellyfin.c \
+		apps/jellyfin/src/cedar_dec.c \
 		libs/brick_ipc/src/*.c \
-		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_jellyfin_api -lz -lm -lpthread
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_jellyfin_api -lz -lm -lpthread -ldl
 	@$(OUT_DIR)/tests/test_jellyfin_api
 	@echo "[HOST_CC] apps/kikoeru/src/test_api.c -> $(OUT_DIR)/tests/test_kikoeru_api"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/kikoeru/src -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
+		-Iapps/kikoeru/src -Ilibs/brick_http -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		apps/kikoeru/src/test_api.c \
-		apps/kikoeru/src/http.c \
+		libs/brick_http/http.c \
 		apps/kikoeru/src/kikoeru.c \
 		apps/kikoeru/src/download.c \
-		libs/brick_ipc/src/cJSON.c \
+		libs/brick_ipc/src/*.c \
 		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_kikoeru_api -lz -lm -lpthread
 	@$(OUT_DIR)/tests/test_kikoeru_api
 	@echo "[HOST_CC] tests/test_dl_queue.c -> $(OUT_DIR)/tests/test_dl_queue"
 	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
-		-Iapps/jellyfin/src -Ilibs/brick_platform/include -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
+		-Iapps/jellyfin/src -Ilibs/brick_http -Ilibs/brick_platform/include -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
 		tests/test_dl_queue.c \
 		apps/jellyfin/src/download.c \
-		apps/jellyfin/src/http.c \
+		libs/brick_http/http.c \
 		apps/jellyfin/src/jellyfin.c \
 		libs/brick_ipc/src/*.c \
 		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_dl_queue -lz -lm -lpthread
 	@$(OUT_DIR)/tests/test_dl_queue
+	@echo "[HOST_CC] tests/test_http.c -> $(OUT_DIR)/tests/test_http"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Ilibs/brick_http -Ilibs/brick_ipc/include -I$(HOST_DEPS)/include \
+		tests/test_http.c \
+		libs/brick_http/http.c \
+		libs/brick_ipc/src/*.c \
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_http -lz -lm -lpthread
+	@$(OUT_DIR)/tests/test_http
+	@echo "[HOST_CC] tests/test_daemon_logic.c -> $(OUT_DIR)/tests/test_daemon_logic"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Idaemons/usbaudio/src -Ilibs/brick_ipc/include \
+		tests/test_daemon_logic.c \
+		-o $(OUT_DIR)/tests/test_daemon_logic
+	@$(OUT_DIR)/tests/test_daemon_logic
+	@echo "[HOST_CC] tests/test_art_cache.c -> $(OUT_DIR)/tests/test_art_cache"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/sonata/src/ui -I$(HOST_DEPS)/include \
+		tests/test_art_cache.c apps/sonata/src/ui/art_cache.c \
+		-L$(HOST_DEPS)/lib -o $(OUT_DIR)/tests/test_art_cache -lz
+	@$(OUT_DIR)/tests/test_art_cache
+	@echo "[HOST_CC] tests/test_vplayer_logic.c -> $(OUT_DIR)/tests/test_vplayer_logic"
+	@$(HOST_CC) $(HOST_CFLAGS) -D_FORTIFY_SOURCE=2 -Werror=format-security \
+		-Iapps/jellyfin/src \
+		tests/test_vplayer_logic.c apps/jellyfin/src/cedar_dec.c \
+		-o $(OUT_DIR)/tests/test_vplayer_logic -lm -ldl
+	@$(OUT_DIR)/tests/test_vplayer_logic
 	@if [ -f "$(HOST_DEPS)/lib/libsoxr.a" ]; then \
 		echo "[HOST_CC] tests/test_oversample.c -> $(OUT_DIR)/tests/test_oversample"; \
 		if command -v $(HOST_CXX) >/dev/null 2>&1 && [ -f "$(HOST_DEPS)/lib/libr8brain.a" ]; then \
@@ -507,7 +566,7 @@ verify-glibc:
 	if [ "$$found" -eq 0 ]; then \
 		echo "[verify-glibc] No target ELF binaries in $(OUT_DIR)/{bin,lib,dist} yet (skeleton OK)"; \
 	fi; \
-	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui $(OUT_DIR)/bin/brick_gamepad $(OUT_DIR)/bin/brick_bootboost; do \
+	for no_alsa in $(OUT_DIR)/bin/bricktodap $(OUT_DIR)/bin/brick_install_ui $(OUT_DIR)/bin/powertuner_daemon $(OUT_DIR)/bin/brick_osd $(OUT_DIR)/bin/brick_idle $(OUT_DIR)/bin/btaudio_daemon $(OUT_DIR)/bin/tailscale_state_pub $(OUT_DIR)/bin/settings_ui $(OUT_DIR)/bin/brick_gamepad; do \
 		if [ -f "$$no_alsa" ]; then \
 			echo "[verify-deps] Checking $$no_alsa (ZERO libasound)..."; \
 			$(READELF) -d "$$no_alsa" | grep NEEDED || true; \

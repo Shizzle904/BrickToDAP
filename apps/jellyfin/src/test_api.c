@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "http.h"
 #include "jellyfin.h"
+#include "cedar_dec.h"
+#include "ts_demux.h"
 #include "cache_mgr.h"
 #include "vplayer_err.h"
 
@@ -412,8 +414,338 @@ static void test_http_loopback(void) {
     pthread_join(tb, NULL);
 }
 
+static void write_pts90k(uint8_t *dst, uint64_t pts) {
+    dst[0] = (uint8_t)(0x21u | (((pts >> 30) & 0x07u) << 1));
+    dst[1] = (uint8_t)((pts >> 22) & 0xFFu);
+    dst[2] = (uint8_t)(0x01u | (((pts >> 15) & 0x7Fu) << 1));
+    dst[3] = (uint8_t)((pts >> 7) & 0xFFu);
+    dst[4] = (uint8_t)(0x01u | ((pts & 0x7Fu) << 1));
+}
+
+typedef struct {
+    int     count;
+    int64_t pts[8];
+    size_t  len[8];
+    uint8_t data[8][64];
+} TsTestCap;
+
+static void ts_test_cb(const uint8_t *data, size_t len, int64_t pts_us, void *ud) {
+    TsTestCap *c = (TsTestCap *)ud;
+    if (c->count < 8) {
+        c->pts[c->count] = pts_us;
+        c->len[c->count] = len;
+        if (len <= 64) memcpy(c->data[c->count], data, len);
+    }
+    c->count++;
+}
+
+static void make_ts_pkt(uint8_t pkt[188], uint16_t pid, int pusi, const uint8_t *pay, size_t plen) {
+    memset(pkt, 0xFF, 188);
+    pkt[0] = 0x47;
+    pkt[1] = (uint8_t)((pusi ? 0x40u : 0x00u) | ((pid >> 8) & 0x1Fu));
+    pkt[2] = (uint8_t)(pid & 0xFFu);
+    if (plen <= 183) {
+        size_t pad = 183 - plen;
+        pkt[3] = 0x30;
+        pkt[4] = (uint8_t)pad;
+        if (pad > 0) memset(pkt + 5, 0xFF, pad);
+        if (plen > 0) memcpy(pkt + 5 + pad, pay, plen);
+    } else {
+        pkt[3] = 0x10;
+        memcpy(pkt + 4, pay, 184);
+    }
+}
+
+static void test_cedar_and_ts(void) {
+    /* 1. hw_decode config roundtrip */
+    {
+        const char *tmp = ".test_jf_hw.cfg";
+        JfAppSettings s1, s2;
+        jf_app_settings_init(&s1);
+        assert(s1.hw_decode == 0);
+        s1.hw_decode = 1;
+        assert(jf_save_app_cfg(tmp, &s1) == 0);
+        assert(jf_load_app_cfg(tmp, &s2) == 0);
+        assert(s2.hw_decode == 1);
+        s1.hw_decode = 0;
+        assert(jf_save_app_cfg(tmp, &s1) == 0);
+        assert(jf_load_app_cfg(tmp, &s2) == 0);
+        assert(s2.hw_decode == 0);
+        remove(tmp);
+    }
+
+    /* 2. cedar_select_policy matrix */
+    {
+        CedarPolicy p;
+        CedarVideoMeta m = { "h264", "High", "yuv420p", "SDR", 8, 1920, 1080 };
+        cedar_select_policy(&m, 0, 0, 1, &p);
+        assert(p.use_hw == 1 && p.codec_id == CDC_CODEC_H264 && p.scale_ratio == 1);
+
+        m.width = 3840; m.height = 2160;
+        cedar_select_policy(&m, 0, 0, 1, &p);
+        assert(p.use_hw == 1 && p.scale_ratio == 2);
+
+        m.width = 854; m.height = 480;
+        cedar_select_policy(&m, 0, 0, 1, &p);
+        assert(p.use_hw == 1 && p.scale_ratio == 0);
+
+        m.profile = "High 10"; m.bit_depth = 10;
+        cedar_select_policy(&m, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+
+        m.profile = "High"; m.bit_depth = 8; m.pix_fmt = "yuv422p";
+        cedar_select_policy(&m, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+
+        CedarVideoMeta hevc = { "hevc", "Main", "yuv420p", "SDR", 8, 1920, 1080 };
+        cedar_select_policy(&hevc, 0, 0, 1, &p);
+        assert(p.use_hw == 1 && p.codec_id == CDC_CODEC_H265 && p.scale_ratio == 1);
+
+        hevc.profile = "Main 10"; hevc.bit_depth = 10;
+        cedar_select_policy(&hevc, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+
+        hevc.profile = "Main"; hevc.bit_depth = 8; hevc.video_range = "HDR10";
+        cedar_select_policy(&hevc, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+
+        CedarVideoMeta av1 = { "av1", "Main", "yuv420p", "SDR", 8, 1920, 1080 };
+        cedar_select_policy(&av1, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+
+        CedarVideoMeta miss = { "", "", "", "", 0, 1920, 1080 };
+        cedar_select_policy(&miss, 0, 0, 1, &p);
+        assert(p.use_hw == 0);
+        cedar_select_policy(&miss, 1, 0, 1, &p); /* HLS always H.264 */
+        assert(p.use_hw == 1 && p.codec_id == CDC_CODEC_H264);
+
+        cedar_select_policy(&m, 1, 1, 1, &p); /* sw_only */
+        assert(p.use_hw == 0);
+        cedar_select_policy(&m, 1, 0, 0, &p); /* hw_avail=0 */
+        assert(p.use_hw == 0);
+    }
+
+    /* 3. ts_demux: PAT + PMT + adaptation + PTS 33-bit wrap + long (>32B) PES header */
+    {
+        uint8_t stream[188 * 5];
+        uint8_t pat[17] = { 0, 0x00, 0xB0, 0x0D, 0, 1, 0xC1, 0, 0, 0, 1, 0xE1, 0x00, 0, 0, 0, 0 };
+        make_ts_pkt(stream + 0 * 188, 0x0000, 1, pat, sizeof(pat));
+
+        uint8_t pmt[22] = { 0, 0x02, 0xB0, 0x12, 0, 1, 0xC1, 0, 0, 0xE1, 0x01, 0xF0, 0,
+                            0x1B, 0xE1, 0x01, 0xF0, 0, 0, 0, 0, 0 };
+        make_ts_pkt(stream + 1 * 188, 0x0100, 1, pmt, sizeof(pmt));
+
+        uint8_t pes1[9 + 30 + 6]; /* 39-byte header (>32B) + 6-byte AU */
+        memset(pes1, 0xAA, sizeof(pes1));
+        pes1[0] = 0; pes1[1] = 0; pes1[2] = 1; pes1[3] = 0xE0;
+        pes1[4] = 0; pes1[5] = 0; pes1[6] = 0x80; pes1[7] = 0x80; pes1[8] = 30;
+        write_pts90k(pes1 + 9, (1ULL << 33) - 9000ULL);
+        memcpy(pes1 + 39, "\x00\x00\x00\x01\x67\x42", 6);
+        make_ts_pkt(stream + 2 * 188, 0x0101, 1, pes1, 20);      /* split inside long header */
+        make_ts_pkt(stream + 3 * 188, 0x0101, 0, pes1 + 20, 25); /* remainder + AU */
+
+        uint8_t pes2[9 + 5 + 4];
+        pes2[0] = 0; pes2[1] = 0; pes2[2] = 1; pes2[3] = 0xE0;
+        pes2[4] = 0; pes2[5] = 0; pes2[6] = 0x80; pes2[7] = 0x80; pes2[8] = 5;
+        write_pts90k(pes2 + 9, 9000ULL); /* wrapped past 2^33 by 18000 ticks = 200 ms */
+        memcpy(pes2 + 14, "\x00\x00\x01\x65", 4);
+        make_ts_pkt(stream + 4 * 188, 0x0101, 1, pes2, sizeof(pes2));
+
+        TsTestCap cap;
+        memset(&cap, 0, sizeof(cap));
+        TsDemux d;
+        ts_demux_init(&d, ts_test_cb, &cap);
+        ts_demux_feed(&d, stream, sizeof(stream));
+        ts_demux_flush(&d);
+        ts_demux_free(&d);
+
+        assert(d.video_pid == 0x0101 && d.video_stream_type == 0x1B);
+        assert(cap.count == 2);
+        assert(cap.len[0] == 6 && memcmp(cap.data[0], "\x00\x00\x00\x01\x67\x42", 6) == 0);
+        assert(cap.len[1] == 4 && memcmp(cap.data[1], "\x00\x00\x01\x65", 4) == 0);
+        assert(cap.pts[1] - cap.pts[0] == 200000);
+    }
+
+    /* 4. cedar_copy_picture_to_iyuv: YV12 (separate & contiguous p2), NV21, NV12 + stride + crop */
+    {
+        const int pw = 8, ph = 4, stride = 12;
+        uint8_t y[12 * 4], u[6 * 2], v[6 * 2], vu[6 * 2 * 2], uv[6 * 2 * 2], out[16 * 16];
+        memset(y, 0x10, sizeof(y));
+        memset(u, 0x20, sizeof(u));
+        memset(v, 0x30, sizeof(v));
+        for (int r = 0; r < 2; r++) {
+            for (int c = 0; c < 4; c++) {
+                y[(r + 0) * stride + (c + 2)] = (uint8_t)(100 + r * 4 + c);
+            }
+        }
+        /* cropped region [2,6) x [0,4) -> 4x4 */
+        u[0 * 6 + 1] = 0x51; u[0 * 6 + 2] = 0x52; u[1 * 6 + 1] = 0x53; u[1 * 6 + 2] = 0x54;
+        v[0 * 6 + 1] = 0x61; v[0 * 6 + 2] = 0x62; v[1 * 6 + 1] = 0x63; v[1 * 6 + 2] = 0x64;
+        for (int r = 0; r < 2; r++) {
+            for (int c = 0; c < 6; c++) {
+                uv[r * stride + c * 2 + 0] = u[r * 6 + c];
+                uv[r * stride + c * 2 + 1] = v[r * 6 + c];
+                vu[r * stride + c * 2 + 0] = v[r * 6 + c];
+                vu[r * stride + c * 2 + 1] = u[r * 6 + c];
+            }
+        }
+        int ow = 0, oh = 0;
+        /* YV12 separate p1=V, p2=U */
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_YV12, pw, ph, stride, 2, 0, 6, 4,
+                                          y, v, u, out, sizeof(out), &ow, &oh) == 0);
+        assert(ow == 4 && oh == 4);
+        assert(out[0] == 100 && out[16] == 0x51 && out[17] == 0x52 && out[20] == 0x61 && out[21] == 0x62);
+
+        /* YV12 contiguous p2=NULL (U follows V) */
+        uint8_t vu_contig[6 * 2 * 2];
+        memcpy(vu_contig, v, sizeof(v));
+        memcpy(vu_contig + sizeof(v), u, sizeof(u));
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_YV12, pw, ph, stride, 2, 0, 6, 4,
+                                          y, vu_contig, NULL, out, sizeof(out), &ow, &oh) == 0);
+        assert(out[16] == 0x51 && out[20] == 0x61);
+
+        /* NV21 */
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_NV21, pw, ph, stride, 2, 0, 6, 4,
+                                          y, vu, NULL, out, sizeof(out), &ow, &oh) == 0);
+        assert(out[16] == 0x51 && out[20] == 0x61);
+
+        /* NV12 */
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_NV12, pw, ph, stride, 2, 0, 6, 4,
+                                          y, uv, NULL, out, sizeof(out), &ow, &oh) == 0);
+        assert(out[16] == 0x51 && out[20] == 0x61);
+    }
+
+    /* 5. cedar_hw_sync_pts: seek=0, mid-GOP pre-roll drop, and out-of-window fallback */
+    {
+        int base_set = 0, drop_pre = 0;
+        int64_t base_us = 0;
+        double rel = -1.0;
+        /* seek=0: anchors to first PTS */
+        assert(cedar_hw_sync_pts(83000LL, 0.0, &base_set, &base_us, &drop_pre, &rel) == 0);
+        assert(base_set == 1 && base_us == 83000LL && drop_pre == 0 && rel == 0.0);
+        assert(cedar_hw_sync_pts(125000LL, 0.0, &base_set, &base_us, &drop_pre, &rel) == 0);
+        assert(rel > 0.041 && rel < 0.043);
+        /* invalid PTS returns -1 */
+        assert(cedar_hw_sync_pts(-1LL, 0.0, &base_set, &base_us, &drop_pre, &rel) == -1);
+
+        /* Mid-GOP resume at 509.37s: frames from 504.0..509.33s dropped, 509.375s emitted ~0.005s */
+        base_set = 0; base_us = 0; drop_pre = 0; rel = -1.0;
+        assert(cedar_hw_sync_pts(504000000LL, 509.37, &base_set, &base_us, &drop_pre, &rel) == 1);
+        assert(base_set == 1 && base_us == 509370000LL && drop_pre == 1);
+        assert(cedar_hw_sync_pts(509333000LL, 509.37, &base_set, &base_us, &drop_pre, &rel) == 1);
+        assert(cedar_hw_sync_pts(509375000LL, 509.37, &base_set, &base_us, &drop_pre, &rel) == 0);
+        assert(rel > 0.004 && rel < 0.006);
+
+        /* Out-of-window container PTS falls back safely to first PTS without dropping */
+        base_set = 0; base_us = 0; drop_pre = 0; rel = -1.0;
+        assert(cedar_hw_sync_pts(1483000LL, 509.37, &base_set, &base_us, &drop_pre, &rel) == 0);
+        assert(drop_pre == 0 && base_us == 1483000LL && rel == 0.0);
+    }
+
+    /* 6. cedar_copy_picture_to_iyuv: 2x downscale when full-res exceeds slot cap */
+    {
+        uint8_t y[8 * 4];
+        uint8_t u[4 * 2];
+        uint8_t v[4 * 2];
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 8; c++)
+                y[r * 8 + c] = (uint8_t)(r * 16 + c);
+        for (int r = 0; r < 2; r++)
+            for (int c = 0; c < 4; c++) {
+                u[r * 4 + c] = (uint8_t)(0x40 + r * 8 + c);
+                v[r * 4 + c] = (uint8_t)(0x80 + r * 8 + c);
+            }
+        uint8_t out_ds[4 * 2 * 3 / 2];
+        int ow = 0, oh = 0;
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_YV12, 8, 4, 8, 0, 0, 8, 4,
+                                          y, v, u, out_ds, sizeof(out_ds), &ow, &oh) == 0);
+        assert(ow == 4 && oh == 2);
+        assert(out_ds[0] == 0 && out_ds[1] == 2 && out_ds[4] == 32 && out_ds[5] == 34);
+        assert(out_ds[8] == 0x40 && out_ds[9] == 0x42);
+        assert(out_ds[10] == 0x80 && out_ds[11] == 0x82);
+    }
+
+    /* 7. cedar_copy_picture_to_iyuv: 1920x1088 YV12 downscale (exercises NEON 16-px + tail) */
+    {
+        const int pw = 1920, ph = 1088, st = 1920;
+        size_t ysz = (size_t)st * (size_t)ph;
+        size_t csz = (size_t)(st / 2) * (size_t)(ph / 2);
+        uint8_t *y = (uint8_t *)malloc(ysz);
+        uint8_t *u = (uint8_t *)malloc(csz);
+        uint8_t *v = (uint8_t *)malloc(csz);
+        size_t cap = (size_t)960 * 544 * 3 / 2;
+        uint8_t *out = (uint8_t *)malloc(cap);
+        assert(y && u && v && out);
+        for (int r = 0; r < ph; r++)
+            for (int c = 0; c < pw; c++)
+                y[(size_t)r * st + c] = (uint8_t)((c + r) & 0xFF);
+        for (size_t i = 0; i < csz; i++) {
+            u[i] = (uint8_t)((i * 3) & 0xFF);
+            v[i] = (uint8_t)((i * 5 + 17) & 0xFF);
+        }
+        int ow = 0, oh = 0;
+        assert(cedar_copy_picture_to_iyuv(CDC_PIX_YV12, pw, ph, st, 0, 0, pw, ph,
+                                          y, v, u, out, cap, &ow, &oh) == 0);
+        assert(ow == 960 && oh == 544);
+        assert(out[0] == y[0] && out[17] == y[34] && out[959] == y[1918]);
+        assert(out[960 * 544 + 0] == u[0] && out[960 * 544 + 479] == u[958]);
+        free(y); free(u); free(v); free(out);
+    }
+
+    /* 8. cedar_av_pll_step: bursty 60ms BT period refills stay monotonic with 0 drops */
+    {
+        int fps_list[2] = { 24, 30 };
+        for (int fi = 0; fi < 2; fi++) {
+            int fps = fps_list[fi];
+            CedarAvPll pll;
+            memset(&pll, 0, sizeof(pll));
+            double prev_clk = -1.0;
+            double next_pts = 0.0;
+            double raw_bt = 0.0;
+            double last_burst = 0.0;
+            int drops = 0;
+            double dt = 1.0 / 60.0;
+            for (int i = 0; i < 600; i++) { /* 10 s @ 60 Hz VSync */
+                double now = (double)i * dt;
+                if (now - last_burst >= 0.060) {
+                    /* Simulate alternating 42ms / 85ms BT chunk arrivals */
+                    double jump = ((i / 4) & 1) ? 0.085 : 0.035;
+                    raw_bt = now + (jump - 0.060);
+                    last_burst = now;
+                }
+                double clk = cedar_av_pll_step(&pll, raw_bt, now, 0, NULL);
+                if (prev_clk >= 0.0) {
+                    assert(clk >= prev_clk);
+                    assert(clk - prev_clk < 0.020);
+                }
+                prev_clk = clk;
+                while (next_pts + (1.0 / (double)fps) <= clk) {
+                    drops++;
+                    next_pts += 1.0 / (double)fps;
+                }
+                if (next_pts <= clk + 0.0083) {
+                    next_pts += 1.0 / (double)fps;
+                }
+            }
+            assert(drops == 0);
+        }
+        /* Pause freezes clock and >0.35s seek snaps cleanly */
+        CedarAvPll pll;
+        memset(&pll, 0, sizeof(pll));
+        double c0 = cedar_av_pll_step(&pll, 10.0, 1.0, 0, NULL);
+        double c1 = cedar_av_pll_step(&pll, 10.05, 1.05, 1, NULL);
+        assert(c1 == c0);
+        double c2 = cedar_av_pll_step(&pll, 10.05, 5.0, 0, NULL);
+        assert(c2 >= c0 && c2 - c0 < 0.15);
+        double c3 = cedar_av_pll_step(&pll, 50.0, 5.02, 0, NULL);
+        assert(c3 == 50.0);
+    }
+    printf("[PASS] cedar_dec policy, ts_demux, YUV420 conversion, hw_sync_pts, and PLL tests passed\n");
+}
+
 int main(void) {
     test_unit();
+    test_cedar_and_ts();
     test_http_loopback();
 
     const char *srv = getenv("JF_SERVER");

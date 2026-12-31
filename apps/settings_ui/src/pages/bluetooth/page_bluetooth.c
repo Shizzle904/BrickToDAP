@@ -18,7 +18,10 @@ enum {
     BT_SUB_COUNT
 };
 
-#define BT_CTRL_ROWS   7
+#define BT_CTRL_ROWS   8
+/* The control rows are split over two screens; the numbers are what step_ctrl_item takes. */
+static const int k_status_rows[] = { 0, 2, 3 };          /* radio, codec policy, test tone */
+static const int k_service_rows[] = { 1, 4, 5, 6, 7 };   /* HD hook, daemon, boot, restart, HFP bat */
 #define BT_CODEC_PARAMS 9
 #define BT_CODEC_ROWS  (1 + BT_CODEC_PARAMS)
 #define BT_LOG_BUF     80
@@ -42,6 +45,8 @@ typedef struct {
     int        sub_tab;
     int        ctrl_sel;
     int        ctrl_scroll;
+    const int *rows;      /* k_status_rows or k_service_rows */
+    int        row_count;
     int        dev_sel;
     int        dev_scroll;
     int        codec_row;
@@ -142,7 +147,7 @@ static void toggle_preview_audio(void) {
     } else if (!g_bt.snap.daemon_running) {
         bu_toast_show(bu_tr("请先启动 btaudio_daemon", "Start btaudio_daemon first"), BU_TOAST_WARN, 1500);
     } else if (!g_bt.snap.connected) {
-        bu_toast_show(bu_tr("请先在「设备连接」页连接蓝牙耳机", "Connect a BT headset first"), BU_TOAST_WARN, 1600);
+        bu_toast_show(bu_tr("请先在「蓝牙耳机」页连接蓝牙耳机", "Connect a BT headset first"), BU_TOAST_WARN, 1600);
     } else {
         (void)bt_ctrl_preview_start();
         bu_toast_show(bu_tr("已下发蓝牙立体声测试音", "Starting BT test tone..."), BU_TOAST_OK, 1500);
@@ -258,6 +263,16 @@ static void step_ctrl_item(int idx, int dir, int is_a) {
             bt_ctrl_restart_bluealsa_async();
             bu_toast_show(bu_tr("正在重启 BlueALSA 并自动重连...", "Restarting BlueALSA..."),
                           BU_TOAST_INFO, 1800);
+        }
+        break;
+    case 7:
+        if (is_a || dir != 0) {
+            cfg->hfp_battery = !cfg->hfp_battery;
+            (void)bt_ctrl_save_and_reload();
+            bu_toast_show(cfg->hfp_battery
+                              ? bu_tr("已开启 HFP 电量上报 (需重启 BlueALSA)", "HFP Battery ON (Restart BlueALSA)")
+                              : bu_tr("已关闭 HFP 电量上报 (仅用 GATT 电量)", "HFP Battery OFF (GATT only)"),
+                          BU_TOAST_INFO, 1700);
         }
         break;
     }
@@ -463,22 +478,13 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         return 1;
     }
 
-    if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
-        g_bt.sub_tab = (g_bt.sub_tab + 1) % BT_SUB_COUNT;
-        if (g_bt.sub_tab == BT_SUB_DEVS && g_bt.snap.bt_rfkill) {
-            bt_scan_refresh_async();
-        } else if (g_bt.sub_tab == BT_SUB_DIAG) {
-            refresh_logs(1);
-        }
-        return 1;
-    }
 
     if (ev->kind == BP_EV_DIR_PRESS) {
         if (g_bt.sub_tab == BT_SUB_CTRL) {
-            if (ev->btn == BP_BTN_UP)    { g_bt.ctrl_sel = (g_bt.ctrl_sel + BT_CTRL_ROWS - 1) % BT_CTRL_ROWS; ensure_vis(g_bt.ctrl_sel, &g_bt.ctrl_scroll, 5, BT_CTRL_ROWS); return 1; }
-            if (ev->btn == BP_BTN_DOWN)  { g_bt.ctrl_sel = (g_bt.ctrl_sel + 1) % BT_CTRL_ROWS; ensure_vis(g_bt.ctrl_sel, &g_bt.ctrl_scroll, 5, BT_CTRL_ROWS); return 1; }
-            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_item(g_bt.ctrl_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_item(g_bt.ctrl_sel, +1, 0); return 1; }
+            if (ev->btn == BP_BTN_UP)    { g_bt.ctrl_sel = (g_bt.ctrl_sel + g_bt.row_count - 1) % g_bt.row_count; ensure_vis(g_bt.ctrl_sel, &g_bt.ctrl_scroll, 5, g_bt.row_count); return 1; }
+            if (ev->btn == BP_BTN_DOWN)  { g_bt.ctrl_sel = (g_bt.ctrl_sel + 1) % g_bt.row_count; ensure_vis(g_bt.ctrl_sel, &g_bt.ctrl_scroll, 5, g_bt.row_count); return 1; }
+            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_item(g_bt.rows[g_bt.ctrl_sel], -1, 0); return 1; }
+            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_item(g_bt.rows[g_bt.ctrl_sel], +1, 0); return 1; }
         } else if (g_bt.sub_tab == BT_SUB_DEVS) {
             if (g_bt.scan.count > 0) {
                 if (ev->btn == BP_BTN_UP)   { g_bt.dev_sel = (g_bt.dev_sel + g_bt.scan.count - 1) % g_bt.scan.count; ensure_vis(g_bt.dev_sel, &g_bt.dev_scroll, 5, g_bt.scan.count); return 1; }
@@ -501,9 +507,9 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         }
     } else if (ev->kind == BP_EV_PRESS) {
         if (g_bt.sub_tab == BT_SUB_CTRL) {
-            if (ev->btn == BP_BTN_A)  { step_ctrl_item(g_bt.ctrl_sel, 0, 1); return 1; }
-            if (ev->btn == BP_BTN_L2) { step_ctrl_item(g_bt.ctrl_sel, -1, 0); return 1; }
-            if (ev->btn == BP_BTN_R2) { step_ctrl_item(g_bt.ctrl_sel, +1, 0); return 1; }
+            if (ev->btn == BP_BTN_A)  { step_ctrl_item(g_bt.rows[g_bt.ctrl_sel], 0, 1); return 1; }
+            if (ev->btn == BP_BTN_L2) { step_ctrl_item(g_bt.rows[g_bt.ctrl_sel], -1, 0); return 1; }
+            if (ev->btn == BP_BTN_R2) { step_ctrl_item(g_bt.rows[g_bt.ctrl_sel], +1, 0); return 1; }
             if (ev->btn == BP_BTN_Y)  { toggle_preview_audio(); return 1; }
             if (ev->btn == BP_BTN_X)  { bt_ctrl_poll_snapshot(&g_bt.snap); bu_toast_show(bu_tr("已刷新蓝牙状态", "BT Status Refreshed"), BU_TOAST_INFO, 1100); return 1; }
         } else if (g_bt.sub_tab == BT_SUB_DEVS) {
@@ -521,8 +527,26 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
             if (g_bt.scan.count > 0 && g_bt.dev_sel >= 0 && g_bt.dev_sel < g_bt.scan.count) {
                 const BtDevItem *d = &g_bt.scan.items[g_bt.dev_sel];
                 if (ev->btn == BP_BTN_A) {
-                    if (d->connected) bt_scan_disconnect_async(d->mac, d->name);
-                    else              bt_scan_connect_async(d->mac, d->name);
+                    if (d->connected) {
+                        if (g_bt.snap.daemon_running) {
+                            (void)bt_ctrl_disconnect_device();
+                            bu_toast_show(bu_tr("正在断开蓝牙耳机...", "Disconnecting headset..."), BU_TOAST_INFO, 1400);
+                        } else {
+                            bt_scan_disconnect_async(d->mac, d->name);
+                        }
+                    } else if (d->has_link_key && g_bt.snap.daemon_running && g_bt.snap.connected &&
+                               strcasecmp(g_bt.snap.dev_mac, d->mac) != 0) {
+                        if (bt_ctrl_switch_device(d->mac) == 0) {
+                            char msg[112];
+                            snprintf(msg, sizeof(msg), "%s %.36s...", bu_tr("正在快切至", "Switching to"),
+                                     d->name[0] ? d->name : d->mac);
+                            bu_toast_show(msg, BU_TOAST_INFO, 1800);
+                        } else {
+                            bt_scan_connect_async(d->mac, d->name);
+                        }
+                    } else {
+                        bt_scan_connect_async(d->mac, d->name);
+                    }
                     return 1;
                 }
                 if (ev->btn == BP_BTN_Y) {
@@ -602,31 +626,6 @@ static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) 
     bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
 }
 
-static void render_subtabs(const BuTheme *th) {
-    const char *names[BT_SUB_COUNT] = {
-        bu_tr("状态与控制", "Status & Ctrl"),
-        bu_tr("设备连接", "Devices"),
-        bu_tr("编码调优", "Codec Tuning"),
-        bu_tr("诊断与日志", "Diag & Logs")
-    };
-    int tw = 182;
-    int gap = 10;
-    for (int i = 0; i < BT_SUB_COUNT; i++) {
-        int x = SU_CONTENT_X + i * (tw + gap);
-        int act = (i == g_bt.sub_tab);
-        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
-                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
-                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 8, SU_CONTENT_Y, 38, tw - 16,
-                             BU_ALIGN_CENTER,
-                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
-    }
-    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("SELECT 切子页", "SELECT Subtab"),
-                         SU_CONTENT_X + SU_CONTENT_W - 190, SU_CONTENT_Y, 38, 190,
-                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
-}
-
 static void render_ctrl_sub(const BuTheme *th) {
     const BtSettings *cfg = bt_ctrl_settings();
     int hy = SU_CONTENT_Y + 48;
@@ -661,12 +660,23 @@ static void render_ctrl_sub(const BuTheme *th) {
     if (g_bt.snap.connected) {
         char sr_s[24];
         fmt_khz(g_bt.snap.sample_rate, sr_s, sizeof(sr_s));
-        snprintf(headline, sizeof(headline), "%.40s  ·  %s %s",
-                 g_bt.snap.dev_name[0] ? g_bt.snap.dev_name : g_bt.snap.dev_mac,
-                 g_bt.snap.active_codec[0] ? g_bt.snap.active_codec : "A2DP", sr_s);
+        if (g_bt.snap.bat_pct >= 0) {
+            snprintf(headline, sizeof(headline), "%.36s  ·  %s %s  ·  %d%%",
+                     g_bt.snap.dev_name[0] ? g_bt.snap.dev_name : g_bt.snap.dev_mac,
+                     g_bt.snap.active_codec[0] ? g_bt.snap.active_codec : "A2DP", sr_s,
+                     g_bt.snap.bat_pct);
+        } else {
+            snprintf(headline, sizeof(headline), "%.40s  ·  %s %s",
+                     g_bt.snap.dev_name[0] ? g_bt.snap.dev_name : g_bt.snap.dev_mac,
+                     g_bt.snap.active_codec[0] ? g_bt.snap.active_codec : "A2DP", sr_s);
+        }
     } else if (g_bt.snap.bt_rfkill) {
-        snprintf(headline, sizeof(headline), "%s", bu_tr("等待连接蓝牙耳机 (按 SELECT 去「设备连接」)",
-                                                         "Waiting for headset (SELECT -> Devices)"));
+        snprintf(headline, sizeof(headline), "%s",
+                 g_bt.rows == k_service_rows
+                     ? bu_tr("等待连接蓝牙耳机 (音频与蓝牙 → 蓝牙耳机)",
+                             "Waiting for headset (Audio & BT -> Headsets)")
+                     : bu_tr("等待连接蓝牙耳机 (按 SELECT 去「蓝牙耳机」)",
+                             "Waiting for headset (SELECT -> Headsets)"));
     } else {
         snprintf(headline, sizeof(headline), "%s", bu_tr("蓝牙无线开关已关闭", "Bluetooth Radio Disabled"));
     }
@@ -697,7 +707,8 @@ static void render_ctrl_sub(const BuTheme *th) {
         bu_tr("实时蓝牙试听测试音", "BT Preview Test Tone"),
         bu_tr("后台蓝牙守护进程", "btaudio_daemon Service"),
         bu_tr("开机自动启动与抢占", "Start on Boot"),
-        bu_tr("重启 BlueALSA 并重连", "Restart BlueALSA")
+        bu_tr("重启 BlueALSA 并重连", "Restart BlueALSA"),
+        bu_tr("HFP 耳机电量上报 (实验性)", "HFP Headset Battery (Exp)")
     };
     char vals[BT_CTRL_ROWS][64];
     snprintf(vals[0], 64, "%s", g_bt.snap.bt_rfkill ? bu_tr("已开启", "ON") : bu_tr("已关闭", "OFF"));
@@ -707,8 +718,9 @@ static void render_ctrl_sub(const BuTheme *th) {
     snprintf(vals[4], 64, "%s", g_bt.snap.daemon_running ? bu_tr("运行中", "Running") : bu_tr("已停止", "Stopped"));
     snprintf(vals[5], 64, "%s", bt_ctrl_boot_enabled() ? bu_tr("开", "ON") : bu_tr("关", "OFF"));
     snprintf(vals[6], 64, "%s", bu_tr("按 A 重启", "Press A"));
+    snprintf(vals[7], 64, "%s", cfg->hfp_battery ? bu_tr("开", "ON") : bu_tr("关", "OFF"));
 
-    static const int IS_CH[BT_CTRL_ROWS] = { 1, 1, 1, 0, 1, 1, 0 };
+    static const int IS_CH[BT_CTRL_ROWS] = { 1, 1, 1, 0, 1, 1, 0, 1 };
 
     int ly = hy + hh + 12;
     int lh = SU_CONTENT_H - (ly - SU_CONTENT_Y);
@@ -719,12 +731,13 @@ static void render_ctrl_sub(const BuTheme *th) {
     int row_h = (lh - 24 - (vis - 1) * 8) / vis;
     if (row_h > 62) row_h = 62;
     for (int k = 0; k < vis; k++) {
-        int i = g_bt.ctrl_scroll + k;
-        if (i >= BT_CTRL_ROWS) break;
+        int pos = g_bt.ctrl_scroll + k;
+        if (pos >= g_bt.row_count) break;
+        int i = g_bt.rows[pos];
         int ry = ly + 12 + k * (row_h + 8);
         int rx = SU_CONTENT_X + 14;
         int rw = SU_CONTENT_W - 40;
-        int is_sel = (i == g_bt.ctrl_sel);
+        int is_sel = (pos == g_bt.ctrl_sel);
 
         bu_fill_round_rect(rx, ry, rw, row_h, 10,
                            is_sel ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
@@ -741,7 +754,7 @@ static void render_ctrl_sub(const BuTheme *th) {
                                  g_bt.snap.preview_playing && i == 3 ? th->colors[BU_COL_OK] : th->colors[BU_COL_ACCENT]);
         }
     }
-    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_bt.ctrl_scroll, vis, BT_CTRL_ROWS);
+    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_bt.ctrl_scroll, vis, g_bt.row_count);
 }
 
 static void render_devs_sub(const BuTheme *th) {
@@ -806,16 +819,25 @@ static void render_devs_sub(const BuTheme *th) {
 
         bu_draw_text(BU_FONT_M, d->name[0] ? d->name : d->mac, rx + 16, ry + 8, rw - 290, BU_ALIGN_LEFT,
                      d->connected ? th->colors[BU_COL_OK] : (is_sel ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]));
-        char meta[96];
-        snprintf(meta, sizeof(meta), "%s  ·  %s", d->mac,
-                 d->is_audio ? bu_tr("蓝牙音频", "BT Audio") : bu_tr("蓝牙设备", "BT Device"));
+        char meta[112];
+        if (d->connected && g_bt.snap.bat_pct >= 0 && strcasecmp(g_bt.snap.dev_mac, d->mac) == 0) {
+            snprintf(meta, sizeof(meta), "%s  ·  %s  ·  %s %d%%", d->mac,
+                     d->is_audio ? bu_tr("蓝牙音频", "BT Audio") : bu_tr("蓝牙设备", "BT Device"),
+                     bu_tr("电量", "Bat"), g_bt.snap.bat_pct);
+        } else {
+            snprintf(meta, sizeof(meta), "%s  ·  %s", d->mac,
+                     d->is_audio ? bu_tr("蓝牙音频", "BT Audio") : bu_tr("蓝牙设备", "BT Device"));
+        }
         bu_draw_text(BU_FONT_XS, meta, rx + 16, ry + row_h - 28, rw - 290, BU_ALIGN_LEFT,
                      th->colors[BU_COL_TEXT_MUTED]);
 
+        int can_switch = (!d->connected && d->has_link_key && g_bt.snap.connected &&
+                          strcasecmp(g_bt.snap.dev_mac, d->mac) != 0);
         const char *st_t = d->connected ? bu_tr("已连接 (A断开)", "Connected (A Disc)")
+                         : (can_switch ? bu_tr("已配对 (A快切)", "Bonded (A Switch)")
                          : (d->has_link_key ? bu_tr("已绑密钥 (A秒连)", "Bonded (A Conn)")
                          : ((d->paired || d->trusted) ? bu_tr("缺密钥 (A重配)", "No Key (A Pair)")
-                                                      : bu_tr("附近 (A配对)", "Nearby (A Pair)")));
+                                                      : bu_tr("附近 (A配对)", "Nearby (A Pair)"))));
         BuColor sc = d->connected ? th->colors[BU_COL_OK]
                    : (d->has_link_key ? th->colors[BU_COL_ACCENT]
                    : ((d->paired || d->trusted) ? th->colors[BU_COL_WARN] : th->colors[BU_COL_TEXT_SUB]));
@@ -1032,7 +1054,6 @@ static void render_popup(const BuTheme *th, uint32_t now_ms) {
 
 static void pg_render(uint32_t now_ms) {
     const BuTheme *th = bu_theme_get_active();
-    render_subtabs(th);
     if (g_bt.sub_tab == BT_SUB_CTRL)       render_ctrl_sub(th);
     else if (g_bt.sub_tab == BT_SUB_DEVS)  render_devs_sub(th);
     else if (g_bt.sub_tab == BT_SUB_CODEC) render_codec_sub(th);
@@ -1063,6 +1084,26 @@ static int pg_get_hints(BuHintItem *out, int max_n) {
     return 4;
 }
 
+static int pg_is_modal_active(void) { return g_bt.pop_open || g_bt.confirm.open; }
+
+static void pg_set_view(int view) {
+    if (g_bt.sub_tab == BT_SUB_DEVS && view != BT_VIEW_DEVS) bt_scan_stop_discovery();
+    g_bt.pop_open = 0;
+    g_bt.confirm.open = 0;
+    g_bt.confirm_mac[0] = '\0';
+    const int *rows = (view == BT_VIEW_SERVICE) ? k_service_rows : k_status_rows;
+    if (rows != g_bt.rows) {
+        g_bt.rows = rows;
+        g_bt.row_count = (int)((view == BT_VIEW_SERVICE ? sizeof(k_service_rows) : sizeof(k_status_rows)) / sizeof(int));
+        g_bt.ctrl_sel = 0;
+        g_bt.ctrl_scroll = 0;
+    }
+    g_bt.sub_tab = (view == BT_VIEW_DEVS) ? BT_SUB_DEVS : (view == BT_VIEW_CODEC) ? BT_SUB_CODEC
+                 : (view == BT_VIEW_DIAG) ? BT_SUB_DIAG : BT_SUB_CTRL;
+    if (g_bt.sub_tab == BT_SUB_DEVS && g_bt.snap.bt_rfkill) bt_scan_refresh_async();
+    else if (g_bt.sub_tab == BT_SUB_DIAG) refresh_logs(1);
+}
+
 static const SuPage k_bluetooth_page = {
     .id = SU_PAGE_BLUETOOTH,
     .title = pg_title,
@@ -1073,7 +1114,9 @@ static const SuPage k_bluetooth_page = {
     .handle_input = pg_handle_input,
     .update = pg_update,
     .render = pg_render,
-    .get_hints = pg_get_hints
+    .get_hints = pg_get_hints,
+    .is_modal_active = pg_is_modal_active,
+    .set_view = pg_set_view
 };
 
 const SuPage *su_page_bluetooth(void) {

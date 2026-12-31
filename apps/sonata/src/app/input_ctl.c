@@ -163,6 +163,11 @@ void process_event(const SDL_Event *e) {
             fclose(f);
         }
     }
+    /* The handheld's buttons arrive as joystick and hat events, a keyboard as key events. */
+    if (!platform_is_screen_off() && !g_fn_hold_lock &&
+        (e->type == SDL_JOYBUTTONDOWN || (e->type == SDL_JOYHATMOTION && e->jhat.value) ||
+         (e->type == SDL_KEYDOWN && !e->key.repeat)))
+        platform_led_note_key();
     switch (e->type) {
     case SDL_KEYDOWN: {
         if (e->key.repeat) break;

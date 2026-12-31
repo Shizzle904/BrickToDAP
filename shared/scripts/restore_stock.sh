@@ -23,10 +23,22 @@ if [ -d "$STARTS_DIR" ]; then
     done
 fi
 
-if [ -f /mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh ]; then
-    sh /mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh restore_all || true
-fi
+# Boot speed-ups live in SettingsUI now; older cards only have the standalone app folder
+for bb in /mnt/SDCARD/Apps/SettingsUI/bootboost.sh /mnt/SDCARD/Apps/BrickBootBoost/bootboost.sh; do
+    if [ -f "$bb" ]; then
+        sh "$bb" restore_all || true
+        break
+    fi
+done
 
+if [ -f /tmp/brick_led_top_stock ]; then
+    top_v="$(cat /tmp/brick_led_top_stock 2>/dev/null | tr -d '\r\n ')"
+    case "$top_v" in
+        ''|*[!0-9]*) ;;
+        *) [ -w /sys/class/led_anim/max_scale ] && echo "$top_v" > /sys/class/led_anim/max_scale 2>/dev/null || true ;;
+    esac
+    rm -f /tmp/brick_led_top_stock
+fi
 killall -CONT led_daemon.sh trimui_scened 2>/dev/null || true
 killall brick_osd brick_idle 2>/dev/null || true
 killall -CONT trimui_osdd 2>/dev/null || true

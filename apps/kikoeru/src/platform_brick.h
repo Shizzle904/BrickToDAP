@@ -111,6 +111,7 @@ void          platform_led_claim(void);
 void          platform_led_release(void);
 int           platform_led_get_override(void);
 void          platform_led_set_override(int on);
+void          platform_led_set_status(const BpLedStatus *st);   /* for the status colours */
 void          platform_led_update_vu(uint8_t r, uint8_t g, uint8_t b,
                                      float vu_l, float vu_r, int playing,
                                      int bat_pct, int charging);

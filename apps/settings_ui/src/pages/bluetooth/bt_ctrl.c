@@ -192,6 +192,18 @@ int bt_ctrl_switch_codec(const char *codec) {
     return send_daemon_cmd(buf);
 }
 
+int bt_ctrl_switch_device(const char *mac) {
+    if (!bt_is_valid_mac(mac)) return -1;
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "switch %.17s\n", mac);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return -1;
+    return send_daemon_cmd(buf);
+}
+
+int bt_ctrl_disconnect_device(void) {
+    return send_daemon_cmd("disconnect\n");
+}
+
 int bt_ctrl_avrcp_max(void)     { return send_daemon_cmd("avrcp_max\n"); }
 int bt_ctrl_preview_start(void) { return send_daemon_cmd("preview_start\n"); }
 int bt_ctrl_preview_stop(void)  { return send_daemon_cmd("preview_stop\n"); }

@@ -29,7 +29,7 @@ static SDL_Color paper_ink(void) { return st.light ? K_INK : st.text; }
 static int fh(int f) { return fonts[f] ? TTF_FontHeight(fonts[f]) : S(24); }
 
 static int is_grid_kind(int kind) { return kind == VK_ALBUMS || kind == VK_ARTISTS || kind == VK_ARTIST_ALBUMS; }
-static int is_list_kind(int kind) { return kind == VK_SONGS || kind == VK_ALBUM_SONGS || kind == VK_PL_SONGS || kind == VK_FOLDERS; }
+static int is_list_kind(int kind) { return kind == VK_SONGS || kind == VK_ALBUM_SONGS || kind == VK_PL_SONGS || kind == VK_SMART_SONGS || kind == VK_FOLDERS; }
 
 int skin_grid_kind(int sk) {
     switch (sk) {
@@ -196,6 +196,7 @@ static const char *tab_name(int i) {
     case 2:  return TR("歌曲", "Songs");
     case 3:  return TR("文件夹", "Folders");
     case 4:  return TR("歌单", "Lists");
+    case 5:  return TR("智能", "Smart");
     default: return TR("下载", "DL");
     }
 }
@@ -209,7 +210,12 @@ void draw_header_skin(int sk, const View *v, int n) {
     int x_end;
     if (vd == 0) {
         int x = S(20);
-        if (sk == SK_MAGAZINE) x += sk_text_vc(F_L, "SONATA", x, 0, bh, S(220), 0, st.text) + S(26);
+        if (sk == SK_MAGAZINE) {
+            int need = 0;                 /* the wordmark gives way when the tabs would reach the clock */
+            for (int i = 0; i < NTABS; i++) need += chain_width(F_M, tab_name(i)) + S(22);
+            if (need + chain_width(F_L, "SONATA") + S(46) < W - S(210))
+                x += sk_text_vc(F_L, "SONATA", x, 0, bh, S(220), 0, st.text) + S(26);
+        }
         if (sk == SK_TURNTABLE) {
             sk_tex(sk_vinyl_tex(), x, bh / 2 - S(15), S(30), S(30), 0.0f, 255);
             sk_disc(x + S(15), bh / 2, S(5), st.accent);
@@ -268,6 +274,9 @@ void draw_header_skin(int sk, const View *v, int n) {
             snprintf(b, sizeof b, TR("%s  \xC2\xB7  %d 首曲目", "%s  \xC2\xB7  %d tracks"), g_albums[v->param].artist, n);
         } else if (v->kind == VK_PL_SONGS) {
             title = pls[v->param].name;
+            snprintf(b, sizeof b, TR("%d 首歌曲", "%d songs"), n);
+        } else if (v->kind == VK_SMART_SONGS) {
+            title = smart_title(v->param);
             snprintf(b, sizeof b, TR("%d 首歌曲", "%d songs"), n);
         } else {
             title = g_artists[v->param].name;

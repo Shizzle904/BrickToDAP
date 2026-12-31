@@ -26,7 +26,7 @@
 #define FAV_PL_NAME   "Favorites"
 #define TINT_ALPHA    204
 #define USB_OPT_COUNT 6
-#define NTABS         6
+#define NTABS         7
 #define THUMB_CAP     150
 #define NFB           10
 
@@ -96,10 +96,12 @@ enum {
     M_QUEUE, M_SLEEP, M_FAV, M_LYRICS, M_LRC_OFFSET,
     M_KEEP_AWAKE, M_ECO, M_CPU, M_CPU_UV, M_LED, M_DIM,
     M_SOUND, M_SUB_HW, M_SUB_BT, M_CONTROLS,
-    M_BT_CONN, M_BT_DEV, M_BT_CODEC, M_BT_SETTINGS, M_HW_CENTER, M_POWER_SETTINGS
+    M_BT_CONN, M_BT_DEV, M_BT_CODEC, M_BT_SETTINGS, M_HW_CENTER, M_POWER_SETTINGS,
+    M_SLEEP_END
 };
+enum { SLEEP_END_PAUSE = 0, SLEEP_END_DEEP, SLEEP_END_POWEROFF, SLEEP_END_COUNT };   /* what the timer does */
 enum { SLEEP_OFF = 0, SLEEP_15M, SLEEP_30M, SLEEP_45M, SLEEP_60M, SLEEP_TRACK, SLEEP_ALBUM, SLEEP_COUNT };
-enum { VK_ALBUMS, VK_ARTISTS, VK_SONGS, VK_FOLDERS, VK_ARTIST_ALBUMS, VK_ALBUM_SONGS, VK_DOWNLOAD, VK_PLAYLISTS, VK_PL_SONGS };
+enum { VK_ALBUMS, VK_ARTISTS, VK_SONGS, VK_FOLDERS, VK_ARTIST_ALBUMS, VK_ALBUM_SONGS, VK_DOWNLOAD, VK_PLAYLISTS, VK_PL_SONGS, VK_SMART, VK_SMART_SONGS };
 enum { KR_NONE, KR_CHANGED, KR_SUBMIT, KR_CANCEL, KR_RIGHT };
 enum { DS_HOME, DS_KEYS, DS_SEARCH, DS_QUEUE };
 
@@ -198,6 +200,10 @@ extern int           g_usb_toggling;
 extern int           vis_mode;
 extern int           g_sleep_mode;
 extern Uint32        g_sleep_end_ms;
+extern int           g_sleep_end;          /* SLEEP_END_* */
+extern int           g_poweroff_pending;   /* power off once cleanup() has run */
+const char *sleep_end_label(int v);
+void        sonata_deep_sleep(void);
 extern Lyrics        g_lrc;
 extern int           g_lrc_song, g_lrc_view, g_lrc_scroll;
 extern int           g_lrc_manual, g_lrc_manual_idx;
@@ -490,6 +496,8 @@ int  view_n(const View *v);
 int  album_of(const View *v, int i);
 int  song_of(const View *v, int i);
 int  browse_visible_rows(void);
+void smart_invalidate(void);             /* the library changed: rebuild on next use */
+const char *smart_title(int kind);       /* a PsList value */
 void switch_tab(int d);
 void draw_header(const View *v, int n);
 void draw_browse(void);

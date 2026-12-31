@@ -33,9 +33,19 @@ SHELL_OBJS := \
 
 BOOT_OBJ := $(OBJ_DIR)/boot_check.o
 
+# Installer step list: framebuffer only, no libraries
+INSTUI_BIN := $(OUT_DIR)/bin/brick_install_ui
+INSTUI_OBJ := $(OBJ_DIR)/install_ui.o
+
 .PHONY: all package clean
 
-all: $(SHELL_BIN) $(BOOT_BIN) package
+all: $(SHELL_BIN) $(BOOT_BIN) $(INSTUI_BIN) package
+
+$(INSTUI_BIN): $(INSTUI_OBJ)
+	@mkdir -p $(dir $@)
+	$(CC) $(INSTUI_OBJ) -o $@
+	$(STRIP) $@
+	@echo "[ELF] Built $@"
 
 $(SHELL_BIN): $(SHELL_OBJS) $(OUT_DIR)/lib/libbrick_ui.a $(OUT_DIR)/lib/libbrick_platform.a $(OUT_DIR)/lib/libbrick_ipc.a
 	@mkdir -p $(dir $@)
@@ -49,15 +59,19 @@ $(BOOT_BIN): $(BOOT_OBJ) $(OUT_DIR)/lib/libbrick_platform.a
 	$(STRIP) $@
 	@echo "[ELF] Built $@"
 
+$(OBJ_DIR)/install_ui.o: $(MOD_DIR)/src/install_text.h
+
 $(OBJ_DIR)/%.o: $(MOD_DIR)/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-package: $(SHELL_BIN) $(BOOT_BIN)
+package: $(SHELL_BIN) $(BOOT_BIN) $(INSTUI_BIN)
 	@rm -rf $(DIST_DIR)
 	@mkdir -p $(DIST_DIR)/themes $(DIST_DIR)/fonts $(DIST_DIR)/scripts $(DIST_DIR)/certs
 	@cp $(SHELL_BIN) $(DIST_DIR)/bricktodap
 	@cp $(BOOT_BIN) $(DIST_DIR)/brick_boot_check
+	@cp $(INSTUI_BIN) $(DIST_DIR)/brick_install_ui
+	@chmod +x $(DIST_DIR)/brick_install_ui
 	@cp $(MOD_DIR)/pkg/launch.sh $(DIST_DIR)/launch.sh
 	@cp $(MOD_DIR)/pkg/config.json $(DIST_DIR)/config.json
 	@cp -r $(ROOT_DIR)/shared/themes/* $(DIST_DIR)/themes/
@@ -68,4 +82,4 @@ package: $(SHELL_BIN) $(BOOT_BIN)
 	@echo "[PKG] Staged $(DIST_DIR)"
 
 clean:
-	rm -f $(SHELL_OBJS) $(BOOT_OBJ) $(SHELL_BIN) $(BOOT_BIN)
+	rm -f $(SHELL_OBJS) $(BOOT_OBJ) $(INSTUI_OBJ) $(SHELL_BIN) $(BOOT_BIN) $(INSTUI_BIN)

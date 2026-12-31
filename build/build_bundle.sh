@@ -124,7 +124,7 @@ for d in usbaudio btaudio powertuner tailscale; do
 done
 
 # 3. Integrated Apps (/mnt/SDCARD/Apps/<AppName>/)
-for app_dir in SonataBrick Kikoeru Jellyfin BrickDAC BrickBT BrickGamepad BrickBootBoost SettingsUI; do
+for app_dir in SonataBrick Kikoeru Jellyfin BrickDAC BrickBT BrickGamepad SettingsUI; do
     if [ -d "$ROOT_DIR/out/dist/Apps/$app_dir" ]; then
         mkdir -p "$STAGE_DIR/Apps/$app_dir"
         cp -a "$ROOT_DIR/out/dist/Apps/$app_dir/." "$STAGE_DIR/Apps/$app_dir/"
@@ -187,7 +187,7 @@ while IFS= read -r -d '' ef; do
             elf_bad=1
         fi
         case "$(basename "$ef")" in
-            bricktodap|brick_boot_check|settings_ui|powertuner_daemon|brick_osd|brick_idle|btaudio_daemon|tailscale_state_pub|brick_gamepad)
+            bricktodap|brick_boot_check|brick_install_ui|settings_ui|powertuner_daemon|brick_osd|brick_idle|btaudio_daemon|tailscale_state_pub|brick_gamepad)
                 if "$READELF" -d "$ef" 2>/dev/null | grep -q "libasound"; then
                     echo "ERROR: Protected binary $ef dynamically links libasound!" >&2
                     elf_bad=1

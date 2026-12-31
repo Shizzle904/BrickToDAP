@@ -89,6 +89,7 @@ void engine_start_queue(const int *songs, int n, int startpos); /* songs==NULL: 
 int  engine_shuffle_queue(const int *songs, int n);              /* returns first song */
 void engine_toggle_pause(void);
 void engine_set_pause(int p);
+void engine_pause_silent(void);
 void engine_next(void);
 void engine_prev(void);
 void engine_seek(double delta_sec);

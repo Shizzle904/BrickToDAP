@@ -1,6 +1,7 @@
 #ifndef VIBE_PLATFORM_H
 #define VIBE_PLATFORM_H
 
+#include "brick_platform.h"   /* BpLedStatus */
 #include <SDL.h>
 
 /* Display / safe screen-off / dim night mode (/dev/disp ioctl, never fb0/blank) */
@@ -32,15 +33,22 @@ typedef enum {
     LED_MODE_OFF = 0,    /* 关闭 */
     LED_MODE_STATIC = 1, /* 静态跟随封面/主题色 */
     LED_MODE_VU = 2,     /* 音频律动 (立体声 VU) */
-    LED_MODE_COUNT = 3
+    LED_MODE_STATIC_ALL = 3, /* 同上两种，但整条覆盖分区设置 */
+    LED_MODE_VU_ALL = 4,
+    LED_MODE_COUNT = 5
 } LedMode;
 
 void        platform_led_shutdown(void);
 void        platform_led_set_mode(LedMode mode);
 LedMode     platform_led_get_mode(void);
 const char *platform_led_mode_label(LedMode mode);
+void        platform_led_note_key(void);
+int         platform_led_screen_off_live(void);   /* the VU effect runs with the screen off */
+int         platform_led_key_fading(void);
+const char *platform_led_mode_hint(LedMode mode);
 void        platform_led_set_screen_off_dark(int dark_on_screen_off);
 int         platform_led_dark_on_screen_off(void);   /* any Eco tier, or led_screen_off=1 */
+void        platform_led_set_status(const BpLedStatus *st);   /* for the status colours */
 void        platform_led_update(SDL_Color accent, float vu_l, float vu_r, int playing,
                                 int low_power_dim, int bat_pct, int charging, int in_bg);
 

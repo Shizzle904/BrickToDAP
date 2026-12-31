@@ -71,6 +71,10 @@ int main(void) {
     CHECK(ring[2 * ((1000 + ramp - 1) & 1023)] == 0.0f, "tail ends in silence");
     CHECK(ring[2 * 999] == 1.0f && ring[2 * ((1000 + ramp) & 1023)] == 1.0f, "tail stays in its range");
 
+    CHECK(ba_sleep_fade_gain(60000u) == 1.0f && ba_sleep_fade_gain(BA_SLEEP_FADE_MS) == 1.0f, "sleep fade: unity before the last 30 s");
+    CHECK(ba_sleep_fade_gain(BA_SLEEP_FADE_MS / 2u) == 0.25f, "sleep fade: squared curve");
+    CHECK(ba_sleep_fade_gain(0u) == 0.0f, "sleep fade: ends in silence");
+
     printf(fails ? "test_fade: %d failure(s)\n" : "test_fade: all tests passed\n", fails);
     return fails ? 1 : 0;
 }

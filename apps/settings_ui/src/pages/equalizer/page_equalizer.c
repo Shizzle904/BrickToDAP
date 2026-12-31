@@ -28,8 +28,9 @@ enum {
 };
 
 #define EQ_CTRL_ROWS 11
-/* Shown first: headphone attenuation (9) and balance (10); the numbers are what run_ctrl_item takes. */
-static const int k_ctrl_order[EQ_CTRL_ROWS] = { 9, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+/* The control rows are split over two screens; the numbers are what run_ctrl_item takes. */
+static const int k_tune_rows[] = { 9, 10, 2, 3, 4, 5, 8 };  /* headphone, global EQ switches */
+static const int k_service_rows[] = { 0, 1, 6, 7 };         /* daemon, autostart, curve, plugin */
 #define EQ_LOG_BUF   80
 #define EQ_LOG_VIS   6
 
@@ -44,6 +45,8 @@ typedef struct {
 
     int           ctrl_sel;
     int           ctrl_scroll;
+    const int    *rows;   /* k_tune_rows or k_service_rows */
+    int           row_count;
     int           preset_sel;
 
     char          log_lines[EQ_LOG_BUF][160];
@@ -432,17 +435,6 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
         return 1;
     }
 
-    if (ev->kind == BP_EV_PRESS && ev->btn == BP_BTN_SELECT) {
-        flush_eq_if_dirty(1);
-        g_eq.sub_tab = (g_eq.sub_tab + 1) % EQ_SUB_COUNT;
-        if (g_eq.sub_tab == EQ_SUB_DAC) {
-            audio_ctrl_poll(&g_eq.snap);
-            (void)audio_ctrl_get_dac_detail(&g_eq.snap, &g_eq.dac);
-        } else if (g_eq.sub_tab == EQ_SUB_PRESETS) {
-            refresh_logs(1);
-        }
-        return 1;
-    }
 
     if (ev->kind == BP_EV_DIR_PRESS) {
         if (g_eq.sub_tab == EQ_SUB_CURVE) {
@@ -451,10 +443,10 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
             if (ev->btn == BP_BTN_UP)    { adjust_eq_param(+1); return 1; }
             if (ev->btn == BP_BTN_DOWN)  { adjust_eq_param(-1); return 1; }
         } else if (g_eq.sub_tab == EQ_SUB_DAC) {
-            if (ev->btn == BP_BTN_UP)    { g_eq.ctrl_sel = (g_eq.ctrl_sel + EQ_CTRL_ROWS - 1) % EQ_CTRL_ROWS; ensure_ctrl_visible(5); return 1; }
-            if (ev->btn == BP_BTN_DOWN)  { g_eq.ctrl_sel = (g_eq.ctrl_sel + 1) % EQ_CTRL_ROWS; ensure_ctrl_visible(5); return 1; }
-            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], -1); return 1; }
-            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], +1); return 1; }
+            if (ev->btn == BP_BTN_UP)    { g_eq.ctrl_sel = (g_eq.ctrl_sel + g_eq.row_count - 1) % g_eq.row_count; ensure_ctrl_visible(5); return 1; }
+            if (ev->btn == BP_BTN_DOWN)  { g_eq.ctrl_sel = (g_eq.ctrl_sel + 1) % g_eq.row_count; ensure_ctrl_visible(5); return 1; }
+            if (ev->btn == BP_BTN_LEFT)  { step_ctrl_choice(g_eq.rows[g_eq.ctrl_sel], -1); return 1; }
+            if (ev->btn == BP_BTN_RIGHT) { step_ctrl_choice(g_eq.rows[g_eq.ctrl_sel], +1); return 1; }
         } else if (g_eq.sub_tab == EQ_SUB_PRESETS) {
             int pcount = 0;
             (void)audio_ctrl_presets(&pcount);
@@ -533,9 +525,9 @@ static int pg_handle_input(const BpInputEvent *ev, int *out_want_quit) {
                 return 1;
             }
         } else if (g_eq.sub_tab == EQ_SUB_DAC) {
-            if (ev->btn == BP_BTN_A)  { run_ctrl_item(k_ctrl_order[g_eq.ctrl_sel]); return 1; }
-            if (ev->btn == BP_BTN_L2) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], -1); return 1; }
-            if (ev->btn == BP_BTN_R2) { step_ctrl_choice(k_ctrl_order[g_eq.ctrl_sel], +1); return 1; }
+            if (ev->btn == BP_BTN_A)  { run_ctrl_item(g_eq.rows[g_eq.ctrl_sel]); return 1; }
+            if (ev->btn == BP_BTN_L2) { step_ctrl_choice(g_eq.rows[g_eq.ctrl_sel], -1); return 1; }
+            if (ev->btn == BP_BTN_R2) { step_ctrl_choice(g_eq.rows[g_eq.ctrl_sel], +1); return 1; }
             if (ev->btn == BP_BTN_X) {
                 audio_ctrl_poll(&g_eq.snap);
                 (void)audio_ctrl_get_dac_detail(&g_eq.snap, &g_eq.dac);
@@ -616,30 +608,6 @@ static void draw_scrollbar(int x, int y, int h, int offset, int vis, int total) 
     int max_off = total - vis;
     int th_y = y + ((h - th_h) * offset) / (max_off > 0 ? max_off : 1);
     bu_fill_round_rect(x, th_y, 6, th_h, 3, th->colors[BU_COL_ACCENT]);
-}
-
-static void render_subtabs(const BuTheme *th) {
-    const char *names[EQ_SUB_COUNT] = {
-        bu_tr("10段频响 EQ", "10-Band EQ"),
-        bu_tr("设备与控制", "Devices & Ctrl"),
-        bu_tr("预设与日志", "Presets & Logs")
-    };
-    int tw = 216;
-    int gap = 12;
-    for (int i = 0; i < EQ_SUB_COUNT; i++) {
-        int x = SU_CONTENT_X + i * (tw + gap);
-        int act = (i == g_eq.sub_tab);
-        bu_fill_round_rect(x, SU_CONTENT_Y, tw, 38, 10,
-                           act ? th->colors[BU_COL_CARD_SEL] : th->colors[BU_COL_CARD]);
-        bu_draw_round_outline(x, SU_CONTENT_Y, tw, 38, 10, act ? 2 : 1,
-                              act ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD_BORDER]);
-        bu_draw_text_vcenter(BU_FONT_XS, names[i], x + 10, SU_CONTENT_Y, 38, tw - 20,
-                             BU_ALIGN_CENTER,
-                             act ? th->colors[BU_COL_TEXT] : th->colors[BU_COL_TEXT_SUB]);
-    }
-    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("SELECT 切子页", "SELECT Subtab"),
-                         SU_CONTENT_X + SU_CONTENT_W - 220, SU_CONTENT_Y, 38, 220,
-                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
 }
 
 static void draw_eq_graph(const BuTheme *th, int gx, int gy, int gw, int gh, const UsbEqShm *shm) {
@@ -974,8 +942,8 @@ static void render_dac_sub(const BuTheme *th) {
     if (row_h > 62) row_h = 62;
     for (int k = 0; k < vis; k++) {
         int pos = g_eq.ctrl_scroll + k;
-        if (pos >= EQ_CTRL_ROWS) break;
-        int i = k_ctrl_order[pos];
+        if (pos >= g_eq.row_count) break;
+        int i = g_eq.rows[pos];
         int ry = ly + 12 + k * (row_h + 8);
         int rx = SU_CONTENT_X + 14;
         int rw = SU_CONTENT_W - 40;
@@ -996,7 +964,7 @@ static void render_dac_sub(const BuTheme *th) {
                                  th->colors[BU_COL_ACCENT]);
         }
     }
-    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_eq.ctrl_scroll, vis, EQ_CTRL_ROWS);
+    draw_scrollbar(SU_CONTENT_X + SU_CONTENT_W - 18, ly + 12, lh - 24, g_eq.ctrl_scroll, vis, g_eq.row_count);
 }
 
 static void render_presets_sub(const BuTheme *th) {
@@ -1091,7 +1059,6 @@ static void render_save_modal(const BuTheme *th) {
 
 static void pg_render(uint32_t now_ms) {
     const BuTheme *th = bu_theme_get_active();
-    render_subtabs(th);
     if (g_eq.sub_tab == EQ_SUB_CURVE) render_curve_sub(th);
     else if (g_eq.sub_tab == EQ_SUB_DAC) render_dac_sub(th);
     else render_presets_sub(th);
@@ -1125,6 +1092,28 @@ static int pg_get_hints(BuHintItem *out, int max_n) {
     return 4;
 }
 
+static int pg_is_modal_active(void) { return g_eq.save_modal_open || g_eq.confirm.open; }
+
+static void pg_set_view(int view) {
+    flush_eq_if_dirty(1);
+    g_eq.save_modal_open = 0;
+    g_eq.confirm.open = 0;
+    const int *rows = (view == EQ_VIEW_SERVICE) ? k_service_rows : k_tune_rows;
+    if (rows != g_eq.rows) {
+        g_eq.rows = rows;
+        g_eq.row_count = (int)((view == EQ_VIEW_SERVICE ? sizeof(k_service_rows) : sizeof(k_tune_rows)) / sizeof(int));
+        g_eq.ctrl_sel = 0;
+        g_eq.ctrl_scroll = 0;
+    }
+    g_eq.sub_tab = (view == EQ_VIEW_CURVE) ? EQ_SUB_CURVE : (view == EQ_VIEW_PRESETS) ? EQ_SUB_PRESETS : EQ_SUB_DAC;
+    if (g_eq.sub_tab == EQ_SUB_DAC) {
+        audio_ctrl_poll(&g_eq.snap);
+        (void)audio_ctrl_get_dac_detail(&g_eq.snap, &g_eq.dac);
+    } else if (g_eq.sub_tab == EQ_SUB_PRESETS) {
+        refresh_logs(1);
+    }
+}
+
 static const SuPage k_equalizer_page = {
     .id = SU_PAGE_EQUALIZER,
     .title = pg_title,
@@ -1135,7 +1124,9 @@ static const SuPage k_equalizer_page = {
     .handle_input = pg_handle_input,
     .update = pg_update,
     .render = pg_render,
-    .get_hints = pg_get_hints
+    .get_hints = pg_get_hints,
+    .is_modal_active = pg_is_modal_active,
+    .set_view = pg_set_view
 };
 
 const SuPage *su_page_equalizer(void) {

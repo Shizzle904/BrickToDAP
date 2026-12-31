@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -499,6 +500,51 @@ static void test_powertuner_state(const char *rt) {
     printf("[PASS] test_powertuner_state\n");
 }
 
+static void test_monotonic_tiebreak_and_lock_timeout(const char *rt) {
+    /* 1. Verify bi_now_ms_monotonic() advances cleanly and tie-break picks newer player */
+    uint64_t t1 = bi_now_ms_monotonic();
+    usleep(5000);
+    uint64_t t2 = bi_now_ms_monotonic();
+    assert(t2 >= t1);
+
+    BiPlayerState kst = {0}, sst = {0}, act = {0};
+    kst.player = BI_PLAYER_KIKOERU;
+    kst.status = BI_PLAY_PAUSED;
+    snprintf(kst.title, sizeof(kst.title), "Kikoeru Older");
+    assert(bi_player_state_publish(NULL, &kst, t1, 1) == 0);
+
+    sst.player = BI_PLAYER_SONATA;
+    sst.status = BI_PLAY_PAUSED;
+    snprintf(sst.title, sizeof(sst.title), "Sonata Newer");
+    assert(bi_player_state_publish(NULL, &sst, t2 + 10ULL, 1) == 0);
+
+    assert(bi_player_get_active(&act) == 1);
+    assert(act.player == BI_PLAYER_SONATA);
+
+    /* 2. Verify bi_audio_route_lock() times out cleanly instead of blocking forever */
+    char lp[256];
+    snprintf(lp, sizeof(lp), "%s/audio_route.lock", rt);
+    int held_fd = open(lp, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+    assert(held_fd >= 0);
+    assert(flock(held_fd, LOCK_EX) == 0);
+
+    setenv("BI_AUDIO_ROUTE_LOCK_TIMEOUT_MS", "50", 1);
+    uint64_t lstart = bi_now_ms_monotonic();
+    int lrc = bi_audio_route_lock();
+    uint64_t lelapsed = bi_now_ms_monotonic() - lstart;
+    unsetenv("BI_AUDIO_ROUTE_LOCK_TIMEOUT_MS");
+    assert(lrc < 0);
+    assert(lelapsed >= 40ULL && lelapsed < 1000ULL);
+
+    flock(held_fd, LOCK_UN);
+    close(held_fd);
+
+    int ok_fd = bi_audio_route_lock();
+    assert(ok_fd >= 0);
+    bi_audio_route_unlock(ok_fd);
+    printf("[PASS] test_monotonic_tiebreak_and_lock_timeout\n");
+}
+
 int main(void) {
     char rt[128];
     snprintf(rt, sizeof(rt), "/tmp/bricktodap_test_ipc_%ld", (long)getpid());
@@ -514,6 +560,7 @@ int main(void) {
     test_inode_seqlock_and_tailscale_bool(rt);
     test_player_preempt_no_peers();
     test_powertuner_state(rt);
+    test_monotonic_tiebreak_and_lock_timeout(rt);
 
     cleanup_dir(rt);
     printf("ALL test_ipc TESTS PASSED\n");

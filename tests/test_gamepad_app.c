@@ -68,6 +68,7 @@ void bp_shutdown(void) {}
 void bp_keep_awake_acquire(const char *t) { (void)t; }
 void bp_keep_awake_release(const char *t) { (void)t; }
 int  bp_is_screen_off(void) { return m_screen_off; }
+int  bp_led_screen_follow(const char *owner, int prio, int dark) { (void)owner; (void)prio; (void)dark; return 0; }
 void bp_screen_wake(void) { m_screen_off = 0; }
 int  bp_powerkey_get_fd(void) { return -1; }
 int  bp_powerkey_is_down(void) { return 0; }

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../app_state.h"
+#include "../library/play_stats.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,35 @@
 /* ---------- browse model: tabs + drill-down views ---------- */
 View vs[8], saved_root[NTABS];
 int  vd, tab;
+
+/* ---------- smart playlists: built from the play statistics when opened ---------- */
+#define SMART_MAX   50
+#define SMART_KINDS 3
+static int smart_song[SMART_MAX], smart_n, smart_kind = -1;
+
+void smart_invalidate(void) { smart_kind = -1; }
+
+static void smart_ensure(int kind) {
+    if (kind == smart_kind) return;
+    smart_n = ps_build_list((PsList)kind, g_songs, g_nsongs, (long long)time(NULL), smart_song, SMART_MAX);
+    smart_kind = kind;
+}
+
+const char *smart_title(int kind) {
+    switch (kind) {
+    case PS_LIST_RECENT:    return TR("最近常听 Top 50", "Most Played Lately");
+    case PS_LIST_FORGOTTEN: return TR("久未重温", "Not Heard Lately");
+    default:                return TR("新导入 Top 50", "Recently Added");
+    }
+}
+
+static const char *smart_hint(int kind) {
+    switch (kind) {
+    case PS_LIST_RECENT:    return TR("最近 30 天听得最多的歌", "Played most in the last 30 days");
+    case PS_LIST_FORGOTTEN: return TR("听过，但超过 30 天没再听", "Heard before, not in the last 30 days");
+    default:                return TR("最近加进曲库的歌", "Newest songs in the library");
+    }
+}
 
 void grid_layout(void) {
     int area = H - S(60) - S(40);
@@ -30,7 +60,9 @@ void reset_roots(void) {
     saved_root[2] = (View){ VK_SONGS, 0, 0, 0 };
     saved_root[3] = (View){ VK_FOLDERS, 0, 0, 0 };
     saved_root[4] = (View){ VK_PLAYLISTS, 0, 0, 0 };
-    saved_root[5] = (View){ VK_DOWNLOAD, 0, 0, 0 };
+    saved_root[5] = (View){ VK_SMART, 0, 0, 0 };
+    saved_root[6] = (View){ VK_DOWNLOAD, 0, 0, 0 };
+    smart_invalidate();
     memset(g_dir_stack, 0, sizeof(g_dir_stack));
     folder_invalidate();
 }
@@ -44,7 +76,7 @@ int mini_bar_active(void) {
 }
 
 static int is_grid(int kind) {
-    return kind != VK_SONGS && kind != VK_ALBUM_SONGS && kind != VK_PL_SONGS && kind != VK_FOLDERS;
+    return kind != VK_SONGS && kind != VK_ALBUM_SONGS && kind != VK_PL_SONGS && kind != VK_SMART_SONGS && kind != VK_FOLDERS;
 }
 
 int view_n(const View *v) {
@@ -56,6 +88,8 @@ int view_n(const View *v) {
     case VK_DOWNLOAD: return 0;
     case VK_PLAYLISTS: return npl + 1;                 /* row 0 is "+ New Playlist" */
     case VK_PL_SONGS: return plv_n;
+    case VK_SMART: return SMART_KINDS;
+    case VK_SMART_SONGS: smart_ensure(v->param); return smart_n;
     case VK_ARTIST_ALBUMS: return (v->param >= 0 && v->param < g_nartists) ? g_artists[v->param].nalb : 0;
     default: return (v->param >= 0 && v->param < g_nalbums) ? g_albums[v->param].n : 0;
     }
@@ -68,6 +102,10 @@ int album_of(const View *v, int i) {
 int song_of(const View *v, int i) {
     if (v->kind == VK_SONGS) return g_sorted[i];
     if (v->kind == VK_PL_SONGS) return plv_song[i];
+    if (v->kind == VK_SMART_SONGS) {
+        smart_ensure(v->param);
+        return (i >= 0 && i < smart_n) ? smart_song[i] : -1;
+    }
     if (v->kind == VK_FOLDERS) {
         folder_ensure_loaded(g_dir_stack[vd]);
         return (i >= 0 && i < g_nfent && !g_fent[i].is_dir) ? g_fent[i].song_idx : -1;
@@ -110,7 +148,7 @@ void draw_header(const View *v, int n) {
     if (vd == 0) {
         const char *tn[NTABS] = {
             TR("专辑", "Albums"), TR("艺人", "Artists"), TR("歌曲", "Songs"),
-            TR("文件夹", "Folders"), TR("歌单", "Lists"), TR("下载", "DL")
+            TR("文件夹", "Folders"), TR("歌单", "Lists"), TR("智能", "Smart"), TR("下载", "DL")
         };
         int x = S(20);
         for (int i = 0; i < NTABS; i++) {
@@ -119,7 +157,7 @@ void draw_header(const View *v, int n) {
                 fill(x, S(50), w, S(8), st.accent.r, st.accent.g, st.accent.b, 70);
                 fill(x, S(53), w, S(3), st.accent.r, st.accent.g, st.accent.b, 255);
             }
-            x += w + S(22);
+            x += w + (g_ui_lang == LANG_ZH ? S(22) : S(15));   /* seven tabs: English runs long */
         }
         tabs_end = x - S(22);
         if (n > 0 && v->kind != VK_DOWNLOAD) {
@@ -136,6 +174,9 @@ void draw_header(const View *v, int n) {
         tabs_end = S(24) + draw_text_vcenter(F_L, pls[v->param].name, S(24), 0, bar_h, W * 2 / 3, 0, WHITE);
         if (g_ui_lang == LANG_ZH) snprintf(b, sizeof b, "%d 首歌曲", n);
         else snprintf(b, sizeof b, "%d song%s", n, n == 1 ? "" : "s");
+    } else if (v->kind == VK_SMART_SONGS) {
+        tabs_end = S(24) + draw_text_vcenter(F_L, smart_title(v->param), S(24), 0, bar_h, W * 2 / 3, 0, WHITE);
+        snprintf(b, sizeof b, TR("%d 首歌曲", "%d songs"), n);
     } else {
         tabs_end = S(24) + draw_text_vcenter(F_L, g_artists[v->param].name, S(24), 0, bar_h, W * 2 / 3, 0, WHITE);
         snprintf(b, sizeof b, TR("%d 张专辑", "%d albums"), n);
@@ -261,6 +302,28 @@ static void draw_playlists(View *v, int n) {
     draw_header(v, n);
 }
 
+static void draw_smart(View *v) {
+    int bgr, bgg, bgb; theme_rgb(0, 0, 0, 0, &bgr, &bgg, &bgb);
+    anim = 0; glow_target(pick_color(0x00DCFF)); glow_step();
+    fill(0, 0, W, H, bgr, bgg, bgb, 255);
+    int y0 = S(60), rowh = S(96), x = S(28), w = W - S(56);
+    if (v->sel >= SMART_KINDS) v->sel = SMART_KINDS - 1;
+    if (v->sel < 0) v->sel = 0;
+    for (int i = 0; i < SMART_KINDS; i++) {
+        int y = y0 + S(8) + i * rowh, sel = (i == v->sel);
+        draw_text(F_L, smart_title(i), x + S(20), y + S(10), w - S(40), 0, sel ? WHITE : GRAY);
+        draw_text(F_S, smart_hint(i), x + S(20), y + S(52), w - S(40), 0, DIM);
+        if (sel) glow_rect(x - S(8), y, w + S(16), rowh - S(10));
+    }
+    draw_mini_player();
+    draw_footer(sn.valid && !sn.ended
+        ? TR("A 打开   B 后台   L1/R1 切页   START 播放页   MENU 菜单",
+             "A Open   B Bg   L1/R1 Tabs   START Now   MENU Options")
+        : TR("A 打开   B 桌面   L1/R1 切页   START 续播   MENU 菜单",
+             "A Open   B Home   L1/R1 Tabs   START Resume   MENU Options"));
+    draw_header(v, SMART_KINDS);
+}
+
 static void browse_footer(const View *v);
 
 static void draw_browse_page(void) {
@@ -268,6 +331,7 @@ static void draw_browse_page(void) {
     int n = view_n(v);
     if (v->kind == VK_DOWNLOAD) { draw_dl(); return; }
     if (v->kind == VK_PLAYLISTS) { draw_playlists(v, n); return; }
+    if (v->kind == VK_SMART) { draw_smart(v); return; }
     {   /* Layout skins draw their own shelves / lists; header, mini bar and footer are shared */
         int sk = sonata_skin();
         if (sk != SK_CLASSIC && draw_browse_skin(sk, v, n, 0, 0)) {
@@ -405,7 +469,12 @@ static void draw_browse_page(void) {
     }
     SDL_RenderSetClipRect(ren, NULL);
     if (n == 0) {
-        if (v->kind == VK_PL_SONGS) {
+        if (v->kind == VK_SMART_SONGS && g_nsongs > 0) {
+            draw_text(F_M, TR("这里还没有歌曲", "Nothing here yet."), W / 2, H / 2 - S(40), W - S(100), 1, GRAY);
+            draw_text(F_S, TR("一首歌听满 30 秒记一次播放，听过之后这里才有内容",
+                              "A play counts after 30 seconds of listening."),
+                      W / 2, H / 2, W - S(100), 1, DIM);
+        } else if (v->kind == VK_PL_SONGS) {
             draw_text(F_M, TR("此歌单为空", "This playlist is empty."), W / 2, H / 2 - S(40), W - S(100), 1, GRAY);
             draw_text(F_S, TR("在歌曲列表或播放页按 MENU 选择「添加到歌单」即可添加",
                               "Press MENU on any song and choose Add to playlist."),
@@ -467,6 +536,19 @@ void switch_tab(int d) {
     saved_root[tab] = vs[0];
     tab = (tab + d + NTABS) % NTABS;
     vs[0] = saved_root[tab];
+}
+
+static void smart_press(int bt) {                           /* the Smart tab: three fixed lists */
+    View *v = &vs[0];
+    switch (bt) {
+    case BT_L1:    switch_tab(-1); break;
+    case BT_R1:    switch_tab(1); break;
+    case BT_UP:    v->sel = v->sel > 0 ? v->sel - 1 : SMART_KINDS - 1; break;
+    case BT_DOWN:  v->sel = v->sel < SMART_KINDS - 1 ? v->sel + 1 : 0; break;
+    case BT_A:     smart_invalidate(); push_view(VK_SMART_SONGS, v->sel); break;
+    case BT_B:     return_to_desktop_or_bg(); break;
+    case BT_START: sonata_open_now_playing_or_resume(); break;
+    }
 }
 
 static int pl_confirm = -1;
@@ -629,6 +711,7 @@ void browse_press(int bt) {
     int n = view_n(v), grid = is_grid(v->kind);
     if (v->kind == VK_DOWNLOAD) { dl_press(bt); return; }
     if (v->kind == VK_PLAYLISTS) { pl_press(bt); return; }
+    if (v->kind == VK_SMART) { smart_press(bt); return; }
     { int sk = sonata_skin(); if (sk != SK_CLASSIC && skin_browse_press(sk, v, n, bt)) return; }
     if (n <= 0 && bt != BT_B && bt != BT_L1 && bt != BT_R1) return;
     int lvis_cur = browse_visible_rows();
@@ -656,6 +739,11 @@ void browse_press(int bt) {
         case VK_ARTISTS: push_view(VK_ARTIST_ALBUMS, v->sel); break;
         case VK_SONGS: pending_song = g_sorted[v->sel]; sonata_start_queue_seek(g_sorted, g_nsongs, v->sel, 0.0); q_kind = 1; rs_valid = 0; scr = SCR_NOW; break;
         case VK_ALBUM_SONGS: play_album(v->param, v->sel); break;
+        case VK_SMART_SONGS:
+            pending_song = smart_song[v->sel];
+            sonata_start_queue_seek(smart_song, smart_n, v->sel, 0.0);
+            q_kind = 1; rs_valid = 0; scr = SCR_NOW;   /* the list changes over time: resume by song */
+            break;
         case VK_PL_SONGS:
             pending_song = plv_song[v->sel];
             sonata_start_queue_seek(plv_song, plv_n, v->sel, 0.0);
@@ -690,7 +778,12 @@ void browse_press(int bt) {
         }
         break;
     case BT_X:
-        if (v->kind == VK_PL_SONGS) {
+        if (v->kind == VK_SMART_SONGS) {
+            if (smart_n > 0) {
+                pending_song = sonata_shuffle_queue(smart_song, smart_n);
+                q_kind = 1; rs_valid = 0; scr = SCR_NOW;
+            }
+        } else if (v->kind == VK_PL_SONGS) {
             if (plv_n > 0) {
                 pending_song = sonata_shuffle_queue(plv_song, plv_n);
                 q_kind = 4;

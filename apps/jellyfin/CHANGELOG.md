@@ -2,6 +2,18 @@
 
 All notable changes to `JellyfinBrick` are documented in this file.
 
+## Monorepo v0.2.0 (2026-12-31)
+
+> Full release summary: [`../../CHANGELOG.md`](../../CHANGELOG.md).
+
+### Added
+- **Allwinner Cedar hardware decode**: hybrid MPEG-TS pipeline (`dlopen` `/usr/lib/libvdecoder.so` & `libMemAdapter.so`) for H.264 / HEVC 8-bit 4:2:0 with hardware downscale (~9.7×–13.3× lower CPU at 1080p) and automatic seamless software fallback.
+- `aarch64` NEON 4K 2× downscale, VSync + monotonic A/V PLL pacing (60 Hz), Seek/resume & Bluetooth latency sync, non-default audio track mapping, and high-bitrate/unsupported-codec DirectPlay warning.
+- Multi-server quick switch, offline cache management, and `SIGTERM` abort checkpoints.
+
+### Fixed
+- Unified HTTP stack (`libs/brick_http`), fully asynchronous login & Quick Connect flow with in-flight guard, HLS `sd=0` full-resolution decode fix, and `session.ini` mode `0600`.
+
 ## Monorepo v0.1.6 (2026-12-26)
 
 ### Added

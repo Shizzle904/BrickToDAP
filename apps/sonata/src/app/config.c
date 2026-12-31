@@ -137,6 +137,7 @@ void settings_save(void) {
             (int)engine_get_replaygain_mode(), g_lrc_view);
     for (int k = 0; k < 10; k++) fprintf(f, "%d%s", (int)lroundf(engine_eq_get(k)), k < 9 ? "," : "\n");
     fprintf(f, "skin=%s\npalette=%s\n", g_skin_ovr[0] ? g_skin_ovr : "follow", g_pal_ovr[0] ? g_pal_ovr : "follow");
+    fprintf(f, "sleep_end=%d\n", g_sleep_end);
     fprintf(f, "tube=%d\ntube_preset=%d\ntube_match=%d\n",
             engine_get_tube(), engine_get_tube_preset(), engine_get_tube_match());
     {
@@ -268,6 +269,10 @@ void settings_load(void) {
             }
         }
         else if (!strncmp(line, "lrc_view=", 9)) g_lrc_view = atoi(line + 9) != 0;
+        else if (!strncmp(line, "sleep_end=", 10)) {
+            int m = atoi(line + 10);
+            if (m >= 0 && m < SLEEP_END_COUNT) g_sleep_end = m;
+        }
         else if (!strncmp(line, "tube_preset=", 12)) engine_set_tube_preset(atoi(line + 12));
         else if (!strncmp(line, "tube_custom=", 12)) {
             static const double scale[ENGINE_TUBE_NPARAM] = { 100.0, 100.0, 10.0, 1.0, 10.0 };

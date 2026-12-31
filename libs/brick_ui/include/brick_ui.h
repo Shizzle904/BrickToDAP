@@ -513,6 +513,39 @@ void           bu_theme_led_eval(const BuTheme *theme, BuLedTrigger trig,
                                  uint8_t out_g[BP_RGB_LED_COUNT],
                                  uint8_t out_b[BP_RGB_LED_COUNT]);
 
+/* CPU-only stb_image helpers (capped max dimensions to prevent OOM on 1GB RAM) */
+uint8_t       *bu_decode_image_rgba(const uint8_t *buf, size_t len, int target_size, int round_r,
+                                    int *out_w, int *out_h, BuColor *out_accent);
+
+typedef enum {
+    BU_KBD_LOWER = 0,
+    BU_KBD_UPPER,
+    BU_KBD_SYMBOL
+} BuKbdPage;
+
+typedef enum {
+    BU_KBD_RES_EDITING = 0,
+    BU_KBD_RES_SUBMITTED,
+    BU_KBD_RES_CANCELLED
+} BuKbdResult;
+
+typedef struct {
+    int       open;
+    char      title[64];
+    char      buf[256];
+    int       len;
+    int       max_len;
+    int       mask_input;
+    BuKbdPage page;
+    int       cursor_row;
+    int       cursor_col;
+    int       cursor_pos;
+} BuKeyboard;
+
+void        bu_kbd_init(BuKeyboard *kbd, const char *title, const char *initial,
+                        int max_len, int mask_input);
+BuKbdResult bu_kbd_handle_input(BuKeyboard *kbd, const BpInputEvent *ev);
+
 #ifndef BRICK_UI_NO_SDL
 
 static inline SDL_Color bu_color_to_sdl(BuColor c) {
@@ -570,9 +603,7 @@ void           bu_draw_tex_ex(SDL_Texture *tex, int x, int y, int w, int h, floa
 void           bu_fill_quad(float x0, float y0, float x1, float y1, float x2, float y2,
                             float x3, float y3, BuColor col);
 
-/* CPU-only stb_image helpers (capped max dimensions to prevent OOM on 1GB RAM) */
-uint8_t       *bu_decode_image_rgba(const uint8_t *buf, size_t len, int target_size, int round_r,
-                                    int *out_w, int *out_h, BuColor *out_accent);
+/* CPU-only texture upload helper */
 SDL_Texture   *bu_tex_from_rgba(const uint8_t *rgba, int w, int h);
 
 /* =========================================================================
@@ -705,33 +736,6 @@ int  bu_menu_get_item_choice(const BuMenu *menu, int id);
 int  bu_menu_handle_input(BuMenu *menu, const BpInputEvent *ev, int *out_activated_id);
 void bu_menu_render(const BuMenu *menu, uint32_t now_ms);
 
-typedef enum {
-    BU_KBD_LOWER = 0,
-    BU_KBD_UPPER,
-    BU_KBD_SYMBOL
-} BuKbdPage;
-
-typedef enum {
-    BU_KBD_RES_EDITING = 0,
-    BU_KBD_RES_SUBMITTED,
-    BU_KBD_RES_CANCELLED
-} BuKbdResult;
-
-typedef struct {
-    int       open;
-    char      title[64];
-    char      buf[256];
-    int       len;
-    int       max_len;
-    int       mask_input;
-    BuKbdPage page;
-    int       cursor_row;
-    int       cursor_col;
-} BuKeyboard;
-
-void        bu_kbd_init(BuKeyboard *kbd, const char *title, const char *initial,
-                        int max_len, int mask_input);
-BuKbdResult bu_kbd_handle_input(BuKeyboard *kbd, const BpInputEvent *ev);
 void        bu_kbd_render(const BuKeyboard *kbd);
 
 #endif /* BRICK_UI_NO_SDL */

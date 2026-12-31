@@ -98,7 +98,7 @@ static void setup_sandbox(void) {
 int main(void) {
     setup_sandbox();
     setenv("BOOTBOOST_ROOT", ROOT, 1);
-    setenv("BOOTBOOST_SCRIPT", "apps/bootboost/pkg/bootboost.sh", 1);
+    setenv("BOOTBOOST_SCRIPT", "apps/settings_ui/pkg/bootboost.sh", 1);
 
     /* 1. Initial status is all stock (0) */
     BbStatus st;

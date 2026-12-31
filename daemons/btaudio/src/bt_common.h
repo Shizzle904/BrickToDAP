@@ -56,6 +56,7 @@ typedef struct {
     int sbc_quality;        /* BtSbcQuality */
     int aac_afterburner;    /* Default 1 */
     int a2dp_volume;        /* Default 1 */
+    int hfp_battery;        /* Default 0 (opt-in experimental HFP headset battery) */
     int silence_printk;     /* Default 1 */
     int cpu_floor_mhz;      /* 0, 600, 816, 1008 */
 } BtSettings;
@@ -103,6 +104,7 @@ typedef struct {
     int  vol_l;
     int  vol_r;
     int  soft_volume;
+    int  bat_pct;           /* -1 = unavailable, 0..100 = headset battery percentage */
 
     int  wifi_up;
     int  cpu_mhz;

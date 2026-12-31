@@ -269,7 +269,7 @@ static void apply_power_led(LedMode next) {
     char msg[120];
     platform_led_set_mode(next);
     settings_save();
-    snprintf(msg, sizeof(msg), TR("氛围灯: %s", "LED: %s"), platform_led_mode_label(next));
+    snprintf(msg, sizeof(msg), "%s", platform_led_mode_hint(next));
     ui_toast(msg);
 }
 

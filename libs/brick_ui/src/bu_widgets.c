@@ -1017,112 +1017,6 @@ void bu_menu_render(const BuMenu *menu, uint32_t now_ms) {
  * Pure-Gamepad Full Virtual Keyboard
  * ========================================================================= */
 
-static const char *KBD_ROWS[3][4] = {
-    { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._/" },
-    { "1234567890", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM:+@" },
-    { "!@#$%^&*()", "~`-_=+[]{}" , "\\|;:'\",.<>", "/?        " }
-};
-
-static void kbd_pop_utf8(BuKeyboard *kbd) {
-    if (!kbd || kbd->len <= 0) return;
-    int pos = kbd->len - 1;
-    while (pos > 0 && (((unsigned char)kbd->buf[pos]) & 0xC0) == 0x80) pos--;
-    kbd->len = pos;
-    kbd->buf[kbd->len] = '\0';
-}
-
-void bu_kbd_init(BuKeyboard *kbd, const char *title, const char *initial,
-                 int max_len, int mask_input) {
-    if (!kbd) return;
-    memset(kbd, 0, sizeof(*kbd));
-    kbd->open = 1;
-    snprintf(kbd->title, sizeof(kbd->title), "%s", title ? title : "Input");
-    kbd->max_len = (max_len > 0 && max_len <= (int)sizeof(kbd->buf) - 1) ? max_len : 128;
-    if (initial && initial[0]) {
-        snprintf(kbd->buf, (size_t)kbd->max_len + 1u, "%s", initial);
-        kbd->len = (int)strlen(kbd->buf);
-        /* Avoid leaving broken multi-byte UTF-8 tail if truncated */
-        if (kbd->len > 0 && (size_t)kbd->len == (size_t)kbd->max_len) {
-            int p = kbd->len;
-            while (p > 0 && (((unsigned char)kbd->buf[p - 1]) & 0xC0) == 0x80) p--;
-            if (p > 0 && (((unsigned char)kbd->buf[p - 1]) & 0x80) != 0) {
-                unsigned char lead = (unsigned char)kbd->buf[p - 1];
-                int expect = ((lead & 0xE0) == 0xC0) ? 2 : (((lead & 0xF0) == 0xE0) ? 3 : 4);
-                if (kbd->len - (p - 1) < expect) {
-                    kbd->len = p - 1;
-                    kbd->buf[kbd->len] = '\0';
-                }
-            }
-        }
-    }
-    kbd->mask_input = (mask_input != 0);
-}
-
-BuKbdResult bu_kbd_handle_input(BuKeyboard *kbd, const BpInputEvent *ev) {
-    if (!kbd || !kbd->open || !ev) return BU_KBD_RES_CANCELLED;
-    if (ev->kind == BP_EV_DIR_PRESS) {
-        if (ev->btn == BP_BTN_UP)    kbd->cursor_row = (kbd->cursor_row + 4) % 5;
-        if (ev->btn == BP_BTN_DOWN)  kbd->cursor_row = (kbd->cursor_row + 1) % 5;
-        int step = ev->btn == BP_BTN_LEFT ? -1 : ev->btn == BP_BTN_RIGHT ? 1 : 0;
-        if (step && kbd->cursor_row < 4) {
-            kbd->cursor_col = (kbd->cursor_col + 10 + step) % 10;
-        } else if (step) {
-            /* The action row has four wide keys starting at these columns. */
-            static const int first_col[4] = { 0, 3, 6, 8 };
-            int key = kbd->cursor_col <= 2 ? 0 : kbd->cursor_col <= 5 ? 1 : kbd->cursor_col <= 7 ? 2 : 3;
-            kbd->cursor_col = first_col[(key + 4 + step) % 4];
-        }
-        return BU_KBD_RES_EDITING;
-    }
-    if (ev->kind != BP_EV_PRESS) return BU_KBD_RES_EDITING;
-
-    if (ev->btn == BP_BTN_B) {
-        if (kbd->len > 0) {
-            kbd_pop_utf8(kbd);
-        } else {
-            kbd->open = 0;
-            return BU_KBD_RES_CANCELLED;
-        }
-    } else if (ev->btn == BP_BTN_Y) {
-        kbd->page = (BuKbdPage)((kbd->page + 1) % 3);
-    } else if (ev->btn == BP_BTN_X) {
-        if (kbd->len < kbd->max_len) {
-            kbd->buf[kbd->len++] = ' ';
-            kbd->buf[kbd->len] = '\0';
-        }
-    } else if (ev->btn == BP_BTN_START) {
-        kbd->open = 0;
-        return BU_KBD_RES_SUBMITTED;
-    } else if (ev->btn == BP_BTN_MENU) {
-        kbd->open = 0;
-        return BU_KBD_RES_CANCELLED;
-    } else if (ev->btn == BP_BTN_A) {
-        if (kbd->cursor_row < 4) {
-            char ch = KBD_ROWS[kbd->page][kbd->cursor_row][kbd->cursor_col];
-            if (kbd->len < kbd->max_len) {
-                kbd->buf[kbd->len++] = ch;
-                kbd->buf[kbd->len] = '\0';
-            }
-        } else {
-            /* Action row 4: 0..2 Shift, 3..5 Space, 6..7 Del, 8..9 OK */
-            if (kbd->cursor_col <= 2) {
-                kbd->page = (BuKbdPage)((kbd->page + 1) % 3);
-            } else if (kbd->cursor_col <= 5) {
-                if (kbd->len < kbd->max_len) {
-                    kbd->buf[kbd->len++] = ' ';
-                    kbd->buf[kbd->len] = '\0';
-                }
-            } else if (kbd->cursor_col <= 7) {
-                kbd_pop_utf8(kbd);
-            } else {
-                kbd->open = 0;
-                return BU_KBD_RES_SUBMITTED;
-            }
-        }
-    }
-    return BU_KBD_RES_EDITING;
-}
-
 void bu_kbd_render(const BuKeyboard *kbd) {
     if (!kbd || !kbd->open) return;
     const BuTheme *th = bu_theme_get_active();
@@ -1132,26 +1026,49 @@ void bu_kbd_render(const BuKeyboard *kbd) {
     bu_fill_round_rect(px, py, pw, ph, 16, th->colors[BU_COL_MODAL_BG]);
     bu_draw_round_outline(px, py, pw, ph, 16, 2, th->colors[BU_COL_FOCUS_RING]);
 
-    bu_draw_text(BU_FONT_L, kbd->title, px + 28, py + 22, pw - 56, BU_ALIGN_LEFT,
+    bu_draw_text(BU_FONT_L, kbd->title, px + 28, py + 22, pw - 220, BU_ALIGN_LEFT,
                  th->colors[BU_COL_TEXT]);
+    bu_draw_text_vcenter(BU_FONT_XS, bu_tr("L1/R1: 移动光标", "L1/R1: Move Cursor"),
+                         px + pw - 210, py + 22, bu_font_height(BU_FONT_L), 182,
+                         BU_ALIGN_RIGHT, th->colors[BU_COL_TEXT_MUTED]);
 
     /* Input preview box */
     int bx = px + 28, by = py + 76, bw = pw - 56, bh = 58;
     bu_fill_round_rect(bx, by, bw, bh, 10, th->colors[BU_COL_BG]);
     bu_draw_round_outline(bx, by, bw, bh, 10, 2, th->colors[BU_COL_ACCENT]);
-    char disp[260];
+    int cpos = kbd->cursor_pos;
+    if (cpos < 0) cpos = 0;
+    if (cpos > kbd->len) cpos = kbd->len;
+    while (cpos > 0 && (((unsigned char)kbd->buf[cpos]) & 0xC0u) == 0x80u) cpos--;
+
+    char disp[520];
     if (kbd->mask_input) {
-        int n = kbd->len < 250 ? kbd->len : 250;
-        memset(disp, '*', (size_t)n);
-        disp[n] = '\0';
-    } else {
-        const char *src = kbd->buf;
-        while (*src && bu_text_width(BU_FONT_MONO, src) + 24 > bw - 32) {
-            src++;
-            while (*src && (((unsigned char)*src) & 0xC0) == 0x80) src++;
+        int cp_before = 0, cp_total = 0;
+        for (int i = 0; i < kbd->len && i < 250; i++) {
+            if ((((unsigned char)kbd->buf[i]) & 0xC0u) != 0x80u) {
+                if (i < cpos) cp_before++;
+                cp_total++;
+            }
         }
-        if (src != kbd->buf) snprintf(disp, sizeof(disp), "...%s_", src);
-        else snprintf(disp, sizeof(disp), "%s_", src);
+        int out_n = 0;
+        for (int i = 0; i < cp_before && out_n < 250; i++) disp[out_n++] = '*';
+        disp[out_n++] = '|';
+        for (int i = cp_before; i < cp_total && out_n < 510; i++) disp[out_n++] = '*';
+        disp[out_n] = '\0';
+    } else {
+        char prefix[260];
+        if (cpos > (int)sizeof(prefix) - 1) cpos = (int)sizeof(prefix) - 1;
+        memcpy(prefix, kbd->buf, (size_t)cpos);
+        prefix[cpos] = '\0';
+        const char *src = prefix;
+        int limit_w = bw - 64;
+        if (limit_w < 80) limit_w = 80;
+        while (*src && bu_text_width(BU_FONT_MONO, src) > limit_w) {
+            src++;
+            while (*src && (((unsigned char)*src) & 0xC0u) == 0x80u) src++;
+        }
+        const char *suffix = (cpos <= kbd->len) ? (kbd->buf + cpos) : "";
+        snprintf(disp, sizeof(disp), "%s%s|%s", (src != prefix) ? "..." : "", src, suffix);
     }
     bu_draw_text_vcenter(BU_FONT_MONO, disp, bx + 16, by, bh, bw - 32, BU_ALIGN_LEFT,
                          th->colors[BU_COL_TEXT]);
@@ -1161,6 +1078,7 @@ void bu_kbd_render(const BuKeyboard *kbd) {
     int gy = by + bh + 22;
 
     for (int r = 0; r < 4; r++) {
+        const char *row_s = bu_kbd_row_str((int)kbd->page, r);
         for (int c = 0; c < 10; c++) {
             int kx = bx + c * (key_w + 8);
             int ky = gy + r * (key_h + 10);
@@ -1168,7 +1086,7 @@ void bu_kbd_render(const BuKeyboard *kbd) {
             bu_fill_round_rect(kx, ky, key_w, key_h, 8,
                                sel ? th->colors[BU_COL_ACCENT] : th->colors[BU_COL_CARD]);
             if (!sel) bu_draw_round_outline(kx, ky, key_w, key_h, 8, 1, th->colors[BU_COL_CARD_BORDER]);
-            char ch_s[2] = { KBD_ROWS[kbd->page][r][c], '\0' };
+            char ch_s[2] = { row_s[c], '\0' };
             bu_draw_text_vcenter(BU_FONT_M, ch_s, kx, ky, key_h, key_w, BU_ALIGN_CENTER,
                                  sel ? th->colors[BU_COL_BG] : th->colors[BU_COL_TEXT]);
         }

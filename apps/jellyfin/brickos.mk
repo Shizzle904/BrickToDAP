@@ -11,6 +11,7 @@ CFLAGS := -O2 -pthread -D_REENTRANT \
 	-D_FORTIFY_SOURCE=2 -fstack-protector-strong \
 	-ffunction-sections -fdata-sections \
 	-I$(MOD_DIR)/src \
+	-I$(ROOT_DIR)/libs/brick_http \
 	-I$(ROOT_DIR)/libs/brick_audio \
 	-I$(ROOT_DIR)/libs/brick_audio/include \
 	-I$(ROOT_DIR)/libs/brick_audio/oversample \
@@ -21,7 +22,7 @@ CFLAGS := -O2 -pthread -D_REENTRANT \
 	$(CROSS_INC)
 
 SRCS := $(filter-out $(MOD_DIR)/src/test_api.c,$(sort $(wildcard $(MOD_DIR)/src/*.c)))
-OBJS := $(patsubst $(MOD_DIR)/src/%.c,$(OBJ_DIR)/%.o,$(SRCS))
+OBJS := $(patsubst $(MOD_DIR)/src/%.c,$(OBJ_DIR)/%.o,$(SRCS)) $(OBJ_DIR)/http.o
 
 LDFLAGS := -L$(DEPS)/lib -Wl,--gc-sections -Wl,--wrap=fcntl64
 LIBS := $(OUT_DIR)/lib/libbrick_audio.a \
@@ -45,6 +46,10 @@ $(APP_BIN): $(OBJS) \
 	@echo "[ELF] Built $@"
 
 $(OBJ_DIR)/%.o: $(MOD_DIR)/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/http.o: $(ROOT_DIR)/libs/brick_http/http.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

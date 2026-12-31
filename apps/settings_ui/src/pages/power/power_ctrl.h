@@ -88,6 +88,7 @@ int  power_ctrl_fill_usb_devs(BpPowerTelemetry *tel);
 /* 14-LED preview controller */
 int  power_ctrl_rgb_mode_count(void);
 const char *power_ctrl_rgb_mode_label(int mode_idx, int is_zh);
+const char *power_ctrl_rgb_mode_name(int is_zh);   /* the current effect, without description */
 int  power_ctrl_rgb_get_mode(void);
 void power_ctrl_rgb_set_mode(int mode_idx);
 int  power_ctrl_rgb_get_bright(void);
@@ -96,6 +97,7 @@ int  power_ctrl_rgb_color_count(void);
 const char *power_ctrl_rgb_color_label(int idx, int is_zh);
 int  power_ctrl_rgb_get_color_idx(void);
 void power_ctrl_rgb_step_color(int delta);
+void power_ctrl_led_preview(int on);
 void power_ctrl_led_tick(uint32_t now_ms, const BpPowerTelemetry *tel);
 void power_ctrl_led_notify_key(uint32_t now_ms);
 

@@ -87,6 +87,7 @@ static int      g_inited = 0;
 static int      g_keep_awake = 0;
 static int      g_led_override = 1;
 static int      g_led_hw_claimed = 0;
+static int      g_led_screen_dark = 0;
 static int      g_sampler_fast = 0;
 static int      g_sampler_idle = 0;
 static CpuMode  g_cpu_mode = CPU_MODE_DEFAULT;
@@ -349,6 +350,7 @@ int platform_poll_buttons(Button *out, int max_ev, int is_repeat_mask[4]) {
         }
     }
 
+    if (cnt > 0) bp_led_note_key(bp_now_ms());
     return cnt;
 }
 
@@ -432,29 +434,69 @@ int platform_led_get_override(void) {
     return g_led_override;
 }
 
+static uint32_t g_led_last_ms = 0;
+
 void platform_led_set_override(int on) {
-    g_led_override = on ? 1 : 0;
-    if (!g_led_override && g_led_hw_claimed) {
-        bp_led_shutdown();
-    } else if (g_led_override) {
-        (void)bp_led_claim_owner(LED_OWNER_NAME, LED_OWNER_PRIO);
-        g_led_hw_claimed = 1;
-    }
+    g_led_override = on <= 0 ? 0 : on >= 2 ? 2 : 1;   /* 2 = also over the zone settings */
+    g_led_last_ms = 0;
+    (void)bp_led_claim_owner(LED_OWNER_NAME, LED_OWNER_PRIO);
+    g_led_hw_claimed = 1;
+}
+
+static BpLedStatus g_led_status;
+static char g_led_format[32], g_led_output[32];
+
+void platform_led_set_status(const BpLedStatus *st) {
+    snprintf(g_led_format, sizeof g_led_format, "%s", st->format ? st->format : "");
+    snprintf(g_led_output, sizeof g_led_output, "%s", st->output ? st->output : "");
+    g_led_status = *st;
+    g_led_status.format = g_led_format;
+    g_led_status.output = g_led_output;
 }
 
 void platform_led_update_vu(uint8_t r, uint8_t g, uint8_t b,
                             float vu_l, float vu_r, int playing,
                             int bat_pct, int charging) {
-    if (!g_led_override) return;
-    if (!g_led_hw_claimed) {
-        if (bp_led_claim_owner(LED_OWNER_NAME, LED_OWNER_PRIO) != 0) return;
-        g_led_hw_claimed = 1;
-    }
-    bp_led_update_vu(r, g, b, vu_l, vu_r, playing,
-                     platform_is_dim_mode() || platform_is_screen_off(),
-                     bat_pct, charging);
-}
+    uint32_t now = bp_now_ms();
+    int screen_off = platform_is_screen_off();
+    int low_bat = (!charging && bat_pct > 0 && bat_pct <= 10);
+    uint32_t min_iv = screen_off ? (playing ? (uint32_t)BP_LED_SCREEN_OFF_VU_MS : 500u)
+                                 : ((g_led_override && playing) ? 33u : 120u);
+    if (g_led_last_ms && (now - g_led_last_ms) < min_iv) return;
+    g_led_last_ms = now ? now : 1u;
 
+    /* 熄屏：省电模式开着时三个灯区全灭，关着时留一点均匀微光。自己写帧而不是交还原厂，
+     * 原厂灯效不会自己灭。低电量放电时让给系统告警灯。 */
+    if (screen_off && !low_bat) {
+        int dark = (platform_eco_get_mode() != ECO_MODE_OFF) || !g_led_override;
+        int rc = (!dark && playing)
+                     ? bp_led_screen_vu(LED_OWNER_NAME, LED_OWNER_PRIO, r, g, b, vu_l, vu_r)
+                     : bp_led_screen_off(LED_OWNER_NAME, LED_OWNER_PRIO, dark, r, g, b);
+        if (rc != 0) return;
+        g_led_hw_claimed = 1;
+        g_led_screen_dark = 1;
+        return;
+    }
+    g_led_screen_dark = 0;
+    if (low_bat) {
+        bp_led_shutdown();
+        g_led_hw_claimed = 0;
+        return;
+    }
+    if (bp_led_claim_owner(LED_OWNER_NAME, LED_OWNER_PRIO) != 0) return;
+    g_led_hw_claimed = 1;
+    g_led_status.playing = playing;
+    g_led_status.bat_pct = bat_pct;
+    g_led_status.charging = charging;
+    float dim = platform_is_dim_mode() ? 0.15f : 1.0f;
+    if (!g_led_override) {      /* 跟随桌面 */
+        bp_led_write_desktop(&g_led_status, dim, r, g, b);
+        return;
+    }
+    uint8_t fr[BP_RGB_LED_COUNT], fg[BP_RGB_LED_COUNT], fb[BP_RGB_LED_COUNT];
+    bp_led_vu_frame(r, g, b, vu_l, vu_r, playing, fr, fg, fb);
+    bp_led_write_composed(&g_led_status, g_led_override == 1, dim, r, g, b, fr, fg, fb);
+}
 void platform_eco_load_saved(EcoMode m) {
     if ((int)m < 0 || m >= ECO_MODE_COUNT) m = ECO_MODE_OFF;
     bp_eco_set_mode((BpEcoMode)m);

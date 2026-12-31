@@ -8,9 +8,41 @@ FONT_DIR="/mnt/SDCARD/System/fonts"
 CERT_DIR="/mnt/SDCARD/System/certs"
 STARTS_DIR="/mnt/SDCARD/System/starts"
 
+trap 'rm -f /usr/trimui/bin/MainUI.tmp /usr/trimui/bin/MainUI.stock.tmp' EXIT
+
+# On-screen step list. It only draws; a missing or failing tool never stops the install.
+UI="$SRC_BASE/brick_install_ui"
+step() {
+    echo "$1" > /tmp/bricktodap_install_step 2>/dev/null || true
+    echo "step $1: $2"
+    if [ -x "$UI" ]; then "$UI" "$1" >/dev/null 2>&1 || true; fi
+}
+
+step 1 "check files"
 [ -x "$SRC_BASE/bricktodap" ] || { echo "ERROR: Missing $SRC_BASE/bricktodap"; exit 1; }
 [ -x "$SRC_BASE/brick_boot_check" ] || { echo "ERROR: Missing $SRC_BASE/brick_boot_check"; exit 1; }
 
+step 2 "check firmware"
+if [ ! -s /usr/trimui/bin/MainUI.stock ] && [ ! -s /usr/trimui/bin/MainUI ]; then
+    echo "ERROR: /usr/trimui/bin/MainUI missing!"
+    exit 1
+fi
+
+# Backup Stock MainUI once (never overwrite an existing MainUI.stock), before anything changes.
+# Copied under a temporary name so a half-written backup can never be taken for a good one.
+step 3 "back up stock MainUI"
+if [ ! -s /usr/trimui/bin/MainUI.stock ]; then
+    if [ "$(head -c 2 /usr/trimui/bin/MainUI 2>/dev/null)" = "#!" ]; then
+        echo "ERROR: /usr/trimui/bin/MainUI is a shell script and MainUI.stock is missing; refusing to back up wrapper!"
+        exit 1
+    fi
+    cp -p /usr/trimui/bin/MainUI /usr/trimui/bin/MainUI.stock.tmp
+    cmp -s /usr/trimui/bin/MainUI /usr/trimui/bin/MainUI.stock.tmp || { echo "ERROR: MainUI backup differs"; exit 1; }
+    mv -f /usr/trimui/bin/MainUI.stock.tmp /usr/trimui/bin/MainUI.stock
+    sync
+fi
+
+step 4 "copy files"
 mkdir -p "$SYS_DIR/themes" "$SYS_DIR/scripts" "$FONT_DIR" "$CERT_DIR"
 
 if [ "$SRC_BASE" != "$SYS_DIR" ]; then
@@ -18,7 +50,7 @@ if [ "$SRC_BASE" != "$SYS_DIR" ]; then
     mv -f "$SYS_DIR/bricktodap.tmp" "$SYS_DIR/bricktodap"
     cp -f "$SRC_BASE/brick_boot_check" "$SYS_DIR/brick_boot_check.tmp"
     mv -f "$SYS_DIR/brick_boot_check.tmp" "$SYS_DIR/brick_boot_check"
-    chmod +x "$SYS_DIR/bricktodap" "$SYS_DIR/brick_boot_check"
+    chmod +x "$SYS_DIR/bricktodap" "$SYS_DIR/brick_boot_check" 2>/dev/null || true
 
     if [ -d "$SRC_BASE/themes" ]; then
         # keep the skin / palette the user picked
@@ -29,7 +61,7 @@ if [ "$SRC_BASE" != "$SYS_DIR" ]; then
     fi
     if [ -d "$SRC_BASE/scripts" ]; then
         cp -f "$SRC_BASE/scripts/"*.sh "$SYS_DIR/scripts/"
-        chmod +x "$SYS_DIR/scripts/"*.sh
+        chmod +x "$SYS_DIR/scripts/"*.sh 2>/dev/null || true
     fi
     if [ -d "$SRC_BASE/daemons" ]; then
         mkdir -p "$SYS_DIR/daemons"
@@ -48,16 +80,6 @@ fi
 
 if [ -f "$SRC_BASE/certs/cacert.pem" ] && [ ! -f "$CERT_DIR/cacert.pem" ]; then
     cp -f "$SRC_BASE/certs/cacert.pem" "$CERT_DIR/cacert.pem"
-fi
-
-# Backup Stock MainUI once (never overwrite an existing MainUI.stock)
-if [ ! -f /usr/trimui/bin/MainUI.stock ]; then
-    if [ ! -f /usr/trimui/bin/MainUI ]; then
-        echo "ERROR: /usr/trimui/bin/MainUI missing!"
-        exit 1
-    fi
-    cp -p /usr/trimui/bin/MainUI /usr/trimui/bin/MainUI.stock
-    sync
 fi
 
 # Disable conflicting Stock / legacy standalone startup daemons safely
@@ -83,6 +105,7 @@ fi
     cp -f /mnt/SDCARD/Apps/Tailscale/config.ini "$SYS_DIR/daemons/tailscale/config.ini" 2>/dev/null || true
 
 # Install MainUI wrapper with L2+R2 boot escape & crash-loop guard
+step 5 "install boot script"
 cat > /usr/trimui/bin/MainUI.tmp <<'EOF'
 #!/bin/sh
 STOCK="/usr/trimui/bin/MainUI.stock"
@@ -194,6 +217,13 @@ fi
 exit $RC
 EOF
 chmod 0755 /usr/trimui/bin/MainUI.tmp
+
+step 6 "verify"
+if ! sh -n /usr/trimui/bin/MainUI.tmp || [ ! -s /usr/trimui/bin/MainUI.stock ]; then
+    rm -f /usr/trimui/bin/MainUI.tmp
+    echo "ERROR: verification failed, MainUI left unchanged"
+    exit 1
+fi
 mv -f /usr/trimui/bin/MainUI.tmp /usr/trimui/bin/MainUI
 sync
 echo "BrickToDAP MainUI boot wrapper installed safely (L2+R2 hold on boot escapes to MainUI.stock)."

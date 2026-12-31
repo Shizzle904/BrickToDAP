@@ -16,8 +16,18 @@ typedef struct {
     int     dec_h;
     int64_t audio_frames;
     int     audio_peak;
+    int     hw_active;
+    char    dec_label[24];
     char    error[160];
 } VPlayerState;
+
+typedef struct {
+    int hw_codec;      /* 0 = SW, CDC_CODEC_H264 (277), CDC_CODEC_H265 (278) */
+    int src_w;
+    int src_h;
+    int scale_ratio;   /* 0 = 1:1, 1 = 1/2, 2 = 1/4 */
+    int audio_map_idx; /* >= 0: map 0:a:<idx>? (DirectPlay/offline); -1: default 0:a:0? */
+} VPlayerStartParams;
 
 typedef enum {
     VP_SCALE_FIT = 0,     /* 适配画面 */
@@ -43,6 +53,11 @@ int  vplayer_get_audio_delay_ms(void);
 int  vplayer_start(const char *source, int is_http, int client_seek,
                    int dec_w, int dec_h, int fps, int exact_scale,
                    double start_sec, double seek_sec, double duration_sec);
+int  vplayer_start_ex(const char *source, int is_http, int client_seek,
+                      int dec_w, int dec_h, int fps, int exact_scale,
+                      double start_sec, double seek_sec, double duration_sec,
+                      const VPlayerStartParams *params);
+int  vplayer_take_hw_fallback(void);
 void vplayer_stop(void);
 void vplayer_set_paused(int paused);
 void vplayer_toggle_pause(void);

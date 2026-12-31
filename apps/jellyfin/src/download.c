@@ -156,6 +156,12 @@ static int save_meta_json_ex(const char *dir, const JfItem *it, uint64_t fbytes,
     cJSON_AddNumberToObject(root, "video_w", it->video_w);
     cJSON_AddNumberToObject(root, "video_h", it->video_h);
     cJSON_AddNumberToObject(root, "video_dar", it->video_dar);
+    if (it->video_codec[0])   cJSON_AddStringToObject(root, "video_codec", it->video_codec);
+    if (it->video_profile[0]) cJSON_AddStringToObject(root, "video_profile", it->video_profile);
+    if (it->video_pix_fmt[0]) cJSON_AddStringToObject(root, "video_pix_fmt", it->video_pix_fmt);
+    if (it->video_range[0])   cJSON_AddStringToObject(root, "video_range", it->video_range);
+    if (it->video_bit_depth > 0) cJSON_AddNumberToObject(root, "video_bit_depth", it->video_bit_depth);
+    if (it->video_fps > 0.0)  cJSON_AddNumberToObject(root, "video_fps", it->video_fps);
     cJSON_AddNumberToObject(root, "pos_dirty", pos_dirty);
     cJSON_AddNumberToObject(root, "file_bytes", (double)fbytes);
     cJSON_AddNumberToObject(root, "updated_at", (double)time(NULL));
@@ -240,6 +246,18 @@ static int load_meta_json(const char *dir, DlLocalEntry *ent) {
         ent->item.video_h = (int)v->valuedouble;
     if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_dar")) && cJSON_IsNumber(v))
         ent->item.video_dar = v->valuedouble;
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_codec")) && cJSON_IsString(v))
+        snprintf(ent->item.video_codec, sizeof(ent->item.video_codec), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_profile")) && cJSON_IsString(v))
+        snprintf(ent->item.video_profile, sizeof(ent->item.video_profile), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_pix_fmt")) && cJSON_IsString(v))
+        snprintf(ent->item.video_pix_fmt, sizeof(ent->item.video_pix_fmt), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_range")) && cJSON_IsString(v))
+        snprintf(ent->item.video_range, sizeof(ent->item.video_range), "%s", v->valuestring);
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_bit_depth")) && cJSON_IsNumber(v))
+        ent->item.video_bit_depth = (int)v->valuedouble;
+    if ((v = cJSON_GetObjectItemCaseSensitive(root, "video_fps")) && cJSON_IsNumber(v))
+        ent->item.video_fps = v->valuedouble;
     if ((v = cJSON_GetObjectItemCaseSensitive(root, "pos_dirty")) && cJSON_IsNumber(v))
         ent->pos_dirty = (int)v->valuedouble;
     if ((v = cJSON_GetObjectItemCaseSensitive(root, "file_bytes")) && cJSON_IsNumber(v) && v->valuedouble >= 0.0)

@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "app_state.h"
+#include "ba_fade.h"
 #include "app/startup_trace.h"
+#include "library/play_stats.h"
 #include "brick_ipc.h"
 #include "brick_platform.h"
 #include "brick_ui.h"
@@ -66,6 +68,8 @@ int           g_usb_toggling = 0;
 int           vis_mode = 0;
 int           g_sleep_mode = SLEEP_OFF;
 Uint32        g_sleep_end_ms = 0;
+int           g_sleep_end = SLEEP_END_PAUSE;
+int           g_poweroff_pending = 0;
 Lyrics        g_lrc;
 int           g_lrc_song = -1, g_lrc_view = 0, g_lrc_scroll = 0;
 int           g_lrc_manual = 0, g_lrc_manual_idx = 0;
@@ -179,7 +183,7 @@ static void publish_sonata_ipc(const Snap *s, uint64_t now_ms, int force) {
 void cleanup(void) {
     if (g_cleaned_up) return;
     g_cleaned_up = 1;
-    publish_sonata_ipc(NULL, 0, 1);
+    publish_sonata_ipc(NULL, bi_now_ms_monotonic(), 1);
     cover_export_shutdown();
     EngineAudioInfo pre_ai;
     engine_get_audio_info(&pre_ai);
@@ -189,6 +193,8 @@ void cleanup(void) {
     usbaudio_link_shutdown();
     dl_shutdown();
     resume_save();
+    ps_flush(1, SDL_GetTicks());
+    ps_free();
     if (platform_is_dim_mode()) set_dim_mode_with_eq(0);
     if (usb_on || g_usb_toggling) {
         pid_t pid = fork();
@@ -235,13 +241,6 @@ void cleanup(void) {
     unlink(CTL_PATH);
     unlink(UI_PATH);
     (void)bi_send_ctl_cmd(WAKE_PATH, "quit");
-}
-
-/* VU lighting keeps animating behind a dark panel only if the user left it enabled
- * and no Eco tier (or led_screen_off) blacks the strip out */
-static int led_scr_off_live(void) {
-    return platform_led_get_mode() == LED_MODE_VU && sn.valid && !sn.paused &&
-           !platform_led_dark_on_screen_off();
 }
 
 /* ============================ Main Entrypoint ============================ */
@@ -314,6 +313,7 @@ int main(int argc, char **argv) {
     browse_build();
     pl_load();
     resume_load();
+    ps_load("play_stats.tsv");
     reset_roots();
     vs[0] = saved_root[tab];
     art_loader_thumbs_realloc();
@@ -348,10 +348,11 @@ int main(int argc, char **argv) {
             mq_wait = d <= 0 ? 1 : (d < 1000 ? (int)d : 1000);
         }
         int sleep_fading = (g_sleep_mode >= SLEEP_15M && g_sleep_mode <= SLEEP_60M &&
-                            g_sleep_end_ms != 0 && (int32_t)(g_sleep_end_ms - loop_now) <= 16000);
+                            g_sleep_end_ms != 0 && (int32_t)(g_sleep_end_ms - loop_now) <= (int32_t)BA_SLEEP_FADE_MS + 1000);
         /* P8: Relaxed power-key poll cadence (200ms screen-off / 250ms idle vs 60ms/80ms) */
         int to = bg ? (sleep_fading ? 100 : 2000)
-               : scr_off ? (sleep_fading ? 60 : (led_scr_off_live() ? 200 : 500))
+               : scr_off ? (sleep_fading ? 60
+                          : (sn.valid && !sn.paused && platform_led_screen_off_live()) ? BP_LED_SCREEN_OFF_VU_MS : 500)
                : (any_held() || anim || g_seek_pending || g_clean_animating) ? 16
                : art_loader_busy() ? 20
                : anim_slow ? anim_slow
@@ -369,6 +370,8 @@ int main(int argc, char **argv) {
             int rep = platform_quick_key_repeat();
             if (rep >= 0 && rep < to) to = rep > 0 ? rep : 1;
         }
+
+        if (!bg && !scr_off && to > 33 && platform_led_key_fading()) to = 33;
 
         SDL_Event e;
         int got = app_wait_event(&e, to);
@@ -612,8 +615,14 @@ int main(int argc, char **argv) {
         led_tick();
         if (sn.valid) rs_valid = 0;
         resume_tick();
+        {
+            char stat_key[560];
+            int have = sn.valid && !sn.ended && sn.song >= 0 && sn.song < g_nsongs;
+            if (have) song_stable_key(&g_songs[sn.song], stat_key, sizeof stat_key);
+            ps_tick(have ? stat_key : NULL, have && !sn.paused, sn.elapsed, now, (long long)time(NULL));
+        }
         int track_chg = __atomic_exchange_n(&g_track_changed, 0, __ATOMIC_ACQ_REL);
-        publish_sonata_ipc(&sn, (uint64_t)now, track_chg);
+        publish_sonata_ipc(&sn, bi_now_ms_monotonic(), track_chg);
         if (track_chg) bi_powertuner_adapt_boost(1608000, 2000);
         if (!bg) {
             static Uint32 s_last_theme_chk = 0;
@@ -751,7 +760,8 @@ int main(int argc, char **argv) {
             last_draw = now;
         }
     }
-    if (!g_cleaned_up && !bg) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
+    if (!g_cleaned_up && !bg && !g_poweroff_pending) bi_splash_cover(NULL, NULL, BI_SPLASH_HOLD_RETURN);
     cleanup();
+    if (g_poweroff_pending) platform_poweroff();
     return 0;
 }

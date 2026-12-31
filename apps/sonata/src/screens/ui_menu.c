@@ -70,6 +70,33 @@ void draw_poweroff_modal(void) {
     }
 }
 
+/* S3 sleep, from the power menu or the sleep timer. Playback stays paused after waking. */
+void sonata_deep_sleep(void) {
+    int fg = !__atomic_load_n(&bg, __ATOMIC_ACQUIRE);
+    resume_save();
+    settings_save();
+    if (fg && platform_is_dim_mode()) set_dim_mode_with_eq(0);
+    engine_suspend_audio();
+    bi_player_preempt_others(BI_PLAYER_SONATA);
+    if (fg && ren) {
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_RenderPresent(ren);
+    }
+    (void)bp_system_deep_sleep();
+    if (fg) {
+        SDL_PumpEvents();
+        SDL_FlushEvents(SDL_KEYDOWN, SDL_KEYUP);
+        SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYDEVICEREMOVED);
+        input_reset_state();
+        (void)bp_led_claim_owner("sonata", 40);
+        usbaudio_link_poll(SDL_GetTicks(), 0, 1, NULL);
+        apply_usb_audio_route(1);
+        wake();
+        ui_toast(TR("已从深度休眠唤醒", "Woke from Deep Sleep"));
+    }
+}
+
 void poweroff_modal_press(int bt) {
     switch (bt) {
     case BT_UP: case BT_LEFT:
@@ -86,24 +113,7 @@ void poweroff_modal_press(int bt) {
             g_poweroff_modal = 0;
         } else if (g_poweroff_sel == 1) {
             g_poweroff_modal = 0;
-            resume_save();
-            settings_save();
-            engine_suspend_audio();
-            bi_player_preempt_others(BI_PLAYER_SONATA);
-            if (ren) {
-                SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-                SDL_RenderClear(ren);
-                SDL_RenderPresent(ren);
-            }
-            (void)bp_system_deep_sleep();
-            SDL_PumpEvents();
-            SDL_FlushEvents(SDL_KEYDOWN, SDL_KEYUP);
-            SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYDEVICEREMOVED);
-            input_reset_state();
-            (void)bp_led_claim_owner("sonata", 40);
-            usbaudio_link_poll(SDL_GetTicks(), 0, 1, NULL);
-            apply_usb_audio_route(1);
-            ui_toast(TR("已从深度休眠唤醒", "Woke from Deep Sleep"));
+            sonata_deep_sleep();
         } else {
             g_poweroff_modal = 0;
             resume_save();
@@ -295,6 +305,9 @@ static void menu_format_item(int id, char *label, size_t n, int *accent_out, int
     case M_SLEEP:
         snprintf(label, n, TR("睡眠定时: %s  \xE2\x80\xBA", "Sleep Timer: %s  \xE2\x80\xBA"), sleep_mode_label(g_sleep_mode));
         accent = (g_sleep_mode != SLEEP_OFF);
+        break;
+    case M_SLEEP_END:
+        snprintf(label, n, TR("定时到了: %s  \xE2\x80\xBA", "When Timer Ends: %s  \xE2\x80\xBA"), sleep_end_label(g_sleep_end));
         break;
     case M_FAV:
         snprintf(label, n, "%s",
@@ -523,7 +536,7 @@ static const CtrlGuideRow *controls_guide_rows(int *out_n) {
 
 static int menu_item_is_adjustable(int id) {
     return id == M_THEME || id == M_LANG || id == M_KEEP_AWAKE || id == M_ECO || id == M_CPU || id == M_CPU_UV || id == M_LED || id == M_DIM ||
-           id == M_SLEEP || id == M_LYRICS ||
+           id == M_SLEEP || id == M_SLEEP_END || id == M_LYRICS ||
            id == M_BT_CONN || id == M_BT_DEV || id == M_BT_CODEC;
 }
 
@@ -784,7 +797,7 @@ void open_menu(void) {
         View *v = &vs[vd];
         int n = view_n(v);
         if (n > 0 && v->sel >= 0 && v->sel < n) {
-            if (v->kind == VK_SONGS || v->kind == VK_ALBUM_SONGS || v->kind == VK_PL_SONGS || v->kind == VK_FOLDERS) {
+            if (v->kind == VK_SONGS || v->kind == VK_ALBUM_SONGS || v->kind == VK_PL_SONGS || v->kind == VK_SMART_SONGS || v->kind == VK_FOLDERS) {
                 menu_target_song = song_of(v, v->sel);
             }
         }
@@ -797,6 +810,7 @@ void open_menu(void) {
     if (scr == SCR_NOW) {
         if (sn.valid) menu_l_ids[menu_l_n++] = M_QUEUE;
         menu_l_ids[menu_l_n++] = M_SLEEP;
+        menu_l_ids[menu_l_n++] = M_SLEEP_END;
         menu_l_ids[menu_l_n++] = M_LYRICS;
         menu_l_ids[menu_l_n++] = M_LRC_OFFSET;
         if (sn.valid) {
@@ -812,6 +826,7 @@ void open_menu(void) {
             menu_l_ids[menu_l_n++] = M_RESUME;
         }
         menu_l_ids[menu_l_n++] = M_SLEEP;
+        menu_l_ids[menu_l_n++] = M_SLEEP_END;
         menu_l_ids[menu_l_n++] = M_SEARCH;
         menu_l_ids[menu_l_n++] = M_RESCAN;
         if (menu_target_song >= 0) {
@@ -1036,6 +1051,12 @@ static void menu_apply_choice(int id, int val) {
         snprintf(msg, sizeof(msg), TR("睡眠定时: %s", "Sleep Timer: %s"), sleep_mode_label(val));
         ui_toast(msg);
         break;
+    case M_SLEEP_END:
+        g_sleep_end = val;
+        settings_save();
+        snprintf(msg, sizeof(msg), TR("定时到了: %s", "When Timer Ends: %s"), sleep_end_label(val));
+        ui_toast(msg);
+        break;
     case M_LRC_OFFSET:
         g_lrc_offset = (float)(val - 10) * 0.5f;
         snprintf(msg, sizeof(msg), TR("歌词偏移: %+.1f 秒", "Lyrics Offset: %+.1fs"), g_lrc_offset);
@@ -1107,7 +1128,7 @@ static void menu_apply_choice(int id, int val) {
     case M_LED:
         platform_led_set_mode((LedMode)val);
         settings_save();
-        snprintf(msg, sizeof(msg), TR("氛围灯光: %s", "LED Mode: %s"), platform_led_mode_label((LedMode)val));
+        snprintf(msg, sizeof(msg), "%s", platform_led_mode_hint((LedMode)val));
         ui_toast(msg);
         break;
     case M_BT_DEV: {
@@ -1154,6 +1175,15 @@ static void menu_step_item(int id, int d, int is_a) {
             opt_popup_open(M_SLEEP, TR("睡眠定时", "Sleep Timer"), opts, SLEEP_COUNT, g_sleep_mode);
         } else {
             menu_apply_choice(M_SLEEP, (g_sleep_mode + (d >= 0 ? 1 : SLEEP_COUNT - 1)) % SLEEP_COUNT);
+        }
+        break;
+    case M_SLEEP_END:
+        if (is_a) {
+            const char *opts[SLEEP_END_COUNT];
+            for (int i = 0; i < SLEEP_END_COUNT; i++) opts[i] = sleep_end_label(i);
+            opt_popup_open(M_SLEEP_END, TR("定时到了", "When Timer Ends"), opts, SLEEP_END_COUNT, g_sleep_end);
+        } else {
+            menu_apply_choice(M_SLEEP_END, (g_sleep_end + (d >= 0 ? 1 : SLEEP_END_COUNT - 1)) % SLEEP_END_COUNT);
         }
         break;
     case M_FAV:
